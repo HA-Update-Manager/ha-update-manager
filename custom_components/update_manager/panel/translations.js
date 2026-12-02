@@ -314,6 +314,13 @@ export const TRANSLATIONS = {
     // hiddenReasonsCount.
     community_problematic_reasons_more: (count) => (count === 1 ? "+1 more" : `+${count} more`),
     community_report_toggle: "Report a known issue",
+    // Shown instead of community_report_toggle only where the AI safety
+    // check's own reason is already visible right above this button and
+    // gets prefilled into the form it opens (the auto_install_cancelled
+    // branch of _buildTimeline's own addReportControls): the action here
+    // is sharing that specific reason as a known issue, not reporting an
+    // issue in general.
+    community_report_toggle_ai_reason: "Report as a known issue",
     community_report_intro:
       "Already know this update will cause problems, e.g. from the release notes? Report it before installing, so others are warned before they update too.",
     community_vote_healthy: "Mark as healthy",
@@ -325,6 +332,11 @@ export const TRANSLATIONS = {
     // the vote had registered, reading as if it had silently failed).
     community_vote_problematic_update: "Update your report",
     community_vote_submit: "Submit",
+    // Collapses the form back to the toggle button, same as never opening
+    // it -- found by /code-review, 2026-12-02: the toggle hides itself once
+    // the form opens, and nothing used to show it again, leaving no way
+    // back short of closing and reopening the whole dialog.
+    community_vote_cancel: "Cancel",
     // `updated` (see websocket_api.py's own is_vote_update): a repeat vote
     // on the same version now replaces your earlier one instead of being
     // rejected, 2026-07-23, direct user feedback asking whether a vote
@@ -384,6 +396,12 @@ export const TRANSLATIONS = {
     // comment; the download-count suffix is built separately, right next
     // to this text, not part of this string.
     dialog_release_notes_heading_version: (v) => `Release notes ${v}`,
+    // Used instead of the plain version form above whenever the compiled
+    // notes actually span more than one version (an intermediate patch
+    // between what you're on and the target), same formatVersionJump
+    // arrow format History's own subtitle already uses elsewhere. See
+    // insertReleaseNotesSection's own spansMultipleVersions comment.
+    dialog_release_notes_heading_jump: (jump) => `Release notes ${jump}`,
     dialog_upstream_release_notes: (repo) => `${repo}'s own release notes:`,
     dialog_community_heading: "Community",
     list_and: "and",
@@ -788,12 +806,14 @@ export const TRANSLATIONS = {
     community_problematic_reasons_heading: "Gerapporteerde redenen",
     community_problematic_reasons_more: (count) => (count === 1 ? "+1 meer" : `+${count} meer`),
     community_report_toggle: "Meld een bekend probleem",
+    community_report_toggle_ai_reason: "Meld als bekend probleem",
     community_report_intro:
       "Weet je al dat deze update problemen gaat geven, bijvoorbeeld via de release notes? Meld dat vast voordat je 'm installeert, zodat anderen gewaarschuwd zijn voordat ze zelf updaten.",
     community_vote_healthy: "Markeer als probleemloos",
     community_vote_problematic: "Meld als problematisch",
     community_vote_problematic_update: "Werk je melding bij",
     community_vote_submit: "Versturen",
+    community_vote_cancel: "Annuleren",
     community_vote_confirmed_healthy: (updated, ownRepoHealthyVote) => {
       if (ownRepoHealthyVote) {
         return "Gemarkeerd als probleemloos. Als maker telt dit niet mee voor de community-telling, maar toch bedankt!";
@@ -825,6 +845,7 @@ export const TRANSLATIONS = {
     dialog_history_backup_yes: "Gemaakt voor het installeren",
     dialog_release_notes_heading: "Release notes",
     dialog_release_notes_heading_version: (v) => `Release notes ${v}`,
+    dialog_release_notes_heading_jump: (jump) => `Release notes ${jump}`,
     dialog_upstream_release_notes: (repo) => `Eigen release notes van ${repo}:`,
     dialog_community_heading: "Community",
     list_and: "en",

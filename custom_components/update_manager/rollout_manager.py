@@ -1071,6 +1071,16 @@ class RolloutManager:
         and every periodic recheck (see _async_periodic_recheck), since
         "what's installing right now" changes continuously and this must
         always reflect the current instant, not a stale snapshot."""
+        return self._tier_blocking_entity_given_backup(entity_id, self._backup_in_progress_entity())
+
+    def _tier_blocking_entity_given_backup(self, entity_id: str, backup_in_progress_entity: str | None) -> str | None:
+        """Same as _tier_blocking_entity above, for a caller (see
+        tier_blocked_entity_ids below) that's about to ask the same
+        backup-in-progress question for several entities in a row and
+        already knows the answer (self._backup_in_progress_entity() is
+        itself entity_id-independent, found by /simplify, 2026-12-01: it
+        was being recomputed, full scan and all, once per entity for no
+        reason)."""
         # Checked before the FIRST_GATED_RANK cutoff below, deliberately --
         # "os" itself sits below that cutoff now (see install_tiers.py's
         # own entry for why), but still needs this specific check: the
@@ -1081,9 +1091,8 @@ class RolloutManager:
         pending_supervisor = self._pending_supervisor_entity(entity_id)
         if pending_supervisor is not None:
             return pending_supervisor
-        backup_in_progress = self._backup_in_progress_entity(entity_id)
-        if backup_in_progress is not None:
-            return backup_in_progress
+        if backup_in_progress_entity is not None:
+            return backup_in_progress_entity
         pending_safe_tier = self._pending_safe_tier_entity(entity_id)
         if pending_safe_tier is not None:
             return pending_safe_tier
@@ -1124,7 +1133,7 @@ class RolloutManager:
             return other_id if latest and latest != installed else None
         return None
 
-    def _backup_in_progress_entity(self, entity_id: str) -> str | None:
+    def _backup_in_progress_entity(self) -> str | None:
         """The Backup integration's own "Backup Manager state" sensor
         entity_id, for *any* request, whenever Home Assistant's own Backup
         Manager (homeassistant.components.backup, confirmed against its
@@ -1209,11 +1218,11 @@ class RolloutManager:
         (no backup in progress at all); this module stays invisible
         until there's actually something to wait for, same spirit as
         async_request_install's own docstring."""
-        if self._backup_in_progress_entity(entity_id) is None:
+        if self._backup_in_progress_entity() is None:
             return
         self._late_backup_wait.add(entity_id)
         try:
-            while self._backup_in_progress_entity(entity_id) is not None:
+            while self._backup_in_progress_entity() is not None:
                 await asyncio.sleep(_LATE_BACKUP_WAIT_POLL.total_seconds())
         finally:
             self._late_backup_wait.discard(entity_id)
@@ -1438,13 +1447,24 @@ class RolloutManager:
         _tier_blocking_entity's own single, ad hoc check (used only by
         async_request_install for a brand new request, never in a batch),
         this never needs to exclude any one specific entity_id from the
-        scan."""
+        scan.
+
+        Only counts a tier at or above FIRST_GATED_RANK, same cutoff
+        _tier_blocking_entity itself enforces (found by /code-review,
+        2026-12-02: an ordinary "safe"-tier install in progress anywhere
+        on the instance was otherwise reported as the lowest blocking rank,
+        keeping a Core or zha_firmware request queued in self._tier_blocked
+        indefinitely even once the authoritative, FIRST_GATED_RANK-aware
+        _tier_blocking_entity check already agreed it was no longer
+        blocked)."""
         best: int | None = None
         for other_id in self.hass.states.async_entity_ids("update"):
             state = self.hass.states.get(other_id)
             if state is None or not self._counts_as_blocking(other_id, state):
                 continue
             rank = TIER_RANK[tier_for_entity(self.hass, other_id)]
+            if rank < FIRST_GATED_RANK:
+                continue
             if best is None or rank < best:
                 best = rank
         return best
@@ -2276,9 +2296,13 @@ class RolloutManager:
         tier_blocked_due_to_backup_entity_ids below is: the panel shows
         the exact same wording for either, it has no reason to tell them
         apart."""
-        result = {entity_id: self._tier_blocking_entity(entity_id) for entity_id in self._tier_blocked}
+        backup_in_progress_entity = self._backup_in_progress_entity()
+        result = {
+            entity_id: self._tier_blocking_entity_given_backup(entity_id, backup_in_progress_entity)
+            for entity_id in self._tier_blocked
+        }
         for entity_id in self._late_backup_wait:
-            result.setdefault(entity_id, self._backup_in_progress_entity(entity_id))
+            result.setdefault(entity_id, backup_in_progress_entity)
         return result
 
     def tier_blocked_due_to_backup_entity_ids(self) -> set[str]:
@@ -2302,9 +2326,12 @@ class RolloutManager:
         other reason), included here too so the panel's "waiting for
         backup" wording covers that later check the same way it already
         covers the earlier one."""
-        return self._late_backup_wait | {
-            entity_id for entity_id in self._tier_blocked if self._backup_in_progress_entity(entity_id) is not None
-        }
+        # _backup_in_progress_entity's own answer doesn't depend on which
+        # entity_id is asking (found by /simplify, 2026-12-01), so it's
+        # either the reason for every self._tier_blocked entry or for none
+        # of them, never a genuine per-entity subset.
+        backup_in_progress = self._backup_in_progress_entity() is not None
+        return self._late_backup_wait | (set(self._tier_blocked) if backup_in_progress else set())
 
     def stuck_since_snapshot(self) -> dict[str, dict[str, Any]]:
         """Read by websocket_api.py's own _handle_updates -- entity_id ->

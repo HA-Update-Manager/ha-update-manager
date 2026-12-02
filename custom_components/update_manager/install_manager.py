@@ -480,6 +480,32 @@ class InstallManager:
         postponed = self._postponed.get(entity_id)
         return postponed[1] if postponed is not None else None
 
+    def _prune_if_stale(
+        self, table: dict[str, tuple[Any, ...]], entity_id: str, current_to_version: str
+    ) -> tuple[Any, ...] | None:
+        """Removes entity_id's entry from table (self._cancelled or
+        self._ai_check_results, both keyed [0] by to_version) if it's for a
+        different version than current_to_version -- it's no longer
+        relevant either way, so prune it instead of letting it linger in
+        storage forever. Returns the surviving entry, or None if there
+        wasn't one or it was just pruned."""
+        entry = table.get(entity_id)
+        if entry is not None and entry[0] != current_to_version:
+            del table[entity_id]
+            self._dirty = True
+            return None
+        return entry
+
+    @staticmethod
+    def _entry_for_version(table: dict[str, tuple[Any, ...]], entity_id: str, to_version: str) -> tuple[Any, ...] | None:
+        """The cached entry for entity_id in table (self._cancelled or
+        self._ai_check_results, both keyed [0] by to_version), or None if
+        there isn't one or it's for a version that's since moved on --
+        shared lookup+match logic for is_cancelled/cancelled_reason/
+        ai_check_result below, which otherwise each hand-copied it."""
+        entry = table.get(entity_id)
+        return entry if entry is not None and entry[0] == to_version else None
+
     def is_cancelled(self, entity_id: str, to_version: str) -> bool:
         """Whether async_cancel was already called for this exact entity/
         version pair -- read by websocket_api.py's own _handle_updates so
@@ -493,16 +519,15 @@ class InstallManager:
         the dialog right after clicking Cancel showed the exact same
         projection and Cancel button back again, reading as if cancelling
         had done nothing even though it silently already had."""
-        cancelled = self._cancelled.get(entity_id)
-        return cancelled is not None and cancelled[0] == to_version
+        return self._entry_for_version(self._cancelled, entity_id, to_version) is not None
 
     def cancelled_reason(self, entity_id: str, to_version: str) -> str | None:
         """The AI safety check's own short reason this exact cancellation
         happened for, or None for a plain, reason-less manual cancel --
         read by the coordinator alongside is_cancelled above, for the
         panel's own "Cancelled: <reason>" timeline step."""
-        cancelled = self._cancelled.get(entity_id)
-        return cancelled[1] if cancelled is not None and cancelled[0] == to_version else None
+        cancelled = self._entry_for_version(self._cancelled, entity_id, to_version)
+        return cancelled[1] if cancelled is not None else None
 
     def ai_check_result(self, entity_id: str, to_version: str) -> tuple[str, str | None, str | None, bool] | None:
         """The AI safety check's own non-cancelling outcome ("passed"/
@@ -514,10 +539,8 @@ class InstallManager:
         "failed" one with no standard, UI-displayable shape. The fourth is
         notable (see AiSafetyCheckResult's own comment): whether reason is
         actually worth showing a person, not just logging."""
-        result = self._ai_check_results.get(entity_id)
-        if result is None or result[0] != to_version:
-            return None
-        return result[1], result[2], result[3], result[4]
+        result = self._entry_for_version(self._ai_check_results, entity_id, to_version)
+        return (result[1], result[2], result[3], result[4]) if result is not None else None
 
     @property
     def all_pending(self) -> list[PendingAnnouncement]:
@@ -628,6 +651,14 @@ class InstallManager:
            entities showed no AI-check detail at all in the timeline."""
         self._async_retry_ai_checks(include_previously_failed=True)
 
+    def _current_from_version(self, entity_id: str) -> str | None:
+        """entity_id's currently-installed version per the coordinator's own
+        cache, or None if it isn't cached at all -- shared by both loops in
+        _async_retry_ai_checks below, which otherwise each hand-copied this
+        lookup."""
+        cached = self._coordinator.cache.get(entity_id)
+        return cached.get("installed_version") if cached else None
+
     def _async_retry_ai_checks(self, *, include_previously_failed: bool) -> None:
         """Re-running for the exact same still-pending to_version, not
         waiting for a newer version to come along naturally.
@@ -653,8 +684,7 @@ class InstallManager:
             ):
                 if status != "failed":
                     continue
-                cached = self._coordinator.cache.get(entity_id)
-                from_version = cached.get("installed_version") if cached else None
+                from_version = self._current_from_version(entity_id)
                 if from_version is None:
                     continue
                 candidates.append((entity_id, from_version, to_version))
@@ -672,8 +702,7 @@ class InstallManager:
             existing = self._ai_check_results.get(entity_id)
             if existing is not None and existing[0] == pending.to_version:
                 continue  # already has a real, current-version result
-            cached = self._coordinator.cache.get(entity_id)
-            from_version = cached.get("installed_version") if cached else None
+            from_version = self._current_from_version(entity_id)
             if from_version is None:
                 continue
             candidates.append((entity_id, from_version, pending.to_version))
@@ -1004,21 +1033,13 @@ class InstallManager:
 
         # A stale cancellation (the entity has since moved to a different
         # target version) has no effect either way -- prune it so it
-        # doesn't linger in storage forever.
-        cancelled_entry = self._cancelled.get(entity_id)
+        # doesn't linger in storage forever. Same pruning for the AI safety
+        # check's own non-cancelling result, same "no longer the relevant
+        # version" reasoning, now persisted the same way (see
+        # self._ai_check_results's own comment for why).
+        cancelled_entry = self._prune_if_stale(self._cancelled, entity_id, current_to_version)
         cancelled_to_version = cancelled_entry[0] if cancelled_entry is not None else None
-        if cancelled_to_version is not None and cancelled_to_version != current_to_version:
-            del self._cancelled[entity_id]
-            cancelled_to_version = None
-            self._dirty = True
-        # Same pruning for the AI safety check's own non-cancelling result,
-        # same "no longer the relevant version" reasoning, now persisted
-        # the same way self._cancelled's own pruning just above already
-        # is (see self._ai_check_results's own comment for why).
-        ai_check_entry = self._ai_check_results.get(entity_id)
-        if ai_check_entry is not None and ai_check_entry[0] != current_to_version:
-            del self._ai_check_results[entity_id]
-            self._dirty = True
+        self._prune_if_stale(self._ai_check_results, entity_id, current_to_version)
 
         # cached["auto_install_excluded"] (coordinator.py's own
         # _is_excluded_from_auto_install) covers Core/Supervisor/HAOS too --

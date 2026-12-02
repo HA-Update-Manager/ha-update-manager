@@ -23,6 +23,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .cache_freshness import is_cache_fresh
 from .community_votes_api import async_fetch_public_json
 from .const import DOMAIN
 
@@ -66,8 +67,7 @@ class VoterStatsManager:
         return _find_voter(username, self._cache.get("voters", []))
 
     def _fresh_cached(self) -> bool:
-        fetched_at = dt_util.parse_datetime(self._cache.get("fetched_at", ""))
-        return fetched_at is not None and dt_util.utcnow() - fetched_at < _REFRESH_INTERVAL
+        return is_cache_fresh(self._cache.get("fetched_at"), _REFRESH_INTERVAL)
 
     async def async_get_stats(self, username: str, *, force: bool = False) -> dict[str, Any] | None:
         if not force and self._fresh_cached():

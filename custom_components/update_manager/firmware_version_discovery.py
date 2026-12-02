@@ -141,22 +141,35 @@ def same_value_for_different_raw(
 
 
 def _resolve_model_table(
-    hass: HomeAssistant, entity_id: str, firmware_version_manager: FirmwareVersionManager | None
+    hass: HomeAssistant,
+    entity_id: str,
+    firmware_version_manager: FirmwareVersionManager | None,
+    *,
+    manufacturer_model_id: tuple[str, str] | None = None,
 ) -> tuple[dr.DeviceEntry, str, str, dict[str, str]] | None:
     """(device, manufacturer, model_id, cached_table) for entity_id's own
     device, or None if firmware_version_manager isn't available yet, the
     entity has no device, or it isn't a Zigbee device at all -- the one
     shared resolution step both real_versions_for_entity and
     backfill_real_versions_for_entry need before they can do anything
-    else."""
+    else.
+
+    manufacturer_model_id lets a caller that's already resolved it (e.g.
+    coordinator.py's own _async_refresh_firmware_version_display, right
+    after its own resolve_zigbee_manufacturer_model_for_entity call) skip
+    re-deriving it a second time here (found by /simplify, 2026-12-01);
+    the cached_table peek below is always done fresh regardless, never
+    pre-sliced, same reasoning this module's own docstring already gives
+    for always taking the manager itself."""
     if firmware_version_manager is None:
         return None
     device = device_for_entity(hass, entity_id)
     if device is None:
         return None
-    manufacturer_model_id = resolve_zigbee_manufacturer_model_id(hass, device)
     if manufacturer_model_id is None:
-        return None
+        manufacturer_model_id = resolve_zigbee_manufacturer_model_id(hass, device)
+        if manufacturer_model_id is None:
+            return None
     manufacturer, model_id = manufacturer_model_id
     cached_table = firmware_version_manager.peek_cached_versions(manufacturer, model_id)
     return device, manufacturer, model_id, cached_table
@@ -185,6 +198,8 @@ def real_versions_for_entity(
     installed_version: str | None,
     latest_version: str | None,
     firmware_version_manager: FirmwareVersionManager | None,
+    *,
+    manufacturer_model_id: tuple[str, str] | None = None,
 ) -> tuple[str | None, str | None, SubmissionCandidate | None]:
     """(installed_version_real, latest_version_real, submission_candidate).
 
@@ -206,8 +221,12 @@ def real_versions_for_entity(
     general per-tick scan -- this function itself has no opinion on when
     it's called, it just answers "would this be worth submitting right
     now".
-    """
-    resolved = _resolve_model_table(hass, entity_id, firmware_version_manager)
+
+    manufacturer_model_id: see _resolve_model_table's own docstring, same
+    parameter, passed straight through."""
+    resolved = _resolve_model_table(
+        hass, entity_id, firmware_version_manager, manufacturer_model_id=manufacturer_model_id
+    )
     if resolved is None:
         return None, None, None
     device, manufacturer, model_id, cached_table = resolved

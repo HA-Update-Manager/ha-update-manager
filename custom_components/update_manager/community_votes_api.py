@@ -15,8 +15,25 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-_ISSUES_URL = "https://api.github.com/repos/HA-Update-Manager/community-votes/issues"
+ISSUES_URL = "https://api.github.com/repos/HA-Update-Manager/community-votes/issues"
 _CONTENTS_URL = "https://api.github.com/repos/HA-Update-Manager/community-votes/contents"
+
+
+async def _async_get_json(
+    hass: HomeAssistant, url: str, *, headers: dict[str, str] | None = None, treat_404_as_none: bool = True
+) -> Any:
+    """Shared GET+JSON skeleton underneath async_fetch_public_json/
+    async_fetch_authenticated_json below: a confirmed 404 is None (unless
+    treat_404_as_none is False, never expected for a plain issues list),
+    everything else raised, otherwise the parsed body (found by
+    /simplify, 2026-12-01: both had hand-built an identical session.get
+    differing only in headers and the 404 case)."""
+    session = async_get_clientsession(hass)
+    async with session.get(url, headers=headers, timeout=10) as response:
+        if treat_404_as_none and response.status == 404:
+            return None
+        response.raise_for_status()
+        return await response.json(content_type=None)
 
 
 async def async_fetch_public_json(hass: HomeAssistant, url: str) -> dict[str, Any] | None:
@@ -24,12 +41,24 @@ async def async_fetch_public_json(hass: HomeAssistant, url: str) -> dict[str, An
     hiccup) is re-raised, since callers handle a transient failure
     differently (one falls back to a stale cached value, others just treat
     it as a miss)."""
-    session = async_get_clientsession(hass)
-    async with session.get(url, timeout=10) as response:
-        if response.status == 404:
-            return None
-        response.raise_for_status()
-        return await response.json(content_type=None)
+    return await _async_get_json(hass, url)
+
+
+async def async_fetch_authenticated_json(
+    hass: HomeAssistant, access_token: str, url: str, *, treat_404_as_none: bool = True
+) -> Any:
+    """Shared authenticated GET against GitHub's own API (Bearer token,
+    vnd.github+json Accept header), used by async_fetch_authoritative_json
+    below and by firmware_version_submit.py's own
+    async_has_pending_submission. The two differ only in whether a 404 is a
+    normal "not found" (returned as None) or should raise like any other
+    error (never expected for a plain issues list)."""
+    return await _async_get_json(
+        hass,
+        url,
+        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
+        treat_404_as_none=treat_404_as_none,
+    )
 
 
 async def async_fetch_authoritative_json(hass: HomeAssistant, access_token: str, path: str) -> dict[str, Any] | None:
@@ -47,16 +76,9 @@ async def async_fetch_authoritative_json(hass: HomeAssistant, access_token: str,
     -- the same one process-firmware-version.yml's own readJson already
     uses internally, never a cache -- so a caller that has just submitted,
     or is about to, gets the real, current answer."""
-    session = async_get_clientsession(hass)
-    async with session.get(
-        f"{_CONTENTS_URL}/{path}",
-        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
-        timeout=10,
-    ) as response:
-        if response.status == 404:
-            return None
-        response.raise_for_status()
-        payload = await response.json(content_type=None)
+    payload = await async_fetch_authenticated_json(hass, access_token, f"{_CONTENTS_URL}/{path}")
+    if payload is None:
+        return None
     return json.loads(base64.b64decode(payload["content"]).decode("utf-8"))
 
 
@@ -67,7 +89,7 @@ async def async_post_community_votes_issue(hass: HomeAssistant, access_token: st
     submission, see each one's own module)."""
     session = async_get_clientsession(hass)
     async with session.post(
-        _ISSUES_URL,
+        ISSUES_URL,
         json={"title": title, "body": body},
         headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
         timeout=10,

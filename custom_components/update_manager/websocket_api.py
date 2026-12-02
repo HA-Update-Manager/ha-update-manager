@@ -302,19 +302,24 @@ async def _handle_refresh_community_verdicts(
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
     await data.coordinator.async_prune_removed_entities()
-    await data.coordinator.async_force_refresh_community_verdicts()
-    # Same "a manual refresh should do both kinds of refresh" intent as the
-    # community-verdicts call just above -- the shared firmware-version
-    # table and an immediate re-check of whether anything newly-observed is
-    # worth submitting, not waiting for the next natural coordinator cycle.
-    # Submission itself stays scoped to a recent install though, found live,
-    # 2026-11-25: unscoped, this submitted three unrelated devices at once,
-    # each installed weeks earlier, see
+    # Same "a manual refresh should do both kinds of refresh" intent for
+    # both: the shared firmware-version table and an immediate re-check of
+    # whether anything newly-observed is worth submitting, not waiting for
+    # the next natural coordinator cycle, alongside the community-votes
+    # refresh. Submission itself stays scoped to a recent install though,
+    # found live, 2026-11-25: unscoped, this submitted three unrelated
+    # devices at once, each installed weeks earlier, see
     # coordinator.py's own async_force_refresh_firmware_versions docstring.
+    # Concurrent, not sequential -- found by /simplify, 2026-12-01: these
+    # two hit independent remote resources (community-votes verdicts vs.
+    # the firmware-version tables) with no data dependency between them.
     recent_entity_ids = data.install_log.entity_ids_installed_since(
         dt_util.utcnow() - FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW
     )
-    await data.coordinator.async_force_refresh_firmware_versions(recent_entity_ids)
+    await asyncio.gather(
+        data.coordinator.async_force_refresh_community_verdicts(),
+        data.coordinator.async_force_refresh_firmware_versions(recent_entity_ids),
+    )
     # Catches up any already-logged History entry whose from/to real
     # version wasn't known yet at the time it was first logged, now that
     # the refresh above may have just learned it -- direct user feedback,

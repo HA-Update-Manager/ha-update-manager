@@ -94,7 +94,7 @@ async def async_run_ai_safety_check(
     instructions = build_ai_safety_check_instructions(update_name, from_version, to_version, notes, messages=messages)
 
     last_error: Exception | None = None
-    for attempt, delay in enumerate((0, *_RETRY_DELAYS_SECONDS)):
+    for delay in (0, *_RETRY_DELAYS_SECONDS):
         if delay:
             await asyncio.sleep(delay)
         try:

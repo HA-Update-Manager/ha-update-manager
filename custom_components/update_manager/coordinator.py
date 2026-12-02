@@ -1502,9 +1502,15 @@ class UpdateManagerCoordinator:
             if stored_max_size is None or size_rank(size) <= size_rank(cast(Size, stored_max_size)):
                 parsed = dt_util.parse_datetime(record.get("since", ""))
                 if parsed is not None:
-                    if record.get("version") != latest_version or stored_max_size != size:
+                    # Keeps the running maximum, never shrinks it: a smaller
+                    # follow-up release must not lower the bar a later,
+                    # genuinely bigger jump gets compared against (that's
+                    # exactly the issue #17 regression this method's own
+                    # docstring exists to prevent).
+                    new_max_size = stored_max_size if stored_max_size is not None and size_rank(cast(Size, stored_max_size)) >= size_rank(size) else size
+                    if record.get("version") != latest_version or stored_max_size != new_max_size:
                         record["version"] = latest_version
-                        record["max_size"] = size
+                        record["max_size"] = new_max_size
                         await self._available_since_store.async_save(self._available_since)
                     return parsed
 
@@ -2063,7 +2069,12 @@ class UpdateManagerCoordinator:
 
         await self._firmware_version_manager.async_get_versions(manufacturer, model_id, force=force)
         installed_version_real, latest_version_real, _ = real_versions_for_entity(
-            self.hass, entity_id, installed_version, latest_version, self._firmware_version_manager
+            self.hass,
+            entity_id,
+            installed_version,
+            latest_version,
+            self._firmware_version_manager,
+            manufacturer_model_id=manufacturer_model_id,
         )
 
         cached = self.cache.get(entity_id)
@@ -2203,7 +2214,12 @@ class UpdateManagerCoordinator:
 
         await self._firmware_version_manager.async_get_versions(manufacturer, model_id, force=True)
         _, _, submission_candidate = real_versions_for_entity(
-            self.hass, entity_id, installed_version, latest_version, self._firmware_version_manager
+            self.hass,
+            entity_id,
+            installed_version,
+            latest_version,
+            self._firmware_version_manager,
+            manufacturer_model_id=manufacturer_model_id,
         )
         if submission_candidate is None:
             return
@@ -2305,7 +2321,12 @@ class UpdateManagerCoordinator:
         manufacturer, model_id, installed_version, latest_version = snapshot
         await self._firmware_version_manager.async_get_versions(manufacturer, model_id, force=True)
         _, _, submission_candidate = real_versions_for_entity(
-            self.hass, entity_id, installed_version, latest_version, self._firmware_version_manager
+            self.hass,
+            entity_id,
+            installed_version,
+            latest_version,
+            self._firmware_version_manager,
+            manufacturer_model_id=(manufacturer, model_id),
         )
         if submission_candidate is None:
             return

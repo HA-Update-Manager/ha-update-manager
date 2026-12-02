@@ -16,12 +16,9 @@ user-visible error for it.
 from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .community_votes_api import async_post_community_votes_issue
+from .community_votes_api import ISSUES_URL, async_fetch_authenticated_json, async_post_community_votes_issue
 from .firmware_version_issue_body import build_issue_body
-
-_ISSUES_URL = "https://api.github.com/repos/HA-Update-Manager/community-votes/issues"
 
 
 async def async_submit_firmware_version(
@@ -67,14 +64,9 @@ async def async_has_pending_submission(
     within seconds of being opened). Raises on a genuine fetch failure,
     same as async_submit_firmware_version itself -- the caller already
     wraps this in the same try/except."""
-    session = async_get_clientsession(hass)
-    async with session.get(
-        f"{_ISSUES_URL}?labels=firmware-version&state=open&per_page=100",
-        headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
-        timeout=10,
-    ) as response:
-        response.raise_for_status()
-        issues = await response.json(content_type=None)
+    issues = await async_fetch_authenticated_json(
+        hass, access_token, f"{ISSUES_URL}?labels=firmware-version&state=open&per_page=100", treat_404_as_none=False
+    )
     for issue in issues:
         body = issue.get("body") or ""
         if (

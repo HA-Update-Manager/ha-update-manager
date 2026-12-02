@@ -66,6 +66,7 @@ from .community_verdict_payload import (
     trusted_vote_from_payload,
     verdict_from_payload,
 )
+from .cache_freshness import is_cache_fresh
 from .community_votes_api import async_fetch_public_json
 from .const import DOMAIN
 from .device_identity import resolve_full_identity
@@ -225,10 +226,7 @@ class CommunityVerdictManager:
 
     def _fresh_cached(self, entity_id: str, to_version: str, from_version: str) -> tuple[bool, Any]:
         record = self._cached_record(entity_id, to_version, from_version)
-        if record is None:
-            return False, None
-        fetched_at = dt_util.parse_datetime(record.get("fetched_at", ""))
-        if fetched_at is None or dt_util.utcnow() - fetched_at >= _REFRESH_INTERVAL:
+        if record is None or not is_cache_fresh(record.get("fetched_at"), _REFRESH_INTERVAL):
             return False, None
         return True, record.get("verdict")
 

@@ -83,41 +83,34 @@ def is_hacs_entity(hass: HomeAssistant, entity_id: str) -> bool:
 # dependency of this integration and isn't guaranteed to be installed.
 _SPOOK_DOMAIN = "spook"
 
-# Spook's own unique_id prefixes for its blueprint-update entities
-# (custom_components/spook/ectoplasms/blueprint/update.py's own
-# _unique_id(): f"blueprint_{blueprint_domain}_{blueprint_path}", only ever
-# "automation" or "script" for blueprint_domain). entry.platform alone
-# isn't enough to tell this apart from any of Spook's own other update
-# entities (its own integration self-update, for one). This prefix is
-# what's actually specific to the blueprint feature.
-_SPOOK_BLUEPRINT_UNIQUE_ID_PREFIXES = {
-    "automation": "blueprint_automation_",
-    "script": "blueprint_script_",
-}
-
-# Both dashboards share one query-param module between them (confirmed
-# against home-assistant/frontend's real source, stable tag 20261028.5:
-# src/common/url/automations-query-params.ts and scripts-query-params.ts
-# are identical in shape, both reading/writing a "blueprint" key the same
-# way), so the same ?blueprint=<path> filtering this module's own
-# blueprint_path already matches works for either domain, just under a
-# different dashboard path.
-_SPOOK_BLUEPRINT_DASHBOARD_PATH = {
-    "automation": "/config/automation/dashboard",
-    "script": "/config/script/dashboard",
-}
-
-# automations_with_blueprint/scripts_with_blueprint (verified against
-# home-assistant/core's real source, stable tag 2026.10.0): plain,
-# synchronous @callback helpers, each returning the entity_ids of every
-# automation/script currently using a given blueprint path, exactly the
-# same fact the dashboard's own ?blueprint= filter (see
-# _SPOOK_BLUEPRINT_DASHBOARD_PATH above) shows as a list, just as a count
-# here. No extra I/O: both just walk that domain's already-loaded
-# entities in memory.
-_SPOOK_BLUEPRINT_COUNTERS = {
-    "automation": automations_with_blueprint,
-    "script": scripts_with_blueprint,
+# One entry per blueprint_domain ("automation"/"script", the only two
+# Spook supports), each a (unique_id prefix, dashboard path, usage-count
+# helper) triple:
+#
+# - prefix: Spook's own unique_id prefix for its blueprint-update entities
+#   (custom_components/spook/ectoplasms/blueprint/update.py's own
+#   _unique_id(): f"blueprint_{blueprint_domain}_{blueprint_path}").
+#   entry.platform alone isn't enough to tell this apart from any of
+#   Spook's own other update entities (its own integration self-update,
+#   for one); this prefix is what's actually specific to the blueprint
+#   feature.
+# - dashboard path: both dashboards share one query-param module between
+#   them (confirmed against home-assistant/frontend's real source, stable
+#   tag 20261028.5: src/common/url/automations-query-params.ts and
+#   scripts-query-params.ts are identical in shape, both reading/writing a
+#   "blueprint" key the same way), so the same ?blueprint=<path> filtering
+#   this module's own blueprint_path already matches works for either
+#   domain, just under a different dashboard path.
+# - counter: automations_with_blueprint/scripts_with_blueprint (verified
+#   against home-assistant/core's real source, stable tag 2026.10.0):
+#   plain, synchronous @callback helpers, each returning the entity_ids of
+#   every automation/script currently using a given blueprint path, the
+#   same fact the dashboard's own ?blueprint= filter above shows as a
+#   list, just as a count here. No extra I/O: both just walk that domain's
+#   already-loaded entities in memory.
+_SPOOK_BLUEPRINT = {
+    "automation": ("blueprint_automation_", "/config/automation/dashboard", automations_with_blueprint),
+    "script": ("blueprint_script_", "/config/script/dashboard", scripts_with_blueprint),
 }
 
 
@@ -162,7 +155,7 @@ async def async_spook_blueprint_info(hass: HomeAssistant, entity_id: str) -> Spo
         return None
     blueprint_path = None
     blueprint_domain = None
-    for candidate_domain, prefix in _SPOOK_BLUEPRINT_UNIQUE_ID_PREFIXES.items():
+    for candidate_domain, (prefix, _dashboard_path, _counter) in _SPOOK_BLUEPRINT.items():
         if entry.unique_id.startswith(prefix):
             blueprint_domain = candidate_domain
             blueprint_path = entry.unique_id[len(prefix) :]
@@ -173,8 +166,9 @@ async def async_spook_blueprint_info(hass: HomeAssistant, entity_id: str) -> Spo
     # something mypy's own flow analysis follows from one loop back out
     # to here.
     assert blueprint_domain is not None
-    list_url = f"{_SPOOK_BLUEPRINT_DASHBOARD_PATH[blueprint_domain]}?blueprint={quote(blueprint_path)}"
-    usage_count = len(_SPOOK_BLUEPRINT_COUNTERS[blueprint_domain](hass, blueprint_path))
+    _prefix, dashboard_path, counter = _SPOOK_BLUEPRINT[blueprint_domain]
+    list_url = f"{dashboard_path}?blueprint={quote(blueprint_path)}"
+    usage_count = len(counter(hass, blueprint_path))
     source_url = None
     domain_blueprints = hass.data.get(_BLUEPRINT_DOMAIN, {}).get(blueprint_domain)
     if domain_blueprints is not None:

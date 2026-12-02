@@ -38,6 +38,7 @@ from .my_votes import MyVotesManager
 from .panel import async_register_update_manager_panel
 from .rollout_manager import RolloutManager
 from .runtime_data import UpdateManagerConfigEntry, UpdateManagerData
+from .semver import classify_version_size
 from .services import async_setup_services
 from .staging_skip import StagingSkipManager
 from .vendor_fallback_urls import release_url_for_entity
@@ -469,20 +470,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
             # retroactively-detected install (Home Assistant Core chief
             # among them, since it always restarts itself to finish).
             available_since = available_since_from_cache
+            # Corrected for Core the same way coordinator.py's own cache
+            # already is, see release_url_for_entity's own docstring.
+            # Computed once here, reused below for the History entry's own
+            # release_url too, rather than redoing the same lookup twice.
+            corrected_release_url = release_url_for_entity(hass, entity_id, new_state.attributes.get("release_url"), new_version)
             if available_since is None and retroactive:
-                since = await coordinator._async_get_available_since(entity_id, new_version)
+                # Same size coordinator.py's own _async_cache_active derives
+                # for a live transition (see that method's own comment):
+                # _async_get_available_since needs it to know whether this
+                # retroactive jump is itself a new, bigger risk or still
+                # covered by whatever max_size was already anchored.
+                size = classify_version_size(
+                    old_version, new_version, known_prerelease=coordinator._known_prerelease(corrected_release_url, new_version)
+                )
+                since = await coordinator._async_get_available_since(entity_id, new_version, size)
                 available_since = since.isoformat()
             await install_log.async_log_install(
                 entity_id,
                 old_version,
                 new_version,
-                # Corrected for Core the same way coordinator.py's own cache
-                # already is, see release_url_for_entity's own docstring.
                 # A History entry's own release_url is captured once, right
                 # here, and never revisited, so getting this right at
                 # logging time matters even more than for the live cache:
                 # there's no later recompute to fix a wrong value.
-                release_url=release_url_for_entity(hass, entity_id, new_state.attributes.get("release_url"), new_version),
+                release_url=corrected_release_url,
                 supported_features=new_state.attributes.get("supported_features", 0),
                 install_method=install_method,
                 dispatched_via_panel=dispatched_via_panel,
@@ -605,14 +617,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
 
     @callback
     def _on_entity_registry_updated(event) -> None:
+        action = event.data.get("action")
+        entity_id = event.data["entity_id"]
+        if action == "remove" and entity_id.startswith("update.") and entity_id in coordinator.cache:
+            # Reacts immediately to the registry's own authoritative removal
+            # event, rather than waiting for coordinator.py's own periodic
+            # recheck (up to _RECHECK_INTERVAL stale, 15 minutes) to notice
+            # the same thing -- found by /code-review, 2026-12-02. Still not
+            # a replacement for that periodic sweep (see
+            # async_prune_removed_entities's own docstring, issue #20): this
+            # one event, like the live state_changed one it already layers
+            # on top of, can itself still be missed, so the periodic sweep
+            # stays as the self-healing backstop for whatever either of
+            # these ever drops.
+            hass.async_create_task(coordinator._async_refresh_one(entity_id))
+            return
         # old_entity_id is only present on the event when entity_id itself
         # changed, not on a plain name/area edit -- confirmed against real
         # homeassistant/helpers/entity_registry.py source, so this can't
         # misfire on an unrelated registry update.
         old_entity_id = event.data.get("old_entity_id")
-        if event.data.get("action") != "update" or not old_entity_id:
+        if action != "update" or not old_entity_id:
             return
-        new_entity_id = event.data["entity_id"]
+        new_entity_id = entity_id
         if not new_entity_id.startswith("update."):
             return
         hass.async_create_task(_async_apply_entity_rename(old_entity_id, new_entity_id))

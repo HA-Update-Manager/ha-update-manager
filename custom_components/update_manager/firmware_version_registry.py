@@ -35,6 +35,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .cache_freshness import is_cache_fresh
 from .community_votes_api import async_fetch_public_json
 from .const import DOMAIN
 from .zigbee import slugify_zigbee_model
@@ -76,10 +77,7 @@ class FirmwareVersionManager:
 
     def _fresh_cached(self, key: str) -> bool:
         record = self._cache.get(key)
-        if record is None:
-            return False
-        fetched_at = dt_util.parse_datetime(record.get("fetched_at", ""))
-        return fetched_at is not None and dt_util.utcnow() - fetched_at < _REFRESH_INTERVAL
+        return record is not None and is_cache_fresh(record.get("fetched_at"), _REFRESH_INTERVAL)
 
     async def async_get_versions(self, manufacturer: str, model: str, *, force: bool = False) -> dict[str, str]:
         key = _cache_key(manufacturer, model)
