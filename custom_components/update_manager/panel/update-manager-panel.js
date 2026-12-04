@@ -1720,23 +1720,47 @@ function _fallbackBrandIconUrl(owner, repo, dark) {
 // built once, right when _openDetailDialog itself runs, so nothing else
 // ever re-paints to use a result that only lands after that one render).
 const _brandLogoCache = new Map();
+// Every render waiting on the same still-in-flight key, not just the one
+// that happened to ask first -- found live, 2026-12-04: a *different*
+// async check elsewhere in this same dialog (e.g. device-identity)
+// resolving first and rebuilding it started a brand-new render that asked
+// this same question again while the original fetch was still pending.
+// The single-callback version only ever kept the *first* asker's
+// onResolved, silently dropping this second render's own -- and once the
+// fetch did resolve, the first render's own callback found itself stale
+// (isDialogStale(), a later render had since taken over) and skipped its
+// rebuild too, so nothing ever told the still-showing dialog the logo was
+// ready. Only a manual close+reopen (reading the by-then-resolved cache
+// fresh) ever showed it. Same pending-list treatment _makeCachedResolver
+// already uses elsewhere in this file, inlined here rather than switching
+// to that helper outright: unlike its own fetch contract, a network error
+// here deliberately stays cached as "no logo" for this page's lifetime,
+// never retried (see this function's own top comment).
+const _brandLogoPending = new Map();
 function _fallbackBrandLogoUrl(owner, repo, dark, onResolved) {
   const file = dark ? "dark_logo.png" : "logo.png";
   const key = `${owner}/${repo}/${file}`;
   const cached = _brandLogoCache.get(key);
   if (cached) return cached;
-  if (!_brandLogoCache.has(key)) {
-    _brandLogoCache.set(key, false);
-    const url = `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/brand/${file}`;
-    fetch(url, { method: "HEAD" })
-      .then((response) => {
-        if (response.ok) {
-          _brandLogoCache.set(key, url);
-          if (onResolved) onResolved(url);
-        }
-      })
-      .catch(() => {});
+  if (_brandLogoCache.has(key)) {
+    if (onResolved && _brandLogoPending.has(key)) _brandLogoPending.get(key).push(onResolved);
+    return null;
   }
+  _brandLogoCache.set(key, false);
+  _brandLogoPending.set(key, onResolved ? [onResolved] : []);
+  const url = `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/brand/${file}`;
+  fetch(url, { method: "HEAD" })
+    .then((response) => {
+      const waiting = _brandLogoPending.get(key) || [];
+      _brandLogoPending.delete(key);
+      if (response.ok) {
+        _brandLogoCache.set(key, url);
+        waiting.forEach((cb) => cb(url));
+      }
+    })
+    .catch(() => {
+      _brandLogoPending.delete(key);
+    });
   return null;
 }
 
@@ -1788,24 +1812,36 @@ function _fetchBrandsToken(hass) {
   return _brandsTokenPromise;
 }
 const _brandApiLogoCache = new Map();
+// Same lost-callback risk, and same pending-list fix, as
+// _fallbackBrandLogoUrl's own _brandLogoPending above -- see that
+// comment for the real, confirmed-live scenario (a *different* async
+// check elsewhere in the same dialog rebuilding it mid-fetch).
+const _brandApiLogoPending = new Map();
 function _resolveBrandApiLogo(hass, iconUrl, onResolved) {
   const url = iconUrl.replace("icon.png", "logo.png");
   const cached = _brandApiLogoCache.get(url);
   if (cached) return cached;
-  if (!_brandApiLogoCache.has(url)) {
-    _brandApiLogoCache.set(url, false);
-    _fetchBrandsToken(hass).then((token) => {
-      const img = new Image();
-      img.onload = () => {
-        if (img.naturalWidth / img.naturalHeight > 1.3) {
-          _brandApiLogoCache.set(url, url);
-          if (onResolved) onResolved(url);
-        }
-      };
-      img.onerror = () => {};
-      img.src = token ? `${url}?token=${token}` : url;
-    });
+  if (_brandApiLogoCache.has(url)) {
+    if (onResolved && _brandApiLogoPending.has(url)) _brandApiLogoPending.get(url).push(onResolved);
+    return null;
   }
+  _brandApiLogoCache.set(url, false);
+  _brandApiLogoPending.set(url, onResolved ? [onResolved] : []);
+  _fetchBrandsToken(hass).then((token) => {
+    const img = new Image();
+    img.onload = () => {
+      const waiting = _brandApiLogoPending.get(url) || [];
+      _brandApiLogoPending.delete(url);
+      if (img.naturalWidth / img.naturalHeight > 1.3) {
+        _brandApiLogoCache.set(url, url);
+        waiting.forEach((cb) => cb(url));
+      }
+    };
+    img.onerror = () => {
+      _brandApiLogoPending.delete(url);
+    };
+    img.src = token ? `${url}?token=${token}` : url;
+  });
   return null;
 }
 
@@ -1827,22 +1863,33 @@ function _resolveBrandApiLogo(hass, iconUrl, onResolved) {
 // after already being burned exactly once this same session on that
 // same assumption would be reckless.
 const _addonLogoCache = new Map();
+// Same lost-callback risk, and same pending-list fix, as
+// _fallbackBrandLogoUrl's own _brandLogoPending above -- see that
+// comment for the real, confirmed-live scenario.
+const _addonLogoPending = new Map();
 function _resolveAddonLogo(iconUrl, onResolved) {
   const url = iconUrl.replace(/\/icon$/, "/logo");
   const cached = _addonLogoCache.get(url);
   if (cached) return cached;
-  if (!_addonLogoCache.has(url)) {
-    _addonLogoCache.set(url, false);
-    const img = new Image();
-    img.onload = () => {
-      if (img.naturalWidth / img.naturalHeight > 1.3) {
-        _addonLogoCache.set(url, url);
-        if (onResolved) onResolved(url);
-      }
-    };
-    img.onerror = () => {};
-    img.src = url;
+  if (_addonLogoCache.has(url)) {
+    if (onResolved && _addonLogoPending.has(url)) _addonLogoPending.get(url).push(onResolved);
+    return null;
   }
+  _addonLogoCache.set(url, false);
+  _addonLogoPending.set(url, onResolved ? [onResolved] : []);
+  const img = new Image();
+  img.onload = () => {
+    const waiting = _addonLogoPending.get(url) || [];
+    _addonLogoPending.delete(url);
+    if (img.naturalWidth / img.naturalHeight > 1.3) {
+      _addonLogoCache.set(url, url);
+      waiting.forEach((cb) => cb(url));
+    }
+  };
+  img.onerror = () => {
+    _addonLogoPending.delete(url);
+  };
+  img.src = url;
   return null;
 }
 
@@ -6156,7 +6203,13 @@ class UpdateManagerPanel extends HTMLElement {
     // provider outage, in that case). Both cases only ever called when
     // a reason actually exists (see this method's own aiCheckText/
     // ai_check_reason branch), not a general-purpose helper.
-    const addDetailWithInfoButton = (content, text, reason) => {
+    // retryAction, when given (only for a "failed" result still worth
+    // retrying, see this method's own "failed" branch below), is threaded
+    // straight through to the modal itself -- direct user feedback,
+    // 2026-12-03: "Try again" belongs right in this same reason dialog,
+    // the one place that already shows the raw provider error worth
+    // retrying for, not off on its own elsewhere in the page.
+    const addDetailWithInfoButton = (content, text, reason, retryAction) => {
       const detail = document.createElement("div");
       detail.className = "step-detail step-detail-icon";
       const span = document.createElement("span");
@@ -6166,7 +6219,7 @@ class UpdateManagerPanel extends HTMLElement {
       infoBtn.path = ICON_INFO;
       infoBtn.label = tr.ai_safety_check_reason_button_label;
       infoBtn.className = "step-detail-info-button";
-      infoBtn.addEventListener("click", () => this._openAiCheckReasonModal(tr, reason));
+      infoBtn.addEventListener("click", () => this._openAiCheckReasonModal(tr, reason, retryAction));
       detail.appendChild(infoBtn);
       content.appendChild(detail);
     };
@@ -6732,7 +6785,20 @@ class UpdateManagerPanel extends HTMLElement {
             if (standardText) {
               addDetail(step, standardText);
             } else if (u.ai_check_reason) {
-              addDetailWithInfoButton(step, tr.dialog_timeline_ai_check_failed, u.ai_check_reason);
+              // !done: same "nothing left to affect once past the
+              // scheduling stage" gate the Cancel action right below
+              // already uses for this exact step.
+              const retryAction = !done
+                ? async () => {
+                    await this._hass.callWS({
+                      type: "update_manager/retry_ai_check",
+                      entity_id: entityId,
+                      to_version: u.pending_install.to_version,
+                    });
+                    await this._afterDialogAction(entityId);
+                  }
+                : null;
+              addDetailWithInfoButton(step, tr.dialog_timeline_ai_check_failed, u.ai_check_reason, retryAction);
             } else {
               addDetail(step, tr.dialog_timeline_ai_check_failed);
             }
@@ -8135,7 +8201,19 @@ class UpdateManagerPanel extends HTMLElement {
           !!entry.release_notes &&
           _findChangelogHeadingIndex(entry.release_notes, entry.from_version) != null &&
           _findChangelogHeadingIndex(entry.release_notes, entry.to_version) == null;
-        if (entry.release_notes && !releaseNotesLooksWrongForThisJump) {
+        // Temporary: install_log.py's own async_backfill_broken_release_notes
+        // docstring explains the bug this repairs (a since-fixed services.py
+        // tuple-unpacking bug, shipped 2026-09-30 to 2026-12-04, stored the
+        // bare repo owner name as release_notes instead of the real
+        // changelog). That backend sweep only runs on a manual refresh/the
+        // new hourly cycle; this lets opening this one entry repair itself
+        // immediately too, instead of waiting for either. See
+        // TODO-CLAUDE.md for removing this alongside that backend sweep.
+        const releaseNotesLooksLikeBrokenOwner =
+          !!entry.release_notes &&
+          !!_parseGithubReleaseUrl(entry.release_url) &&
+          entry.release_notes === _parseGithubReleaseUrl(entry.release_url).owner;
+        if (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) {
           // Same heading the pending-update dialog's own Release notes
           // section now has (2026-08-01, direct user feedback: "dit
           // consistent doorvoeren binnen een history item" -- History's
@@ -8175,7 +8253,7 @@ class UpdateManagerPanel extends HTMLElement {
         let releaseNotesFetchStarted = false;
         const ensureReleaseNotesSection = () => {
           if (
-            (entry.release_notes && !releaseNotesLooksWrongForThisJump) ||
+            (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) ||
             releaseNotesFetchStarted ||
             !entry.release_url
           ) {
@@ -8209,6 +8287,22 @@ class UpdateManagerPanel extends HTMLElement {
             if (isCore) {
               const announcement = await this._fetchCoreAnnouncement(entry.to_version);
               linkUrl = announcement.url || correctedUrl;
+            }
+            // Temporary, same repair this closure's own
+            // releaseNotesLooksLikeBrokenOwner comment explains -- makes
+            // this live fetch's result stick in install_log.py's own
+            // storage too, not just this one render, fire-and-forget (the
+            // section right below already shows the real notes regardless
+            // of whether this save succeeds).
+            if (notes && releaseNotesLooksLikeBrokenOwner) {
+              this._hass
+                .callWS({
+                  type: "update_manager/patch_history_release_notes",
+                  entity_id: entry.entity_id,
+                  to_version: entry.to_version,
+                  release_notes: notes,
+                })
+                .catch(() => {});
             }
             loader.remove();
             if (isDialogStale()) return;
@@ -8750,15 +8844,48 @@ class UpdateManagerPanel extends HTMLElement {
   // (direct user feedback, 2026-11-26). Same bare ha-dialog construction
   // as _openListModal above, much simpler content (no form, no Save, just
   // a close button), nothing to revert on close either.
-  _openAiCheckReasonModal(tr, reason) {
+  //
+  // retryAction, when given (a failed check still worth retrying, see
+  // _buildTimeline's own call site), adds a "Try again" button as plain
+  // body content, below the reason text -- direct user feedback,
+  // 2026-12-03: not the footer, that's Close's own spot already, and this
+  // is the one place that already shows the raw, unpredictable provider
+  // error (a 503 "high demand", say) worth retrying for.
+  _openAiCheckReasonModal(tr, reason, retryAction) {
     const modal = document.createElement("ha-dialog");
     modal.headerTitle = tr.ai_safety_check_reason_title;
     const body = document.createElement("p");
     body.className = "hint";
     body.textContent = reason;
     modal.appendChild(body);
+    if (retryAction) {
+      // ha-progress-button, same _runProgressAction idiom as every other
+      // action button in this dialog (see addAction's own comment) --
+      // direct user feedback, 2026-12-03: closing this modal immediately
+      // on click, with the real retry still running in the background,
+      // gave no sign anything was happening at all, and the timeline kept
+      // showing the stale pre-retry failure until manually reopened. The
+      // backend call is now awaited all the way through (see
+      // install_manager.py's own async_retry_ai_check), so the spinner
+      // stays up for exactly as long as the real check takes, and this
+      // modal only closes once _afterDialogAction (inside retryAction)
+      // has already rebuilt the dialog with the fresh result.
+      const retryBtn = document.createElement("ha-progress-button");
+      retryBtn.appearance = "filled";
+      retryBtn.size = "s";
+      retryBtn.className = "ai-check-retry-btn";
+      retryBtn.label = tr.retry_ai_check;
+      retryBtn.addEventListener("click", () =>
+        _runProgressAction(retryBtn, async () => {
+          await retryAction();
+          modal.open = false;
+        })
+      );
+      modal.appendChild(retryBtn);
+    }
     const closeBtn = document.createElement("ha-button");
     closeBtn.slot = "footer";
+    closeBtn.appearance = "outlined";
     closeBtn.textContent = tr.close;
     closeBtn.addEventListener("click", () => {
       modal.open = false;
@@ -9720,11 +9847,24 @@ class UpdateManagerPanel extends HTMLElement {
         : allowHealthy
         ? tr.community_vote_problematic
         : toggleLabelOverride || tr.community_report_toggle;
-    // No icon on this button, direct user feedback, 2026-11-29: once this
+    // No icon in Journey A (direct user feedback, 2026-11-29): there, this
     // button lives right under the verdict sentence's own colored icon
-    // (see addReportControls' own wrapper handling), a second alert icon
+    // (see addReportControls' own wrapper handling), so a second alert icon
     // right next to its label was redundant, that sentence already carries
-    // the same icon once.
+    // the same icon once. Journey B's own verdict sentence doesn't
+    // reliably carry that same icon though (found live, 2026-12-02): a
+    // jump nobody's voted on yet shows a plain, icon-less "not yet rated"
+    // line instead, and an already-healthy-only verdict shows a thumb-up
+    // icon, neither one actually duplicating an alert icon this button
+    // would otherwise add, so it keeps its own icon there, matching
+    // healthyBtn right next to it.
+    if (allowHealthy) {
+      const toggleIcon = document.createElement("ha-svg-icon");
+      toggleIcon.slot = "start";
+      toggleIcon.path = verdictIcon(true);
+      toggleIcon.style.setProperty("--mdc-icon-size", "16px");
+      toggleBtn.appendChild(toggleIcon);
+    }
     toggleBtn.addEventListener("click", () => {
       formContainer.hidden = !formContainer.hidden;
       if (viewEl) viewEl.hidden = !formContainer.hidden;
@@ -10712,6 +10852,10 @@ class UpdateManagerPanel extends HTMLElement {
       /* _openListModal's own form, right after this same .hint. See its
          own comment for why this gap is needed here specifically. */
       .list-modal-form { margin-top: var(--ha-space-4, 16px); }
+      /* _openAiCheckReasonModal's own "Try again" button, right after that
+         same .hint -- same gap, same reasoning: butted directly against
+         the reason text otherwise, direct user feedback, 2026-12-03. */
+      .ai-check-retry-btn { margin-top: var(--ha-space-4, 16px); }
       /* A manually-drawn field label (see _buildAutoInstallCard), for a
          field whose own ha-form label had to be suppressed so a hint
          could sit between it and its control. Normal weight, not bold/

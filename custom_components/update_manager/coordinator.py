@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any, cast
 
@@ -306,6 +306,14 @@ _STARTUP_QUERY_STAGGER = 0.05
 # configurable wait granularity (whole days) so it doesn't visibly lag.
 _RECHECK_INTERVAL = timedelta(minutes=15)
 
+# Same two force-refreshes the panel's own manual refresh button always
+# did (community-votes, firmware-version tables) -- see
+# _async_hourly_refresh's own docstring for why these need a slower,
+# separate cadence of their own rather than folding into _RECHECK_INTERVAL
+# above, direct user feedback, 2026-12-04: "alles wat die refresh knop
+# doet zou toch ook automatisch moeten".
+_HOURLY_REFRESH_INTERVAL = timedelta(hours=1)
+
 InstallListener = Callable[[str, str, str, State, bool], None]
 
 
@@ -456,6 +464,15 @@ class UpdateManagerCoordinator:
         # (avoids an import cycle): set via set_retry_failed_ai_checks below,
         # from __init__.py, right after InstallManager is constructed.
         self._retry_failed_ai_checks: Callable[[], None] | None = None
+        # Same reverse-direction reasoning as _retry_failed_ai_checks just
+        # above: install_log.py's own async_backfill_real_versions, wired in
+        # from __init__.py via set_backfill_real_versions, right after
+        # InstallLog exists. Read by _async_periodic_recheck below, direct
+        # user feedback, 2026-12-04 -- this already-cheap, no-network sweep
+        # (a plain in-memory peek over already-logged History entries) used
+        # to run only from the panel's own manual refresh button, with
+        # nothing else ever re-running it automatically.
+        self._backfill_real_versions: Callable[[FirmwareVersionManager], Awaitable[None]] | None = None
         # Serializes every firmware-version submission this instance ever
         # attempts (see async_check_firmware_version_submission's own
         # comment for the cross-key, same-remote-file race this closes) --
@@ -554,6 +571,9 @@ class UpdateManagerCoordinator:
         self._install_listeners: list[InstallListener] = []
         self._unsub_state_changed: Callable[[], None] | None = None
         self._unsub_recheck: Callable[[], None] | None = None
+        # _HOURLY_REFRESH_INTERVAL's own timer handle, see
+        # _async_hourly_refresh's own docstring.
+        self._unsub_hourly_refresh: Callable[[], None] | None = None
         # A precise, one-off wake-up on top of _unsub_recheck's own
         # _RECHECK_INTERVAL safety net -- see _schedule_next_wakeup's own
         # comment for why.
@@ -679,6 +699,9 @@ class UpdateManagerCoordinator:
         # (the scan reaching that same entity a moment later), not a gap.
         self._unsub_state_changed = self.hass.bus.async_listen("state_changed", self._handle_state_changed)
         self._unsub_recheck = async_track_time_interval(self.hass, self._async_periodic_recheck, _RECHECK_INTERVAL)
+        self._unsub_hourly_refresh = async_track_time_interval(
+            self.hass, self._async_hourly_refresh, _HOURLY_REFRESH_INTERVAL
+        )
 
         for entity_id in self.hass.states.async_entity_ids("update"):
             state = self.hass.states.get(entity_id)
@@ -863,6 +886,20 @@ class UpdateManagerCoordinator:
                 # being skipped here either.
                 return False
             self._fire_install_listeners(entity_id, old_installed, new_installed, state, retroactive)
+            # A genuine, confirmed install just happened for this entity --
+            # issue #17's own "don't restart the clock for a same-or-smaller
+            # follow-up release" accumulator (self._available_since, see
+            # _async_get_available_since's own docstring) must not survive
+            # past this point. Found live, 2026-12-03 (issue #17's own
+            # follow-up comment): without this, a brand-new version becoming
+            # available *after* this install still inherited the previous,
+            # already-installed upgrade's own near-spent timestamp and
+            # max_size, showing up as "ready" almost immediately instead of
+            # getting its own full wait period (a real Core update showing
+            # "Update available: November 24" for 2026.12.0, a date from
+            # *before* 2026.11.3 was even installed on November 28).
+            if self._available_since.pop(key, None) is not None:
+                self._available_since_store.async_delay_save(lambda: self._available_since, 1.0)
         if old_installed != new_installed:
             self._last_installed_version[key] = new_installed
             self._last_installed_store.async_delay_save(lambda: self._last_installed_version, 1.0)
@@ -984,6 +1021,9 @@ class UpdateManagerCoordinator:
         if self._unsub_recheck is not None:
             self._unsub_recheck()
             self._unsub_recheck = None
+        if self._unsub_hourly_refresh is not None:
+            self._unsub_hourly_refresh()
+            self._unsub_hourly_refresh = None
         if self._unsub_next_wakeup is not None:
             self._unsub_next_wakeup()
             self._unsub_next_wakeup = None
@@ -1042,6 +1082,7 @@ class UpdateManagerCoordinator:
             if cached["status"] == "skipped":
                 if not self._is_own_skip(entity_id, cached["latest_version"]):
                     continue
+            previous_status = cached.get("status")
             cached.update(self._derive_status_fields(entity_id, cached, now))
             cached["auto_install_excluded"] = _is_excluded_from_auto_install(
                 entity_id, self.excluded_entities
@@ -1052,6 +1093,40 @@ class UpdateManagerCoordinator:
             state = states[entity_id]
             if state is not None:
                 cached["native_auto_update"] = has_native_auto_update(state)
+            if previous_status != "ready" and cached.get("status") == "ready":
+                self._refresh_on_newly_ready(entity_id, cached)
+
+    def _refresh_on_newly_ready(self, entity_id: str, cached: dict) -> None:
+        """Fires the moment an entity's own status first crosses into
+        "ready" purely from time passing (_recompute_all's own periodic
+        recheck -- a real state_changed event already triggers
+        _async_cache_active's own refresh independently, this never
+        duplicates that). "Ready" is the one moment an auto-install
+        decision might actually get made right afterwards, direct user
+        feedback, 2026-12-04: community votes and the firmware-version
+        table are each still whatever they last happened to be, possibly
+        from well before this entity's own wait period even started, with
+        nothing else about to refresh either until the next hourly sweep
+        (_async_hourly_refresh) or a manual click. Scoped to this one
+        entity, not every entity (the hourly sweep's own job); fired as
+        background tasks, not awaited, since this runs from inside
+        _recompute_all, itself a plain sync method."""
+        if self._community_verdict_manager is not None:
+            self.hass.async_create_task(
+                self._async_refresh_community_verdict(
+                    entity_id,
+                    cached.get("release_url"),
+                    cached["latest_version"],
+                    cached["installed_version"],
+                    force=True,
+                )
+            )
+        if self._firmware_version_manager is not None:
+            self.hass.async_create_task(
+                self._async_refresh_firmware_version_display(
+                    entity_id, cached["installed_version"], cached["latest_version"], force=True
+                )
+            )
 
     async def async_prune_removed_entities(self) -> None:
         """An entity genuinely gone (its own integration/app removed) used
@@ -1118,11 +1193,48 @@ class UpdateManagerCoordinator:
         # returns immediately, nothing to await here either.
         if self._retry_failed_ai_checks is not None:
             self._retry_failed_ai_checks()
+        # Same self-healing spirit again, direct user feedback, 2026-12-04:
+        # an already-logged History entry's own from/to real firmware
+        # version could otherwise sit un-backfilled forever if nobody
+        # happens to click the manual refresh button, even once the shared
+        # firmware-version table actually learns it. A plain in-memory peek
+        # over already-logged entries, no network call of its own -- cheap
+        # enough to just always run here, unlike the hourly sweep below.
+        if self._backfill_real_versions is not None and self._firmware_version_manager is not None:
+            await self._backfill_real_versions(self._firmware_version_manager)
 
     def set_retry_failed_ai_checks(self, callback: Callable[[], None]) -> None:
         """See self._retry_failed_ai_checks's own comment for why this is a
         post-construction setter rather than a constructor argument."""
         self._retry_failed_ai_checks = callback
+
+    def set_backfill_real_versions(self, callback: Callable[[FirmwareVersionManager], Awaitable[None]]) -> None:
+        """See self._backfill_real_versions's own comment for why this is a
+        post-construction setter rather than a constructor argument."""
+        self._backfill_real_versions = callback
+
+    async def _async_hourly_refresh(self, now: datetime) -> None:
+        """Same two force-refreshes the panel's own manual refresh button
+        always did (community-votes, firmware-version tables), now also on
+        their own automatic cadence -- direct user feedback, 2026-12-04:
+        "alles wat die refresh knop doet zou toch ook automatisch moeten".
+        Kept on its own, hour-long timer rather than folded into
+        _async_periodic_recheck's 15-minute one: both of these bypass
+        their own manager's hour-long freshness window on purpose (see
+        async_force_refresh_community_verdicts/
+        async_force_refresh_firmware_versions's own docstrings), so doing
+        that every 15 minutes for every entity would just be unnecessary
+        extra traffic against community-votes/the firmware-version tables,
+        for data that mostly hasn't changed since the last pass anyway."""
+        if self._community_verdict_manager is not None:
+            await self.async_force_refresh_community_verdicts()
+        if self._firmware_version_manager is not None:
+            recent_entity_ids = (
+                self._recent_install_entity_ids_provider()
+                if self._recent_install_entity_ids_provider is not None
+                else set()
+            )
+            await self.async_force_refresh_firmware_versions(recent_entity_ids)
 
     async def _async_retry_recent_firmware_submissions(self) -> None:
         """See _async_periodic_recheck's own call site for why this exists.
@@ -1984,21 +2096,56 @@ class UpdateManagerCoordinator:
         trusted_vote, trusted_voters_matched = self._community_verdict_manager.peek_cached_trusted_vote(
             entity_id, latest, installed_version
         )
+        self.patch_cached_community_verdict(
+            entity_id, latest, verdict, trusted_vote, trusted_voters_matched, installed_version=installed_version
+        )
+
+    def patch_cached_community_verdict(
+        self,
+        entity_id: str,
+        latest_version: str,
+        verdict: dict,
+        trusted_vote: str | None,
+        trusted_voters_matched: list[str],
+        *,
+        installed_version: str | None = None,
+    ) -> None:
+        """Writes an already-fetched, live community-verdict result into
+        entity_id's own cache entry, the same fields
+        _async_refresh_community_verdict's own background task already
+        patches (that method now just calls this directly, found by
+        /simplify while adding the second caller below) -- shared with
+        websocket_api.py's own verdict_for_version handler, direct user
+        feedback, 2026-12-04: a dialog that opens for a pending update
+        already pays for a genuinely live, uncached vote fetch of its own
+        (see that handler's own docstring for why), but used to just throw
+        that answer away once the dialog closed instead of also updating
+        the row's own badge with it -- "(Dure) data weggooien is sowieso
+        een dom idee".
+
+        Guarded the same way the original inline version was: only applied
+        while the cache entry still refers to the exact same jump this
+        result is actually for (entity_id's own cache entry may have moved
+        on, e.g. a newer version, by the time a slower caller's fetch
+        resolves). installed_version is optional, left unchecked by
+        websocket_api.py's own caller, which has no specific installed_version
+        of its own to compare against (the dialog fetches by entity_id +
+        target version alone) -- latest_version alone is still enough to
+        catch the one case that matters there too, a newer version having
+        since appeared."""
         cached = self.cache.get(entity_id)
-        if (
-            cached is not None
-            and cached.get("latest_version") == latest
-            and cached.get("installed_version") == installed_version
-        ):
-            cached["community_verdict"] = verdict
-            cached["trusted_vote"] = trusted_vote
-            cached["trusted_voters_matched"] = trusted_voters_matched
-            # Kept in sync with the fields above, not just set once at the
-            # initial cache build: this exact async refresh is what makes
-            # community_verdict/trusted_vote go stale in the first place,
-            # held_back_by_community would silently follow if left alone
-            # here.
-            cached["held_back_by_community"] = self._held_back_by_community(entity_id, trusted_vote, verdict)
+        if cached is None or cached.get("latest_version") != latest_version:
+            return
+        if installed_version is not None and cached.get("installed_version") != installed_version:
+            return
+        cached["community_verdict"] = verdict
+        cached["trusted_vote"] = trusted_vote
+        cached["trusted_voters_matched"] = trusted_voters_matched
+        # Kept in sync with the fields above, not just set once at the
+        # initial cache build: this is what makes community_verdict/
+        # trusted_vote go stale in the first place, held_back_by_community
+        # would silently follow if left alone here.
+        cached["held_back_by_community"] = self._held_back_by_community(entity_id, trusted_vote, verdict)
 
     async def async_force_refresh_community_verdicts(self) -> None:
         """Bypasses CommunityVerdictManager's own hour-long freshness window

@@ -344,7 +344,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
             # text a person would see there, not a separately-maintained
             # copy of that logic.
             result = await async_fetch_github_release_notes(hass, release_url, access_token, from_version, to_version)
-            notes, owner, repo, corrected_url = (None, None, None, None) if result is None else result
+            owner, repo, notes, corrected_url = (None, None, None, None) if result is None else result
             if not notes:
                 notes = await _async_zigbee_ota_fallback(entity_id, from_version, to_version)
 

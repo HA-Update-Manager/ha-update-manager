@@ -614,19 +614,24 @@ class InstallManager:
 
     def async_retry_missing_ai_checks(self) -> None:
         """Called by coordinator.py's own periodic self-healing recheck
-        (every 15 minutes, no human involved), deliberately narrower
-        than async_retry_missing_or_failed_ai_checks below. Direct user
+        (every 15 minutes, no human involved), deliberately narrower than
+        async_retry_missing_or_failed_ai_checks below. Direct user
         feedback, 2026-11-27: endlessly re-running an already-failed check
         on a timer, forever, isn't "self-healing" for a failure reason
         that's an established fact about this exact release (no release
-        notes exist for it, say), not a transient glitch. That would
-        just hammer the same ai_task entity every 15 minutes for no
-        reason, indefinitely. Only ever retries an entity that's never
-        been checked at all (see the shared method's own point 2), which
-        a periodic timer catching up on its own is genuinely reasonable
-        for. A genuine past failure is still retried, just only by the
-        manual refresh button, an explicit, one-off human action, not an
-        automatic loop that never stops asking."""
+        notes exist for it, say), not a transient glitch. That would just
+        hammer the same ai_task entity every 15 minutes for no reason,
+        indefinitely. Retries an entity that's never been checked at all
+        (see the shared method's own point 2) the same as the manual
+        button does, plus -- direct user feedback, 2026-12-03 -- a genuine
+        past failure whose own reason_code is None: that shape is always a
+        raw, unpredictable ai_task/provider error (a 503 "high demand",
+        a timeout), never a known, stable fact about this release the way
+        no_release_notes/fetch_error are, so it's usually gone again a
+        quarter-hour later and is worth this same quiet self-heal. A known,
+        stable reason_code is still left for the manual refresh button
+        alone, an explicit, one-off human action, not an automatic loop
+        that never stops asking something that won't change."""
         self._async_retry_ai_checks(include_previously_failed=False)
 
     def async_retry_missing_or_failed_ai_checks(self) -> None:
@@ -638,8 +643,9 @@ class InstallManager:
 
         1. A real, now-fixed bug left several entities' own AI safety
            check marked "failed" with no way to ever get a fresh attempt.
-           Deliberately only retried here, not by the periodic recheck
-           too, see async_retry_missing_ai_checks's own comment for why.
+           Retries every failure regardless of reason_code, unlike the
+           periodic recheck above, which leaves a known, stable one (see
+           that method's own comment) for this button alone.
         2. An entity already pending/announced *before* an ai_task entity
            was ever configured (or before this feature even existed) never
            got a first attempt at all, not just a failed one. The check
@@ -650,6 +656,38 @@ class InstallManager:
            and retry. Confirmed live, 2026-11-27: several already-pending
            entities showed no AI-check detail at all in the timeline."""
         self._async_retry_ai_checks(include_previously_failed=True)
+
+    async def async_retry_ai_check(self, entity_id: str, to_version: str) -> None:
+        """The panel's own per-entity "Try again" action, right next to a
+        failed AI safety check in that one entity's own timeline -- unlike
+        both policies above, always retries regardless of reason_code: an
+        explicit, deliberate click on this exact entity is reason enough
+        on its own, the same "a human asked for this one, right now" logic
+        the manual refresh button already applies to every failure at
+        once. to_version is required and must still match the live
+        PendingAnnouncement -- a stale dialog clicking "Try again" for a
+        jump that's already resolved (installed, cancelled, superseded by
+        a newer version) is simply a no-op, not an error.
+
+        Awaited all the way through, unlike the batch retries above (a
+        detached task each, so one slow ai_task call can't hold up
+        several others queued behind it) -- a single explicit click has no
+        such batching concern, and the panel's own "Try again" button
+        (ha-progress-button, see _openAiCheckReasonModal) needs this to
+        actually finish before it re-reads the result, direct user
+        feedback, 2026-12-03: the fire-and-forget version left the dialog
+        showing the stale pre-retry failure until manually closed and
+        reopened."""
+        ai_task_entity_id = self._rules.ai_safety_check_entity_id
+        if not ai_task_entity_id:
+            return
+        pending = self._pending.get(entity_id)
+        if pending is None or pending.to_version != to_version:
+            return
+        from_version = self._current_from_version(entity_id)
+        if from_version is None:
+            return
+        await self._async_handle_ai_safety_check(entity_id, from_version, to_version, ai_task_entity_id)
 
     def _current_from_version(self, entity_id: str) -> str | None:
         """entity_id's currently-installed version per the coordinator's own
@@ -678,17 +716,21 @@ class InstallManager:
             return
         candidates: list[tuple[str, str, str]] = []
         retried_entity_ids: set[str] = set()
-        if include_previously_failed:
-            for entity_id, (to_version, status, _reason, _reason_code, _notable) in list(
-                self._ai_check_results.items()
-            ):
-                if status != "failed":
-                    continue
-                from_version = self._current_from_version(entity_id)
-                if from_version is None:
-                    continue
-                candidates.append((entity_id, from_version, to_version))
-                retried_entity_ids.add(entity_id)
+        for entity_id, (to_version, status, _reason, reason_code, _notable) in list(self._ai_check_results.items()):
+            if status != "failed":
+                continue
+            # include_previously_failed (the manual refresh button) retries
+            # every failure; the periodic self-heal only retries one whose
+            # reason_code is None -- see async_retry_missing_ai_checks's own
+            # docstring for why that shape, specifically, is worth an
+            # automatic retry and a known, stable one isn't.
+            if not include_previously_failed and reason_code is not None:
+                continue
+            from_version = self._current_from_version(entity_id)
+            if from_version is None:
+                continue
+            candidates.append((entity_id, from_version, to_version))
+            retried_entity_ids.add(entity_id)
         # Whitelisted/instant entities never reach self._pending at all
         # (decide_action sends those straight to "execute", see
         # announcer.py's own docstring), so iterating this dict already

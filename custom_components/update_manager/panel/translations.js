@@ -492,6 +492,10 @@ export const TRANSLATIONS = {
     save: "Save",
     settings_saved_toast: "Settings saved",
     cancel_auto_install: "Cancel",
+    // The pending-update dialog's own button, next to Cancel, only while a
+    // failed AI safety check hasn't blocked or executed yet -- see
+    // install_manager.py's own async_retry_ai_check docstring.
+    retry_ai_check: "Try again",
     // The pending-update dialog's own button, next to Cancel -- forces
     // this one jump to evaluate as ready immediately, skipping the rest of
     // its postponement period. Not bare "Ready" (reads as a status, not an
@@ -889,6 +893,7 @@ export const TRANSLATIONS = {
     save: "Opslaan",
     settings_saved_toast: "Instellingen opgeslagen",
     cancel_auto_install: "Annuleren",
+    retry_ai_check: "Opnieuw proberen",
     dialog_force_ready: "Nu klaar",
     dialog_open_update: "Update openen",
     dialog_skip: "Overslaan",

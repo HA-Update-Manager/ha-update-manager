@@ -10,6 +10,7 @@ not the state machine.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -21,6 +22,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN, SERVICE_GET_RELEASE_NOTES
 from .firmware_version_discovery import backfill_real_versions_for_entry
 from .firmware_version_registry import FirmwareVersionManager
+from .github_release_notes import parse_release_url
 from .install_log_retention import DEFAULT_POLICY, apply_release_notes_retention, enforce_byte_backstop
 
 _LOGGER = logging.getLogger(__name__)
@@ -257,6 +259,106 @@ class InstallLog:
             if to_real and not entry.get("to_version_real"):
                 entry["to_version_real"] = to_real
                 changed = True
+        if changed:
+            await self._store.async_save(self._entries)
+
+    async def async_backfill_broken_release_notes(self, access_token: str | None) -> None:
+        """Repairs an already-logged entry's own release_notes whenever it
+        still exactly matches the broken output of a now-fixed tuple-
+        unpacking bug in services.py's own _async_get_release_notes (fixed
+        2026-12-04, shipped since 0.12.0, 30 September): (owner, repo,
+        notes, corrected_url) was unpacked as (notes, owner, repo,
+        corrected_url), so every entry logged through that function's
+        GitHub-fallback branch got the bare repo owner name (e.g.
+        "home-assistant") instead of the real changelog, with the actual
+        notes text landing unused in a variable nothing read. Confirmed
+        live, 2026-12-04, on Supervisor's own History entries.
+
+        Triggered by the panel's own manual refresh button (see
+        websocket_api.py), same reasoning as async_backfill_real_versions
+        above -- a full sweep isn't worth paying on every coordinator cycle.
+
+        Re-checks an entry's own current content every time, rather than a
+        persisted "already tried this one" flag an earlier version of this
+        method had: direct user feedback, 2026-12-04, still showing the
+        broken owner name after refresh, with nothing in the logs. That
+        flag was set unconditionally on the very first attempt, including a
+        failed one (a transient network hiccup, no linked GitHub account
+        yet, a rate limit) -- permanently locking out any later repair for
+        that entry the moment that happened, with no warning it had.
+
+        Only ever reaches the network for an entry whose stored text is
+        *exactly* the broken signature (current == owner) -- a bounded,
+        shrinking set (every real repair removes one from it for good).
+        Deliberately not "current is falsy", despite that reading as
+        "nothing to lose either way": direct user feedback, 2026-12-04,
+        still slow and still broken after the notes_backfill_attempted
+        removal above -- that broader condition also re-fetched every
+        entry that simply never had notes at all (an unrelated, much
+        larger, genuinely never-shrinking set, e.g. an old entry whose
+        release has since been deleted upstream), starving the one-time
+        repair this function actually exists for of its own refresh
+        click, sequentially, behind however many of those came first.
+        Fetches for the real candidates now also run concurrently
+        (asyncio.gather), not one response awaited before the next request
+        even starts -- same "independent remote fetches, no reason to
+        serialize" reasoning already applied to this file's own sibling
+        refresh calls in websocket_api.py."""
+        # Deferred: websocket_api.py already imports install_log.py's own
+        # InstallLog, so importing it back at module level here would be
+        # circular. Safe the other way around -- this module isn't imported
+        # by websocket_api.py or anything it itself imports.
+        from .websocket_api import async_fetch_github_release_notes
+
+        candidates: list[dict[str, Any]] = []
+        for entry in self._entries:
+            parsed = parse_release_url(entry.get("release_url"))
+            if parsed is None:
+                continue
+            owner, _repo, _tag = parsed
+            if entry.get("release_notes") == owner:
+                candidates.append(entry)
+
+        async def _repair(entry: dict[str, Any]) -> bool:
+            result = await async_fetch_github_release_notes(
+                self._hass, entry.get("release_url"), access_token, entry.get("from_version"), entry.get("to_version")
+            )
+            if result is None:
+                return False
+            _owner, _repo, notes, _corrected_url = result
+            if notes and notes != entry.get("release_notes"):
+                entry["release_notes"] = notes
+                return True
+            return False
+
+        results = await asyncio.gather(*(_repair(entry) for entry in candidates))
+        if any(results):
+            await self._store.async_save(self._entries)
+
+    async def async_patch_release_notes(self, entity_id: str, to_version: str, release_notes: str) -> None:
+        """Writes a live-fetched release_notes straight into every already-
+        logged entity_id/to_version entry whose own stored text still
+        exactly matches async_backfill_broken_release_notes's own broken
+        bare-owner signature -- the panel's own History-entry expand
+        already pays for a live GitHub fetch to *show* the real notes once
+        (see update-manager-panel.js's own ensureReleaseNotesSection), this
+        makes that the last time this one entry ever needs it too, not
+        just that one render. Same temporary lifetime as
+        async_backfill_broken_release_notes itself -- see TODO-CLAUDE.md
+        for removing both once the bug they're repairing is far enough in
+        the past that no live entry can still carry its broken output."""
+        changed = False
+        for entry in self._entries:
+            if entry.get("entity_id") != entity_id or entry.get("to_version") != to_version:
+                continue
+            parsed = parse_release_url(entry.get("release_url"))
+            if parsed is None:
+                continue
+            owner, _repo, _tag = parsed
+            if entry.get("release_notes") != owner:
+                continue
+            entry["release_notes"] = release_notes
+            changed = True
         if changed:
             await self._store.async_save(self._entries)
 

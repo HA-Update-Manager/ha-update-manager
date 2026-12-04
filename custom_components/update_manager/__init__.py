@@ -244,6 +244,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # feedback, 2026-11-27), see its own set_retry_failed_ai_checks
     # docstring.
     coordinator.set_retry_failed_ai_checks(install_manager.async_retry_missing_ai_checks)
+    # Same reasoning again, see coordinator.py's own set_backfill_real_versions
+    # docstring: an already-logged History entry's own from/to real firmware
+    # version is now also backfilled on every periodic recheck, not just a
+    # manual refresh click.
+    coordinator.set_backfill_real_versions(install_log.async_backfill_real_versions)
     # Same reasoning, see rollout_manager.py's own set_failure_handler
     # docstring: a queued entry's install can fail too, once this module is
     # the one dispatching it, and it needs the exact same cleanup/
@@ -709,7 +714,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # be set up first) so it exists before any platform below creates an
     # entity that references it.
     device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(config_entry_id=entry.entry_id, **update_manager_device_info(entry))
+    # async_get_or_create_from_info, not **update_manager_device_info(entry)
+    # -- found live, 2026-12-04, from HA's own deprecation warning:
+    # DeviceInfo moved from a TypedDict to a real dataclass, and dict-style
+    # unpacking (which its own compatibility shim still allows today) is
+    # deprecated, removed in 2027.12 (see contributors.home-assistant.io/
+    # blog/2026/11/19/device-info-mapping). That post's own recommended fix
+    # is this method (taking the DeviceInfo object directly), not
+    # `.as_dict()` -- as_dict() avoids the warning too, but is meant for
+    # serializing a DeviceInfo (Store/event data/WebSocket), not for
+    # registering one.
+    device_registry.async_get_or_create_from_info(
+        config_entry_id=entry.entry_id, device_info=update_manager_device_info(entry)
+    )
     _migrate_enabled_switch_entity_id(hass)
 
     async_setup_websocket_api(hass)

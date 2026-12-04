@@ -325,6 +325,12 @@ async def _handle_refresh_community_verdicts(
     # the refresh above may have just learned it -- direct user feedback,
     # 2026-11-24.
     await data.install_log.async_backfill_real_versions(data.firmware_version_manager)
+    # One-time repair for an already-logged entry's own release_notes,
+    # broken by a now-fixed tuple-unpacking bug -- see
+    # async_backfill_broken_release_notes's own docstring. Same access
+    # token the live dialog's own GitHub fallback already uses.
+    access_token = await data.github_auth_manager.async_get_valid_access_token()
+    await data.install_log.async_backfill_broken_release_notes(access_token)
     await _async_reconcile_my_votes(hass, data)
     await data.install_manager.async_force_reevaluate()
     # Same "a manual refresh should also retry what's stale" intent as
@@ -457,6 +463,7 @@ async def async_fetch_github_release_notes(
     this module."""
     parsed = parse_release_url(release_url)
     if parsed is None:
+        _LOGGER.debug("Release notes: %r doesn't look like a GitHub release URL", release_url)
         return None
     owner, repo, tag = parsed
     is_core = owner == "home-assistant" and repo == "core"
@@ -470,6 +477,11 @@ async def async_fetch_github_release_notes(
             async with session.get(
                 f"https://api.github.com/repos/{owner}/{repo}/releases", headers=headers, timeout=10
             ) as response:
+                if response.status != 200:
+                    _LOGGER.debug(
+                        "Release notes: listing %s/%s releases returned %s (auth: %s)",
+                        owner, repo, response.status, bool(access_token),
+                    )
                 if response.status == 200:
                     releases = await response.json()
                     releases = await _async_ensure_releases_present(
@@ -489,6 +501,11 @@ async def async_fetch_github_release_notes(
                                 owner, repo, release.get("tag_name", ""), bool(release.get("prerelease"))
                             )
                     matched = find_release_by_version(releases, to_version) if to_version else None
+                    if to_version and matched is None:
+                        _LOGGER.debug(
+                            "Release notes: %s not found among %s/%s's %d fetched releases",
+                            to_version, owner, repo, len(releases),
+                        )
                     corrected_url = matched.get("html_url") if matched is not None else None
                     if matched is not None:
                         tag = matched.get("tag_name", tag)
@@ -510,27 +527,39 @@ async def async_fetch_github_release_notes(
                     # release a second time whenever from_version was absent,
                     # or its own compile attempt above found nothing usable.
                     if matched is not None:
-                        matched_tag = matched.get("tag_name", tag)
-                        notes = await _async_core_aware_section(hass, is_core, matched_tag, matched.get("body"))
-                        return (owner, repo, notes, corrected_url)
+                        return await _async_single_release_result(hass, is_core, owner, repo, matched, tag, corrected_url)
         except Exception:
-            pass
+            _LOGGER.debug("Release notes: listing %s/%s releases raised", owner, repo, exc_info=True)
 
     try:
         async with session.get(
             f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}", headers=headers, timeout=10
         ) as response:
             if response.status != 200:
+                _LOGGER.debug(
+                    "Release notes: single-tag fetch for %s/%s@%s returned %s (auth: %s)",
+                    owner, repo, tag, response.status, bool(access_token),
+                )
                 return (owner, repo, None, None)
             data = await response.json()
     except Exception:
+        _LOGGER.debug("Release notes: single-tag fetch for %s/%s@%s raised", owner, repo, tag, exc_info=True)
         return (owner, repo, None, None)
     # Same "## {tag_name}" heading (and Core .0 intro-substitution) treatment
     # as the matched-release path above, for the same reason -- this is
     # reached whenever from_version/to_version were both absent, or the
     # listing fetch above failed.
-    notes = await _async_core_aware_section(hass, is_core, data.get("tag_name", tag), data.get("body"))
-    return (owner, repo, notes, None)
+    return await _async_single_release_result(hass, is_core, owner, repo, data, tag, None)
+
+
+async def _async_single_release_result(
+    hass: HomeAssistant, is_core: bool, owner: str, repo: str, release: dict[str, Any], tag: str, corrected_url: str | None
+) -> tuple[str, str, str | None, str | None]:
+    """(owner, repo, notes, corrected_url) for a single already-fetched release dict -- shared by
+    async_fetch_github_release_notes's own matched-release path and its single-tag fallback, which
+    both used to build this same tuple independently."""
+    notes = await _async_core_aware_section(hass, is_core, release.get("tag_name", tag), release.get("body"))
+    return (owner, repo, notes, corrected_url)
 
 
 async def _async_ensure_releases_present(
@@ -896,6 +925,32 @@ def _handle_install_log(hass: HomeAssistant, connection: websocket_api.ActiveCon
 @websocket_api.async_response
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "update_manager/patch_history_release_notes",
+        vol.Required("entity_id"): str,
+        vol.Required("to_version"): str,
+        vol.Required("release_notes"): str,
+    }
+)
+async def _handle_patch_history_release_notes(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Temporary: see InstallLog.async_patch_release_notes's own docstring
+    and TODO-CLAUDE.md. Called by the panel right after its own
+    History-entry expand already fetched real notes live to repair a
+    bare-owner-name entry it noticed on screen -- this just makes that
+    fetch's result stick for next time too, instead of only that render."""
+    data = _get_data(hass)
+    if not data:
+        connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
+        return
+    await data.install_log.async_patch_release_notes(msg["entity_id"], msg["to_version"], msg["release_notes"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "update_manager/cancel_pending_install",
         vol.Required("entity_id"): str,
         # The version to cancel auto-install for -- required, not read off
@@ -913,6 +968,35 @@ async def _handle_cancel_pending_install(
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
     await data.install_manager.async_cancel(msg["entity_id"], msg["to_version"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/retry_ai_check",
+        vol.Required("entity_id"): str,
+        # Required, same "pin to the exact jump the dialog showed" reasoning
+        # cancel_pending_install's own to_version already documents -- a
+        # stale dialog's own click is simply a no-op server-side (see
+        # install_manager.py's own async_retry_ai_check) rather than
+        # retrying whatever jump happens to be live by the time this lands.
+        vol.Required("to_version"): str,
+    }
+)
+async def _handle_retry_ai_check(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """The panel's own per-entity "Try again" button, next to a failed AI
+    safety check in that one entity's own timeline -- awaited all the way
+    through (see install_manager.py's own async_retry_ai_check docstring),
+    unlike every other AI-check trigger in this module: the button itself
+    is a ha-progress-button that shows a spinner for exactly this long,
+    then re-reads the real result, direct user feedback, 2026-12-03."""
+    data = _get_data(hass)
+    if not data:
+        connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
+        return
+    await data.install_manager.async_retry_ai_check(msg["entity_id"], msg["to_version"])
     connection.send_result(msg["id"])
 
 
@@ -1565,6 +1649,17 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
             if data.my_votes_manager.is_stale(identity.jump_key, _STALE_VOTE_GRACE_PERIOD):
                 await data.my_votes_manager.async_forget(identity.jump_key)
                 my_verdict = None
+        # Already paid for a genuinely live, uncached fetch above (see this
+        # handler's own docstring for why) -- shares that same answer with
+        # the row's own badge too instead of throwing it away once this
+        # dialog closes, direct user feedback, 2026-12-04. Gated on
+        # fetch_ok: a transient failure already falls back to EMPTY_VERDICT_RESULT-
+        # shaped zeros above, which would otherwise overwrite a perfectly
+        # good existing cache entry with a wrong "nobody's voted" one.
+        if fetch_ok:
+            data.coordinator.patch_cached_community_verdict(
+                msg["entity_id"], msg["version"], verdict, trusted_vote, trusted_voters_matched
+            )
     else:
         verdict, other_jumps, trusted_vote, trusted_voters_matched, problematic_reasons, my_reason, _, _ = EMPTY_VERDICT_RESULT
         my_verdict = None
@@ -1722,7 +1817,9 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_device_identity)
     websocket_api.async_register_command(hass, _handle_zigbee_ota_release_notes)
     websocket_api.async_register_command(hass, _handle_install_log)
+    websocket_api.async_register_command(hass, _handle_patch_history_release_notes)
     websocket_api.async_register_command(hass, _handle_cancel_pending_install)
+    websocket_api.async_register_command(hass, _handle_retry_ai_check)
     websocket_api.async_register_command(hass, _handle_force_ready)
     websocket_api.async_register_command(hass, _handle_cancel_queued)
     websocket_api.async_register_command(hass, _handle_install)
