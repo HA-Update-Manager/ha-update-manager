@@ -1006,6 +1006,51 @@ function addDetailWithIcon(content, iconPath, text, variant = null, title = null
   return wrapper;
 }
 
+// Renders a communityDetailPlan's own plan.lines into `container`: one
+// addDetailWithIcon row per line, a trailing colon (not the translation's
+// own period) whenever a reason list actually follows, and one real <ul>
+// of reasons under a problematic line that has any (yours first, then
+// everyone else's, no separate heading) -- see communityDetailPlan's own
+// comment for why that list is never shown for a problematic line with
+// nothing to list, or for a healthy one at all. Shared by the timeline's
+// own addCommunityDetail and the History card's own renderInfo, found by
+// review, 2026-12-06: both kept their own copy of this exact loop after
+// addDetailWithIcon was hoisted, differing only in which outer variable
+// captured its return values. title (optional): passed straight through
+// to addDetailWithIcon's own disclaimer tooltip param.
+// Returns { problematicWrapper, myReasonEl }, both null when plan.lines
+// has no problematic line at all: problematicWrapper is that line's own
+// wrapper (addReportControls' own attach point for its form), myReasonEl
+// the <li> built for your own reason, if you gave one (addReportControls'
+// own viewEl). Only the timeline's own addCommunityDetail uses either.
+function renderCommunityVerdictLines(container, tr, plan, title = null) {
+  let problematicWrapper = null;
+  let myReasonEl = null;
+  for (const line of plan.lines) {
+    const hasReasonList = line.direction === "problematic" && (plan.myReason || plan.reasons.length > 0);
+    const wrapper = addDetailWithIcon(
+      container, line.icon, hasReasonList ? line.text.replace(/\.$/, ":") : line.text, line.direction, title
+    );
+    if (line.direction === "problematic") problematicWrapper = wrapper;
+    if (!hasReasonList) continue;
+    const list = buildReasonList(tr, plan.reasons);
+    if (plan.myReason) {
+      myReasonEl = document.createElement("li");
+      myReasonEl.textContent = reasonLineText(tr, plan.myReason, false);
+      appendReasonLink(myReasonEl, plan.myReason);
+      list.insertBefore(myReasonEl, list.firstChild);
+    }
+    wrapper.appendChild(list);
+    if (plan.hiddenCount > 0) {
+      const more = document.createElement("p");
+      more.className = "hint";
+      more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
+      wrapper.appendChild(more);
+    }
+  }
+  return { problematicWrapper, myReasonEl };
+}
+
 // The one combined "Category: notes" line every reason display shows,
 // trusted-prefixed the same way as the standalone "Trusted vote: @name..."
 // line above it. Shared by buildReasonItem's own icon row below and
@@ -6348,47 +6393,9 @@ class UpdateManagerPanel extends HTMLElement {
         effectiveTrustedVotersMatched,
         communityProblematicReasons
       );
-      let problematicWrapper = null;
-      for (const line of plan.lines) {
-        // A trailing colon, not the translation's own period, whenever a
-        // bulleted breakdown actually follows right below this line (see
-        // buildReasonList's own <ul> further down). Direct user feedback,
-        // 2026-11-29: a flat period read as two
-        // unrelated facts stacked on top of each other, not one sentence
-        // introducing its own detail. Never touches the healthy direction
-        // (never followed by a reason list) or a problematic line with
-        // nothing to list below it (no myReason, nobody else's reason
-        // known either): that one stays a plain, self-contained sentence.
-        const hasReasonList = line.direction === "problematic" && (plan.myReason || plan.reasons.length > 0);
-        const wrapper = addDetailWithIcon(step, line.icon, hasReasonList ? line.text.replace(/\.$/, ":") : line.text, line.direction);
-        if (line.direction === "problematic") problematicWrapper = wrapper;
-        if (line.direction !== "problematic") continue;
-        if (!hasReasonList) continue;
-        // One real <ul>, yours first (same "attached to your own vote, not
-        // buried unattributed in the generic list" reasoning
-        // _buildCommunitySection already used for this), then everyone
-        // else's, no separate "Reported reasons" heading in between.
-        // Direct user feedback, 2026-11-29: the colon-ended sentence right
-        // above already introduces this exact list. Appended into the
-        // sentence's own wrapper, not as a separate sibling of it, so it
-        // lines up under the sentence text by construction (same flex
-        // column), not via a margin guessed to match the icon's width.
-        const list = buildReasonList(tr, plan.reasons);
-        if (plan.myReason) {
-          myReasonEl = document.createElement("li");
-          myReasonEl.textContent = reasonLineText(tr, plan.myReason, false);
-          appendReasonLink(myReasonEl, plan.myReason);
-          list.insertBefore(myReasonEl, list.firstChild);
-        }
-        wrapper.appendChild(list);
-        if (plan.hiddenCount > 0) {
-          const more = document.createElement("p");
-          more.className = "hint";
-          more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
-          wrapper.appendChild(more);
-        }
-      }
-      return problematicWrapper;
+      const rendered = renderCommunityVerdictLines(step, tr, plan);
+      myReasonEl = rendered.myReasonEl;
+      return rendered.problematicWrapper;
     };
 
     // The report/update-report action itself, moved here from the old
@@ -9592,38 +9599,12 @@ class UpdateManagerPanel extends HTMLElement {
         // the exact same facts (a plain alert icon regardless of direction,
         // your own reason as one block, then a second, separately-headed
         // list of everyone else's), reading visibly messier right next to
-        // the timeline's already-cleaned-up one. addDetailWithIcon needs no
-        // ancestor step to append into -- any container works, see its own
-        // comment -- so this reuses it verbatim instead of keeping a second,
-        // parallel implementation of the same plan.lines rendering around.
-        for (const line of plan.lines) {
-          const hasReasonList = line.direction === "problematic" && (plan.myReason || plan.reasons.length > 0);
-          const wrapper = addDetailWithIcon(
-            infoGroup,
-            line.icon,
-            hasReasonList ? line.text.replace(/\.$/, ":") : line.text,
-            line.direction,
-            tr.dialog_community_verdict_disclaimer
-          );
-          if (line.direction !== "problematic" || !hasReasonList) continue;
-          // One real <ul>, yours first, same reasoning/ordering as
-          // addCommunityDetail's own (communityDetailPlan already sorted
-          // the rest trusted-first).
-          const list = buildReasonList(tr, plan.reasons);
-          if (plan.myReason) {
-            const myReasonItem = document.createElement("li");
-            myReasonItem.textContent = reasonLineText(tr, plan.myReason, false);
-            appendReasonLink(myReasonItem, plan.myReason);
-            list.insertBefore(myReasonItem, list.firstChild);
-          }
-          wrapper.appendChild(list);
-          if (plan.hiddenCount > 0) {
-            const more = document.createElement("p");
-            more.className = "hint";
-            more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
-            wrapper.appendChild(more);
-          }
-        }
+        // the timeline's already-cleaned-up one. Shares the actual loop too
+        // (renderCommunityVerdictLines), not just its addDetailWithIcon
+        // leaf call -- found by review, 2026-12-06: a first pass here only
+        // shared that one helper and left the ~25-line loop around it
+        // copy-pasted a second time.
+        renderCommunityVerdictLines(infoGroup, tr, plan, tr.dialog_community_verdict_disclaimer);
       };
 
       // Other jumps landing on this same destination version, if any,
@@ -9786,9 +9767,16 @@ class UpdateManagerPanel extends HTMLElement {
     // so all that's left stale otherwise is the buttons themselves (e.g.
     // "Mark as healthy" still sitting there right after you clicked it).
     // Rebuilding lands on the exact same state a closed-and-reopened dialog
-    // would show, just without requiring the reopen.
+    // would show, just without requiring the reopen. container.isConnected
+    // guards that rebuild (not the toast, always real regardless): found
+    // by review, 2026-12-06, the timeline's own onVoted (addReportControls)
+    // already triggers a full dialog rebuild (applyLiveVerdict) that detaches
+    // this exact container first, so rebuilding it here too was pure wasted
+    // work (a fresh form, selectors and listeners, immediately discarded)
+    // every single time a vote was cast from the timeline.
     const showConfirmed = (text, verdict, reason = null) => {
       this._showToast(text);
+      if (!container.isConnected) return;
       container.innerHTML = "";
       this._buildVoteControls(
         container, tr, entityId, version, allowHealthy, verdict, reason, onVoted, actionsRow, viewEl, toggleLabelOverride
@@ -11340,25 +11328,24 @@ class UpdateManagerPanel extends HTMLElement {
       }
       /* buildReasonList's own several-reasons list, a real <ul>, native
          bullet markers instead of a repeated alert icon per line (see that
-         function's own comment, direct user feedback, 2026-11-29). Lives
-         inside .step-detail-icon-content (its own flex column, see that
-         class) in both the timeline (.step-content ancestor) and, since
-         2026-12-06, the History card's own infoGroup (.dialog-community-info
-         ancestor instead) -- either way it already lines up under the
-         sentence text and inherits .step-detail's own font-size/color, no
-         margin/size/color of its own needed here, only the bullet's own
-         left padding and spacing between several reasons. */
-      .step-content .community-reason-list,
-      .dialog-community-info .community-reason-list {
+         function's own comment, direct user feedback, 2026-11-29). Keyed
+         off .step-detail-icon-content, not off .step-content/.dialog-
+         community-info (found by review, 2026-12-06: addDetailWithIcon's
+         own return value is always a .step-detail-icon-content wrapper
+         regardless of which ancestor called it, the real constant here,
+         so a third caller never needs a third duplicated selector branch)
+         -- it already lines up under the sentence text and inherits
+         .step-detail's own font-size/color, no margin/size/color of its
+         own needed here, only the bullet's own left padding and spacing
+         between several reasons. */
+      .step-detail-icon-content .community-reason-list {
         margin: 0;
         padding-left: var(--ha-space-5, 20px);
       }
-      .step-content .community-reason-list li:not(:first-child),
-      .dialog-community-info .community-reason-list li:not(:first-child) {
+      .step-detail-icon-content .community-reason-list li:not(:first-child) {
         margin-top: var(--ha-space-2, 8px);
       }
-      .step-content .community-reason-list li > .hint,
-      .dialog-community-info .community-reason-list li > .hint {
+      .step-detail-icon-content .community-reason-list li > .hint {
         margin-top: var(--ha-space-1, 4px);
       }
       .dialog-vote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ha-space-2, 8px); }
