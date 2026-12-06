@@ -7527,6 +7527,13 @@ class UpdateManagerPanel extends HTMLElement {
           live.problematic_count !== communityProblematicCount ||
           live.trusted_vote !== effectiveTrustedVote ||
           live.my_verdict !== communityMyVerdict ||
+          // Revising an already-problematic vote's own category/notes/link
+          // keeps every field above identical (same verdict, same counts,
+          // same list lengths) -- found by review, 2026-12-06: without this,
+          // that edit silently skipped the rebuild below, leaving the
+          // timeline's own "Your reason" line stuck on the pre-edit text
+          // until the dialog was closed and reopened.
+          JSON.stringify(live.my_reason || null) !== JSON.stringify(communityMyReason || null) ||
           !!live.identifiable !== communityIdentifiable;
         if (!changed) return;
         this._openDetailDialog(entityId, historyEntry, live);
