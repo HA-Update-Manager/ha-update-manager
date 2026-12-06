@@ -308,7 +308,6 @@ export const TRANSLATIONS = {
     community_trusted_voter_label: "Trusted voter",
     community_other_jumps_heading: "Other jumps to this version",
     community_other_jump_line: (fromVersion, badgeTitle) => `From ${fromVersion}: ${badgeTitle}`,
-    community_problematic_reasons_heading: "Reported reasons",
     // Shown right after the (server-side-capped) reasons list whenever
     // more exist than were sent -- see _buildCommunitySection's own
     // hiddenReasonsCount.
@@ -807,7 +806,6 @@ export const TRANSLATIONS = {
     community_trusted_voter_label: "Vertrouwde stemmer",
     community_other_jumps_heading: "Andere sprongen naar deze versie",
     community_other_jump_line: (fromVersion, badgeTitle) => `Van ${fromVersion}: ${badgeTitle}`,
-    community_problematic_reasons_heading: "Gerapporteerde redenen",
     community_problematic_reasons_more: (count) => (count === 1 ? "+1 meer" : `+${count} meer`),
     community_report_toggle: "Meld een bekend probleem",
     community_report_toggle_ai_reason: "Meld als bekend probleem",

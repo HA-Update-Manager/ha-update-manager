@@ -958,6 +958,54 @@ function buildVerdictLineRow(iconPath, text, title) {
   return row;
 }
 
+// Same icon+text pairing the community verdict pill/badge already uses
+// everywhere else in this panel (verdictIcon/verdictBadge, the Updates
+// list row's own trailing badge, buildVerdictLineRow above). Direct user
+// feedback, 2026-08-14: the timeline's own community detail line showed
+// the exact same fact as plain text only, with no icon at all, breaking
+// the visual link a user would otherwise recognize from that badge.
+// --mdc-icon-size (16px) and .step-detail's own font-size/color still
+// apply (this stays a .step-detail at heart), only icon+gap is added.
+// The text itself lives in its own .step-detail-icon-content wrapper, not
+// directly in this flex row, so a caller can append further block content
+// (buildReasonList) right after the text and have it stack naturally
+// underneath, left-aligned with that text, direct user feedback,
+// 2026-11-29: a sibling element appended to `content` instead needed its
+// own margin hand-tuned to match this icon's width, fragile and wrong the
+// one time that width changed. Returns the wrapper, not `detail` itself,
+// exactly for that reason.
+// variant (optional, "healthy"/"problematic"): tints the icon itself with
+// the exact same success/warning tokens verdictBadge's own row pill
+// already uses (see .verdict-icon-healthy/-problematic), direct user
+// feedback, 2026-11-29: shape alone (alert vs. thumb-up) still read as
+// unrelated to that colored badge, color is what actually ties the two
+// together at a glance.
+// title (optional): a hover disclaimer, same purpose as
+// buildVerdictLineRow's own `title` param above.
+// Module-level (not a timeline-only closure) since direct user feedback,
+// 2026-12-06, asked for the timeline's own Nov-29 verdict-line/reason-list
+// cleanup to also apply to the History tab's own Community section
+// (_buildCommunitySection's own renderInfo), which has no `step` of its
+// own to build into -- any element works here, nothing about this
+// function assumes a timeline step.
+function addDetailWithIcon(content, iconPath, text, variant = null, title = null) {
+  const detail = document.createElement("div");
+  detail.className = "step-detail step-detail-icon";
+  if (title) detail.title = title;
+  const icon = document.createElement("ha-svg-icon");
+  icon.path = iconPath;
+  if (variant) icon.classList.add(`verdict-icon-${variant}`);
+  detail.appendChild(icon);
+  const wrapper = document.createElement("div");
+  wrapper.className = "step-detail-icon-content";
+  const span = document.createElement("span");
+  span.textContent = text;
+  wrapper.appendChild(span);
+  detail.appendChild(wrapper);
+  content.appendChild(detail);
+  return wrapper;
+}
+
 // The one combined "Category: notes" line every reason display shows,
 // trusted-prefixed the same way as the standalone "Trusted vote: @name..."
 // line above it. Shared by buildReasonItem's own icon row below and
@@ -6159,46 +6207,6 @@ class UpdateManagerPanel extends HTMLElement {
       detail.textContent = text;
       content.appendChild(detail);
     };
-    // Same icon+text pairing the community verdict pill/badge already uses
-    // everywhere else in this panel (verdictIcon/verdictBadge, the Updates
-    // list row's own trailing badge, the standalone Community section's
-    // own buildVerdictLineRow). Direct user feedback, 2026-08-14: the
-    // timeline's own community detail line showed the exact same fact as
-    // plain text only, with no icon at all, breaking the visual link a
-    // user would otherwise recognize from that badge. --mdc-icon-size
-    // (18px), same as .dialog-community-verdict-line's own real icon
-    // size, .step-detail's own smaller font-size/color still applies
-    // here (this stays a .step-detail at heart), only icon+gap is added.
-    // The text itself lives in its own .step-detail-icon-content wrapper,
-    // not directly in this flex row, so a caller can append further block
-    // content (addCommunityDetail's own buildReasonList) right after the
-    // text and have it stack naturally underneath, left-aligned with that
-    // text, direct user feedback, 2026-11-29: a sibling element appended
-    // to `content` instead needed its own margin hand-tuned to match this
-    // icon's width, fragile and wrong the one time that width changed.
-    // Returns the wrapper, not `detail` itself, exactly for that reason.
-    // variant (optional, "healthy"/"problematic"): tints the icon itself
-    // with the exact same success/warning tokens verdictBadge's own row
-    // pill already uses (see .verdict-icon-healthy/-problematic below),
-    // direct user feedback, 2026-11-29: shape alone (alert vs. thumb-up)
-    // still read as unrelated to that colored badge, color is what
-    // actually ties the two together at a glance.
-    const addDetailWithIcon = (content, iconPath, text, variant = null) => {
-      const detail = document.createElement("div");
-      detail.className = "step-detail step-detail-icon";
-      const icon = document.createElement("ha-svg-icon");
-      icon.path = iconPath;
-      if (variant) icon.classList.add(`verdict-icon-${variant}`);
-      detail.appendChild(icon);
-      const wrapper = document.createElement("div");
-      wrapper.className = "step-detail-icon-content";
-      const span = document.createElement("span");
-      span.textContent = text;
-      wrapper.appendChild(span);
-      detail.appendChild(wrapper);
-      content.appendChild(detail);
-      return wrapper;
-    };
     // Trailing (not leading, unlike addDetailWithIcon above) xs info
     // button, opening a modal with the AI safety check's own real reason
     // text. Direct user feedback, 2026-11-26: a real "passed" verdict
@@ -9578,37 +9586,42 @@ class UpdateManagerPanel extends HTMLElement {
           row.appendChild(span);
           infoGroup.appendChild(row);
         }
+        // Same icon+colon+merged-reason-list layout the timeline's own
+        // addCommunityDetail already uses, direct user feedback, 2026-12-06:
+        // this card used to build its own, separate, uncolored version of
+        // the exact same facts (a plain alert icon regardless of direction,
+        // your own reason as one block, then a second, separately-headed
+        // list of everyone else's), reading visibly messier right next to
+        // the timeline's already-cleaned-up one. addDetailWithIcon needs no
+        // ancestor step to append into -- any container works, see its own
+        // comment -- so this reuses it verbatim instead of keeping a second,
+        // parallel implementation of the same plan.lines rendering around.
         for (const line of plan.lines) {
-          infoGroup.appendChild(buildVerdictLineRow(line.icon, line.text, tr.dialog_community_verdict_disclaimer));
-          if (line.direction !== "problematic") continue;
-          // Your own reason (only when you voted problematic and gave one),
-          // right under the merged verdict line -- found by review,
-          // 2026-07-29, auditing the whole section for overlap/redundancy:
-          // it used to show up a second time, unattributed, in the generic
-          // reasons list below, reading as a confusing, seemingly-unrelated
-          // extra entry rather than detail on the vote already named above.
-          if (plan.myReason) infoGroup.appendChild(buildReasonItem(tr, plan.myReason));
-          // Every other problematic voter's own reason for this exact jump
-          // (your own, if any, is already handled just above), direct user
-          // feedback, 2026-07-29: a problematic vote's own reason was
-          // nowhere to be found in the interface. A reason from a
-          // configured trusted voter is marked as such (found by review,
-          // same audit): otherwise it read as an unattributed entry with no
-          // link back to the fact that a trusted voter is in the mix at all.
-          if (plan.reasons.length) {
-            const reasonsHeading = document.createElement("p");
-            reasonsHeading.className = "hint";
-            reasonsHeading.textContent = tr.community_problematic_reasons_heading;
-            infoGroup.appendChild(reasonsHeading);
-            for (const { reason, trusted } of plan.reasons) {
-              infoGroup.appendChild(buildReasonItem(tr, reason, { trusted }));
-            }
-            if (plan.hiddenCount > 0) {
-              const more = document.createElement("p");
-              more.className = "hint";
-              more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
-              infoGroup.appendChild(more);
-            }
+          const hasReasonList = line.direction === "problematic" && (plan.myReason || plan.reasons.length > 0);
+          const wrapper = addDetailWithIcon(
+            infoGroup,
+            line.icon,
+            hasReasonList ? line.text.replace(/\.$/, ":") : line.text,
+            line.direction,
+            tr.dialog_community_verdict_disclaimer
+          );
+          if (line.direction !== "problematic" || !hasReasonList) continue;
+          // One real <ul>, yours first, same reasoning/ordering as
+          // addCommunityDetail's own (communityDetailPlan already sorted
+          // the rest trusted-first).
+          const list = buildReasonList(tr, plan.reasons);
+          if (plan.myReason) {
+            const myReasonItem = document.createElement("li");
+            myReasonItem.textContent = reasonLineText(tr, plan.myReason, false);
+            appendReasonLink(myReasonItem, plan.myReason);
+            list.insertBefore(myReasonItem, list.firstChild);
+          }
+          wrapper.appendChild(list);
+          if (plan.hiddenCount > 0) {
+            const more = document.createElement("p");
+            more.className = "hint";
+            more.textContent = tr.community_problematic_reasons_more(plan.hiddenCount);
+            wrapper.appendChild(more);
           }
         }
       };
@@ -9693,18 +9706,23 @@ class UpdateManagerPanel extends HTMLElement {
   //   with all five reasons, matching the real community-votes issue
   //   form's own full set.
   //
-  // A successful vote replaces `container`'s own contents with a plain
-  // confirmation line, not a toast alone -- direct user feedback,
+  // A successful vote used to replace `container`'s own contents with a
+  // plain confirmation line instead of a toast -- direct user feedback,
   // 2026-07-22: community-votes' own verdict count only updates once its
   // Action has actually processed the new issue, which can take a moment,
   // and re-fetching right after voting almost always still showed the
   // pre-vote count/"not yet rated" text, reading as if the vote hadn't
-  // registered at all. This is a deliberately optimistic, local
-  // confirmation of what was just submitted, not a claim about the real,
-  // external vote count (that still updates the normal way, next time this
-  // dialog is opened fresh). Every failure surfaces the backend's own
-  // specific reason via _showToast (not_linked/not_identifiable/
-  // vote_failed, see websocket_api.py's own _handle_vote) instead.
+  // registered at all. That staleness gap is now closed elsewhere though:
+  // onVoted (always called right before showConfirmed below, see both call
+  // sites) already updates the verdict/reason facts shown above this
+  // widget optimistically, so showConfirmed's own job shrinks to "confirm
+  // this one action", exactly what a toast is for -- direct user feedback,
+  // 2026-12-06, the frozen confirmation text read as inconsistent with the
+  // Nov-29 timeline cleanup, and silently left the just-used button/form in
+  // place with no visible change otherwise. Every failure still surfaces
+  // the backend's own specific reason via _showToast (not_linked/
+  // not_identifiable/vote_failed, see websocket_api.py's own _handle_vote)
+  // the same way it already did.
   //
   // `onVoted(verdict, reason)`, called the same optimistic way right
   // before showConfirmed: direct user feedback, 2026-07-27, found live --
@@ -9760,23 +9778,21 @@ class UpdateManagerPanel extends HTMLElement {
   // label is about revising your own existing report, not about this
   // particular opening action.
   _buildVoteControls(container, tr, entityId, version, allowHealthy, myVerdict, myReason, onVoted, actionsRow = null, viewEl = null, toggleLabelOverride = null) {
-    // reason (optional): rendered via buildReasonItem right under the
-    // confirmation text, the exact same block "Your own reason" shows once
-    // community-votes' own automation has processed the vote and it comes
-    // back through verdict_for_version -- shown here immediately instead,
-    // from the values just submitted, so a problematic vote's own
-    // category/notes/link don't just vanish into a bare "Thanks for your
-    // vote" until you close and reopen the dialog. Healthy has no such
-    // fields, so its own call site never passes one.
-    const showConfirmed = (text, reason) => {
+    // Toast for the one-off "it registered" feedback (see this method's own
+    // comment above for why that's now safe); container itself is rebuilt
+    // with a fresh _buildVoteControls call, not frozen into a confirmation
+    // line -- the just-submitted verdict/reason already live above this
+    // widget (onVoted, called right before this in both call sites below),
+    // so all that's left stale otherwise is the buttons themselves (e.g.
+    // "Mark as healthy" still sitting there right after you clicked it).
+    // Rebuilding lands on the exact same state a closed-and-reopened dialog
+    // would show, just without requiring the reopen.
+    const showConfirmed = (text, verdict, reason = null) => {
+      this._showToast(text);
       container.innerHTML = "";
-      const confirmed = document.createElement("p");
-      confirmed.className = "dialog-community-confirmed";
-      confirmed.textContent = text;
-      container.appendChild(confirmed);
-      if (reason) {
-        container.appendChild(buildReasonItem(tr, reason));
-      }
+      this._buildVoteControls(
+        container, tr, entityId, version, allowHealthy, verdict, reason, onVoted, actionsRow, viewEl, toggleLabelOverride
+      );
     };
 
     const formContainer = document.createElement("div");
@@ -9801,7 +9817,7 @@ class UpdateManagerPanel extends HTMLElement {
         _runProgressAction(healthyBtn, async () => {
           const result = await this._submitVote({ entity_id: entityId, version, verdict: "healthy" });
           onVoted?.("healthy", null);
-          showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote));
+          showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote), "healthy");
         })
       );
       (actionsRow || container).appendChild(healthyBtn);
@@ -9890,7 +9906,7 @@ class UpdateManagerPanel extends HTMLElement {
       (formData, result) => {
         onVoted?.("problematic", formData);
         const reasonLabel = tr[_VOTE_REASON_LABEL_KEYS[formData.reason_category]];
-        showConfirmed(tr.community_vote_confirmed_problematic(reasonLabel, result.updated), formData);
+        showConfirmed(tr.community_vote_confirmed_problematic(reasonLabel, result.updated), "problematic", formData);
       },
       null,
       () => toggleBtn.dispatchEvent(new Event("click"))
@@ -11276,6 +11292,14 @@ class UpdateManagerPanel extends HTMLElement {
          other-jump row all ran together as one dense block with no visual
          cue that "other jumps" starts a new, separate list. */
       .dialog-community-info > .hint { margin-top: var(--ha-space-2, 8px); }
+      /* .step-detail's own margin-top (4px, meant for the timeline's own
+         plain block stacking, no flex gap of its own) would otherwise add
+         on top of infoGroup's own 4px flex gap between addDetailWithIcon's
+         rows (doubling the gap to 8px) and before the first one too (a
+         flex item's margin is never collapsed away) -- zeroed here so
+         infoGroup's own single gap is the only spacing in play, same as
+         every other row already in this same flex column. */
+      .dialog-community-info > .step-detail { margin-top: 0; }
       /* :not([hidden]), same reasoning as .dialog-community-section above
          (found live there 2026-07-22, same bug independently found here via
          a screenshot 2026-07-29): a bare class selector ties the UA's own
@@ -11303,29 +11327,40 @@ class UpdateManagerPanel extends HTMLElement {
       .community-reason-item > .hint { margin-left: 26px; margin-top: var(--ha-space-1, 4px); }
       /* The category label itself (e.g. "Breaking change") -- found by
          review, 2026-08-19: .dialog-community-verdict-line has no font-size/
-         color of its own (its two other real uses, the primary verdict
-         sentence in _buildCommunitySection/addCommunityDetail, are each
-         their own section's own main content, correctly full-weight), so
-         here, nested one level down inside a reason item, it silently
-         inherited the surrounding dialog's own full-size/primary-color
-         text -- reading as heavier than the .hint notes/link directly
-         below it, almost as heavy as a timeline step's own title.
+         color of its own, so here, nested one level down inside a reason
+         item, it silently inherited the surrounding dialog's own full-size/
+         primary-color text -- reading as heavier than the .hint notes/link
+         directly below it, almost as heavy as a timeline step's own title.
          Scoped to .community-reason-item specifically, not the bare class,
-         so the two primary-content uses above are untouched. */
+         so this stays untouched. The primary verdict sentence in
+         _buildCommunitySection/addCommunityDetail moved off this class
+         entirely, 2026-12-06 (see addDetailWithIcon below instead). */
       .community-reason-item .dialog-community-verdict-line {
         font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color);
       }
-      /* The timeline's own list of several reasons (buildReasonList), a
-         real <ul>, native bullet markers instead of a repeated alert icon
-         per line (see that function's own comment, direct user feedback,
-         2026-11-29). Lives inside .step-detail-icon-content (its own flex
-         column, see that class), so it already lines up under the
-         sentence text and inherits .step-detail's own font-size/color,
-         no margin/size/color of its own needed here, only the bullet's
-         own left padding and spacing between several reasons. */
-      .step-content .community-reason-list { margin: 0; padding-left: var(--ha-space-5, 20px); }
-      .step-content .community-reason-list li:not(:first-child) { margin-top: var(--ha-space-2, 8px); }
-      .step-content .community-reason-list li > .hint { margin-top: var(--ha-space-1, 4px); }
+      /* buildReasonList's own several-reasons list, a real <ul>, native
+         bullet markers instead of a repeated alert icon per line (see that
+         function's own comment, direct user feedback, 2026-11-29). Lives
+         inside .step-detail-icon-content (its own flex column, see that
+         class) in both the timeline (.step-content ancestor) and, since
+         2026-12-06, the History card's own infoGroup (.dialog-community-info
+         ancestor instead) -- either way it already lines up under the
+         sentence text and inherits .step-detail's own font-size/color, no
+         margin/size/color of its own needed here, only the bullet's own
+         left padding and spacing between several reasons. */
+      .step-content .community-reason-list,
+      .dialog-community-info .community-reason-list {
+        margin: 0;
+        padding-left: var(--ha-space-5, 20px);
+      }
+      .step-content .community-reason-list li:not(:first-child),
+      .dialog-community-info .community-reason-list li:not(:first-child) {
+        margin-top: var(--ha-space-2, 8px);
+      }
+      .step-content .community-reason-list li > .hint,
+      .dialog-community-info .community-reason-list li > .hint {
+        margin-top: var(--ha-space-1, 4px);
+      }
       .dialog-vote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ha-space-2, 8px); }
       .dialog-vote > div { width: 100%; }
       /* :not(:first-child), not an unconditional margin-top -- found live,
