@@ -11295,6 +11295,30 @@ class UpdateManagerPanel extends HTMLElement {
          infoGroup's own single gap is the only spacing in play, same as
          every other row already in this same flex column. */
       .dialog-community-info > .step-detail { margin-top: 0; }
+      /* The verdict sentence is this section's own headline fact, not a
+         secondary detail the way every other .step-detail is in the
+         timeline (there, it always sits under that step's own bold title,
+         correctly subordinate to it) -- direct user feedback, 2026-12-06,
+         from a real screenshot: it read as no more important than "Other
+         jumps to this version" right below it, barely bigger than that
+         .hint text. Back to this page's own normal 14px/primary-color line
+         (matching what the .dialog-community-verdict-line it replaced
+         already had), scoped to just the sentence's own span, not the
+         whole .step-detail-icon-content wrapper around it -- the reason
+         list/"N more" hint nested inside that wrapper stay exactly as
+         secondary as the timeline's own copy. */
+      .dialog-community-info .step-detail-icon-content > span {
+        font-size: var(--ha-font-size-m, 14px);
+        color: var(--primary-text-color);
+      }
+      /* Same 18px the "Other jumps" rows right below (still plain
+         .dialog-community-verdict-line ones) already use -- left at the
+         timeline's own smaller 16px here, this line's icon would read as
+         less prominent than a less important fact's own icon right under
+         it, backwards from the text-size fix just above. */
+      .dialog-community-info > .step-detail-icon > ha-svg-icon {
+        --mdc-icon-size: 18px;
+      }
       /* :not([hidden]), same reasoning as .dialog-community-section above
          (found live there 2026-07-22, same bug independently found here via
          a screenshot 2026-07-29): a bare class selector ties the UA's own
