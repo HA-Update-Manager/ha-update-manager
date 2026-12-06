@@ -5784,8 +5784,11 @@ class UpdateManagerPanel extends HTMLElement {
     healthyBtn.size = "s";
     healthyBtn.iconPath = verdictIcon(false);
     // Zero stays icon-only (centered, no "0" reading like an error) --
-    // only a real count earns a visible label.
+    // only a real count earns a visible label. vote-nudge-icon-only drives
+    // the CSS rule that zeroes the icon/label gap, but only for this
+    // no-label case -- see that rule's own comment.
     if (counts.healthy_count > 0) healthyBtn.label = String(counts.healthy_count);
+    else healthyBtn.classList.add("vote-nudge-icon-only");
     healthyBtn.setAttribute("aria-label", tr.community_verdict_healthy(counts.healthy_count));
     healthyBtn.addEventListener("click", () =>
       _runProgressAction(healthyBtn, async () => {
@@ -5809,6 +5812,7 @@ class UpdateManagerPanel extends HTMLElement {
     // only a real count earns a visible label. Set before the icon below
     // (appended after, not wiped by it) -- see that append's own comment.
     if (counts.problematic_count > 0) reportBtn.textContent = String(counts.problematic_count);
+    else reportBtn.classList.add("vote-nudge-icon-only");
     reportBtn.setAttribute("aria-label", tr.community_verdict_problematic(counts.problematic_count));
     const reportIcon = document.createElement("ha-svg-icon");
     reportIcon.slot = "start";
@@ -11101,9 +11105,11 @@ class UpdateManagerPanel extends HTMLElement {
            own padding too. */
         padding: var(--ha-space-1, 4px) var(--ha-space-4, 16px) var(--ha-space-2, 8px);
       }
-      /* Each button fills half the row (flex: 1), icon-only, no visible
-         label -- a real label on each made these too big; see
-         _renderVoteNudgeCandidate's own comment for why icon-only instead.
+      /* Each button fills half the row (flex: 1). A real count label
+         stays at the normal --ha-space-1 icon/label gap (the default
+         below); only the true icon-only case (zero votes on that side,
+         see _renderVoteNudgeCandidate's own comment) zeroes it, via the
+         vote-nudge-icon-only class those buttons get instead.
          --ha-space-1: 0 specifically neutralizes ha-button's own real
          source (verified against @home-assistant/webawesome's
          button.styles.js): slot[name="start"]::slotted(*) always adds
@@ -11119,6 +11125,9 @@ class UpdateManagerPanel extends HTMLElement {
       .vote-nudge-actions ha-progress-button,
       .vote-nudge-actions ha-button {
         flex: 1;
+      }
+      .vote-nudge-actions ha-progress-button.vote-nudge-icon-only,
+      .vote-nudge-actions ha-button.vote-nudge-icon-only {
         --ha-space-1: 0px;
       }
       /* Its own full-width row under .vote-nudge-actions, not one of its
