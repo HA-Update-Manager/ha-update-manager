@@ -789,7 +789,7 @@ function statusText(tr, u, settings, hass) {
 // statusText above.
 // Standalone (a pill of its own, not embedded in a sentence), so its
 // absoluteWhen result is capitalized here -- the one place that's correct.
-function timerBadge(tr, u, settings, hass) {
+function timerBadge(tr, u, settings, hass, narrow) {
   // Same override as statusText above, checked first here too -- the
   // Updates list row's own spinner (see installingIndicatorNode,
   // _buildListRow) replaces the normal countdown pill entirely while an
@@ -809,14 +809,17 @@ function timerBadge(tr, u, settings, hass) {
   }
   if (u.status === "waiting") {
     const projected = projectedAutoInstallTime(u, settings);
-    if (projected) return { icon: ICON_AUTO_DOWNLOAD, text: capitalize(absoluteWhen(tr, projected, hass, true)) };
+    if (projected) return { icon: ICON_AUTO_DOWNLOAD, text: capitalize(absoluteWhen(tr, projected, hass, true, narrow)) };
     if (u.remaining_seconds != null) {
-      return { icon: ICON_CLOCK_OUTLINE, text: capitalize(absoluteWhen(tr, u.ready_at, hass, true)) };
+      return { icon: ICON_CLOCK_OUTLINE, text: capitalize(absoluteWhen(tr, u.ready_at, hass, true, narrow)) };
     }
     return { icon: ICON_CLOCK_OUTLINE, text: tr.relative_soon };
   }
   if (u.pending_install) {
-    return { icon: ICON_AUTO_DOWNLOAD, text: capitalize(absoluteWhen(tr, u.pending_install.execute_at, hass, true)) };
+    return {
+      icon: ICON_AUTO_DOWNLOAD,
+      text: capitalize(absoluteWhen(tr, u.pending_install.execute_at, hass, true, narrow)),
+    };
   }
   return null;
 }
@@ -1596,20 +1599,30 @@ function useAmPm(hass) {
 // update {when}", "Will update automatically {when}"), where a capital
 // "Tomorrow" would be wrong. The one caller that shows it standalone (the
 // Updates list's own trailing pill) capitalizes it itself.
-// `compact`, when true, drops the "today"/"tomorrow" word whenever the bare
-// clock time already makes it unambiguous -- direct user feedback,
-// 2026-08-01: the Updates list's own trailing timer pill (timerBadge,
-// the only caller that passes this) sits right next to the entity title on
-// the same row, and "Today 21:30" was often wide enough to crowd that
-// title out. Left off (the default) for the dialog's own status sentence
-// and the History detail rows, both of which have the room and genuinely
-// benefit from the explicit word.
+// `compact`, when true, shortens things for the Updates list's own trailing
+// timer pill (timerBadge, the only caller that passes this), which sits
+// right next to the entity title on the same row and has no room to spare.
+// Left off (the default) for the dialog's own status sentence and the
+// History detail rows, both of which have the room and genuinely benefit
+// from the explicit word regardless of device.
+// `narrow`, HA's own narrow-viewport signal (see this panel's own `narrow`
+// setter), only changes anything together with `compact`: on an actually
+// wide (desktop) viewport that pill has enough room to always spell the day
+// out, same as the dialog; only a narrow (mobile) viewport needs the
+// shorter forms below. Reported live (GitHub issue #23): a bare time for
+// tomorrow, with no day word at all, read as ambiguous even under the one
+// clock-time-already-passed-today reasoning that used to justify dropping
+// the word -- fixed for the (roomier) desktop pill by always spelling
+// "Tomorrow" out there; left as-is on the (cramped) mobile pill, a
+// deliberate trade-off for that one case, since the word really is this
+// function's single most common one to show and still reads fine once
+// that day's own clock time has passed.
 // Midnight of d's own calendar day, as a plain timestamp -- shared by
 // absoluteWhen's own day-diff below and daysSince further down (found by
 // /simplify review: each had declared its own identical local copy).
 const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
-function absoluteWhen(tr, iso, hass, compact) {
+function absoluteWhen(tr, iso, hass, compact, narrow) {
   if (!iso) return tr.dash;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
@@ -1642,18 +1655,12 @@ function absoluteWhen(tr, iso, hass, compact) {
     return tr.when_today(time);
   }
   if (dayDiff === 1) {
-    // Only droppable once the target's own clock time has already passed
-    // for today (e.g. it's 20:00 now and this is tomorrow's 09:00) -- only
-    // then is a bare time unambiguous, since that same clock time already
-    // happened today and naturally reads as its next occurrence, tomorrow.
-    // If the target time hasn't passed yet today (tomorrow's 20:00 while
-    // it's 08:00 now), a bare "20:00" would look identical to a same-day
-    // 20:00 -- the word has to stay in that case. `time &&` guards this
-    // shortcut out entirely when time is null -- a bare "00:00" would
-    // otherwise (00:00 always being <= whatever "now"'s own clock is)
-    // almost always have taken this branch, showing the exact ambiguous
-    // digits this whole fix exists to avoid, with no day word to anchor it.
-    if (compact && time && date.getHours() * 60 + date.getMinutes() <= now.getHours() * 60 + now.getMinutes()) {
+    // Mobile only (see this function's own docstring): the target's own
+    // clock time has already passed today's, so that same clock time
+    // already happened and naturally reads as its next occurrence,
+    // tomorrow. Desktop always takes the tr.when_tomorrow(time) fallback
+    // below instead, room to spare.
+    if (compact && narrow && time && date.getHours() * 60 + date.getMinutes() <= now.getHours() * 60 + now.getMinutes()) {
       return time;
     }
     return tr.when_tomorrow(time);
@@ -1662,12 +1669,12 @@ function absoluteWhen(tr, iso, hass, compact) {
   // this function too now, not just future projections -- direct user
   // feedback, 2026-08-13: "Aug 12" showed for literally yesterday, since
   // every branch below this point used to only ever fire for dayDiff > 0.
-  // No compact-mode bare-time shortcut here (unlike dayDiff === 1 above):
-  // a bare time for yesterday would look identical to today's, and
-  // there's no "already passed today" trick to disambiguate it with.
   if (dayDiff === -1) return tr.when_yesterday(time);
   if (Math.abs(dayDiff) > 1 && Math.abs(dayDiff) < 7) {
-    return tr.when_weekday(date.toLocaleDateString(locale, { weekday: "long" }), time);
+    // Mobile pill: a weekday abbreviation ("Sun") instead of the full name
+    // ("Sunday"), same room-to-spare reasoning as dayDiff === 1 above.
+    const weekday = date.toLocaleDateString(locale, { weekday: compact && narrow ? "short" : "long" });
+    return tr.when_weekday(weekday, time);
   }
   return tr.when_date(date.toLocaleDateString(locale, { day: "numeric", month: "short" }), time);
 }
@@ -5518,7 +5525,7 @@ class UpdateManagerPanel extends HTMLElement {
                 .filter(Boolean)
                 .join(" ⋅ "),
               () => this._openDetailDialog(u.entity_id),
-              timerBadge(tr, u, this._settings, this._hass),
+              timerBadge(tr, u, this._settings, this._hass, this._narrow),
               verdictBadge(tr, u.community_verdict)
             )
           );
