@@ -47,6 +47,14 @@ const PANEL_PATH = "/update-manager";
 // announcement blog link (_fetchCoreAnnouncement) -- see that method's own
 // comment.
 const CORE_UPDATE_ENTITY_ID = "update.home_assistant_core_update";
+// _updateAllInGroup's own send-order rank (see that method's own comment
+// for the full reasoning): 0 for an ordinary "safe"-tier update, 1 for
+// Core itself, 2 for anything with device_class "firmware".
+function coreDispatchRank(hass, entityId) {
+  if (entityId === CORE_UPDATE_ENTITY_ID) return 1;
+  const state = hass.states[entityId];
+  return state && state.attributes && state.attributes.device_class === "firmware" ? 2 : 0;
+}
 // Raw MDI SVG path data, not an icon name -- hass-tabs-subpage's tabs
 // render via ha-svg-icon (.path=), unlike <ha-icon icon="mdi:...">
 // elsewhere in this file, which resolves a name to a path itself at
@@ -4579,32 +4587,44 @@ class UpdateManagerPanel extends HTMLElement {
   // since a "ready" entity is never skipped/postponed by our own grouping
   // to begin with.
   //
-  // No real client-side tiering here, just the one Core-first tie-break
-  // sorted in just above. The actual disruption-order decision (only
-  // Core and a ZHA firmware update genuinely wait on each other, see
-  // install_tiers.py's own module docstring for the full, reconsidered
-  // reasoning) is enforced server-side, in rollout_manager.py's own
-  // tier gate, the exact same shared gate every dispatch path already
-  // goes through regardless of how it was triggered. Every request in
-  // the array still fires, let the server decide per entity_id whether
-  // to actually dispatch now or hold it back. See _buildUpdatesList's
-  // own "ready" row loop (this._tierWaiting/this._stuck) for how the
-  // panel shows that back.
+  // No real client-side tiering here, just a small, deliberately narrow
+  // send-order tie-break for two specific pairings rollout_manager.py's own
+  // tier gate already decides the real outcome for (see install_tiers.py's
+  // own module docstring for the full, reconsidered reasoning): it stays
+  // the one place that can see an in-flight entry or a real ZHA network
+  // membership, this only nudges which request reaches it first when
+  // several are fired in the exact same breath. Every request in the array
+  // still fires regardless of rank, let the server decide per entity_id
+  // whether to actually dispatch now or hold it back. See
+  // _buildUpdatesList's own "ready" row loop (this._tierWaiting/
+  // this._stuck) for how the panel shows that back.
   async _updateAllInGroup(group) {
     const entityIds = group.entities
       .filter((u) => !this._isEffectivelyInstalling(u.entity_id))
       .map((u) => u.entity_id)
-      // Core moved to the front, not a reintroduction of client-side
-      // tiering (see the comment just below): rollout_manager.py's own
-      // tier gate already decides who actually waits for whom, this
-      // only breaks the tie on who gets there first when both are
-      // requested in the exact same breath. .map(...) below still fires
-      // every request in the array's own order (each callWS call itself
-      // sends synchronously, before Promise.allSettled awaits any of
-      // them), so Core's own request reaches the server, and claims its
-      // own tier-gate slot, before a ZHA firmware request in the same
-      // batch gets the chance to.
-      .sort((a, b) => (a === CORE_UPDATE_ENTITY_ID ? -1 : b === CORE_UPDATE_ENTITY_ID ? 1 : 0));
+      // .map(...) below still fires every request in the array's own
+      // order (each callWS call itself sends synchronously, before
+      // Promise.allSettled awaits any of them), so this rank is also the
+      // order each request actually reaches the server in:
+      // 0: everything else ("safe"-tier, the overwhelming majority of
+      //    real updates) -- sent before Core specifically so
+      //    rollout_manager.py's own _pending_safe_tier_entity sees them as
+      //    already in-flight and defers Core's own request instead (capped
+      //    at 3 minutes there), rather than Core's own backup pausing them
+      //    mid-install a moment later. Direct user feedback, 2026-12-08:
+      //    most of these need HA to restart to actually finish anyway,
+      //    which Core's own update is about to do regardless, so there's
+      //    nothing to lose by letting them go first.
+      // 1: Core itself.
+      // 2: device_class "firmware" -- keeps this pairing's own pre-existing
+      //    tie-break (Core reaches the gate first, same as before this
+      //    change) intact: a ZHA firmware update shares Core's own
+      //    process, the one pairing install_tiers.py's own "zha_firmware"
+      //    entry splits out for exactly this reason. Read straight off
+      //    hass.states (device_class is already a plain entity attribute,
+      //    no extra wiring needed): the real ZHA-specifically check stays
+      //    server-side, this only needs to be conservative, not exact.
+      .sort((a, b) => coreDispatchRank(this._hass, a) - coreDispatchRank(this._hass, b));
     if (!entityIds.length) return;
     // Fired immediately, before any of the actual dispatch/reload work
     // below -- clicking Update all otherwise showed nothing happening
