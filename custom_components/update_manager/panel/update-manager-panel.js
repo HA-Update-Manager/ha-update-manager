@@ -6536,7 +6536,7 @@ class UpdateManagerPanel extends HTMLElement {
       // actionable of the two labels wins once merged, same as
       // Announcement already being folded into this step silently rather
       // than getting a combined title of its own.
-      const step = addStep("var(--success-color)", ICON_CHECK_CIRCLE, tr.group_ready, absoluteWhen(tr, u.available_since, this._hass));
+      const step = addStep("var(--success-color)", ICON_CHECK_CIRCLE, tr.group_ready, absoluteWhen(tr, u.version_available_since || u.available_since, this._hass));
       addDetail(step, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
       const problematicWrapper = addCommunityDetail(step);
       addOtherJumpsDetail(step);
@@ -6547,11 +6547,19 @@ class UpdateManagerPanel extends HTMLElement {
       // shown together may ever share an icon, so unlike an earlier
       // version of this method, state (waiting/active/done) is expressed
       // only through --timeline-color and the .not-enabled dimming, never
-      // by swapping in ICON_CLOCK_OUTLINE. available_since is a real,
-      // stable fact (coordinator.py's own cache entry, set once per
-      // version and never recomputed) known from the very first tick this
-      // version was ever seen -- shown regardless of waiting/done, not
-      // only once done. The version jump itself (installed -> latest,
+      // by swapping in ICON_CLOCK_OUTLINE. version_available_since is a
+      // real, stable fact (coordinator.py's own cache entry, set once per
+      // exact version and never recomputed for that same version) known
+      // from the very first tick this version was ever seen -- shown
+      // regardless of waiting/done, not only once done. Deliberately not
+      // available_since: that's the wait-period anchor, which a patch-level
+      // follow-up release can leave pointing at an older, superseded
+      // version (issue #17's own fix) -- showing that one here looked like
+      // a stale/wrong date next to the version actually named in the
+      // version-jump detail right below (issue #17 follow-up, found live
+      // 2026-12-08). Falls back to available_since only for a cache entry
+      // read before the first refresh after upgrading to the version that
+      // added this field. The version jump itself (installed -> latest,
       // plus size) lives here too, replacing the old "Postponed for N
       // days" wording -- direct user feedback, 2026-08-12: that sentence
       // stated a policy, not a fact about this specific update, and
@@ -6561,7 +6569,7 @@ class UpdateManagerPanel extends HTMLElement {
         u.status === "waiting" ? "var(--primary-color)" : "var(--success-color)",
         ICON_UPDATE,
         tr.dialog_timeline_update_available,
-        absoluteWhen(tr, u.available_since, this._hass)
+        absoluteWhen(tr, u.version_available_since || u.available_since, this._hass)
       );
       addDetail(step1, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
       // Moved here from each individual status branch below (skipped/
@@ -8178,7 +8186,12 @@ class UpdateManagerPanel extends HTMLElement {
         // entirely, not shown as "unknown".
         expandWrap.appendChild(
           buildKeyValueRows([
-            [tr.dialog_timeline_update_available, entry.available_since ? absoluteWhen(tr, entry.available_since, this._hass) : null],
+            [
+              tr.dialog_timeline_update_available,
+              entry.version_available_since || entry.available_since
+                ? absoluteWhen(tr, entry.version_available_since || entry.available_since, this._hass)
+                : null,
+            ],
             [tr.group_ready, entry.announced_at ? absoluteWhen(tr, entry.announced_at, this._hass) : null],
             [tr.dialog_history_installed_at, absoluteWhen(tr, entry.installed_at, this._hass)],
             [tr.dialog_history_method_label, installMethodText(tr, entry)],

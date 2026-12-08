@@ -14,7 +14,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
@@ -47,7 +47,7 @@ from .github_release_notes import parse_release_url
 from .postponement_schedule import DayRule, EMPTY_SCHEDULE, PostponementSchedule, next_allowed_ready
 from .zigbee import slugify_zigbee_model
 from .zigbee_ota_release_notes import parse_zigbee_ota_version
-from .semver import Size, classify_version_size, size_rank, strip_version_prefix
+from .semver import Size, classify_version_size, is_new_pending_jump, size_rank, strip_version_prefix
 from .staging import StagingRules, StagingResult, evaluate_staging, wait_for_size
 from .vendor_fallback_urls import release_url_for_entity
 
@@ -396,7 +396,14 @@ async def _async_available_since(hass: HomeAssistant, entity_id: str, current_la
         matched_to_window_start = True
         for state in reversed(states):
             if state.attributes.get("latest_version") == current_latest_version:
-                available_since = state.last_changed
+                # last_updated, not last_changed: this is hunting for when
+                # the latest_version *attribute* took its current value, and
+                # last_changed only moves on a state-string change (e.g.
+                # off -> on), not an attribute-only change -- found live,
+                # issue #17 follow-up, 2026-12-08: an entity that stayed
+                # "on" while latest_version kept climbing still reported the
+                # much older on-transition's own timestamp.
+                available_since = state.last_updated
             else:
                 matched_to_window_start = False
                 break
@@ -411,6 +418,20 @@ async def _async_available_since(hass: HomeAssistant, entity_id: str, current_la
     except Exception:
         _LOGGER.debug("Couldn't look up update history for %s", entity_id, exc_info=True)
         return now
+
+
+class AvailableSince(NamedTuple):
+    """_async_get_available_since's own result: `anchor` is the wait-period
+    start used for the actual staging math (can predate the currently
+    pending version, once a patch-level follow-up kept the original anchor,
+    issue #17's own fix), `version_since` is when the *exact* currently
+    pending version was first seen, for display (issue #17 follow-up, found
+    live 2026-12-08: the frontend used to show `anchor` for this and looked
+    wrong once the two diverged). The two are equal whenever only one
+    version has ever been pending since the last install."""
+
+    anchor: datetime
+    version_since: datetime
 
 
 class UpdateManagerCoordinator:
@@ -1579,31 +1600,53 @@ class UpdateManagerCoordinator:
             return
         await self._async_cache_active(entity_id, state, current, latest)
 
-    async def _async_get_available_since(self, entity_id: str, latest_version: str, size: Size) -> datetime:
+    async def _async_get_available_since(
+        self, entity_id: str, latest_version: str, size: Size, *, known_prerelease: bool = False
+    ) -> AvailableSince:
         """The authoritative "when did an update this size or smaller first
-        become available since the last real install", read from
-        self._available_since (see __init__'s own comment) whenever it
-        already has a record whose own max_size is still at least as big
-        as `size`, so a later restart/availability blip/integration reload
-        can never quietly re-derive a different answer, and a same-or-
-        smaller supersession (e.g. 2.0.0 -> 2.0.1, both "large" against the
-        same installed version) never restarts the clock either -- issue
-        #17, found live, 2026-11-22: resetting this on every version bump,
-        however small, could indefinitely postpone an update that happens
-        to get frequent small follow-up releases.
+        become available since the last real install" (AvailableSince.anchor,
+        the actual wait-period start), read from self._available_since (see
+        __init__'s own comment) whenever it already has a record whose own
+        max_size is still at least as big as `size` *and* `latest_version`
+        isn't itself a genuinely new release on top of the stored one (see
+        is_new_pending_jump), so a later restart/availability blip/
+        integration reload can never quietly re-derive a different answer,
+        and a same-or-smaller supersession (e.g. 2.0.0 -> 2.0.1, both
+        "large" against the same installed version) never restarts the
+        clock either -- issue #17, found live, 2026-11-22: resetting this on
+        every version bump, however small, could indefinitely postpone an
+        update that happens to get frequent small follow-up releases.
 
-        Only resets (falls through to _async_available_since's best-effort
+        Resets (falls through to _async_available_since's best-effort
         recorder lookup, same as the very first time this entity is ever
         seen) once `size` is genuinely bigger than the stored record's own
-        max_size -- a newly available version that turns out to be a
-        bigger jump than anything seen since the last install is a new
-        risk, and gets its own full consideration time rather than
-        inheriting a smaller update's nearly-spent one (direct user
-        feedback on issue #17, confirming this follow-up scenario)."""
+        max_size -- a newly available version that turns out to be a bigger
+        jump than anything seen since the last install is a new risk, and
+        gets its own full consideration time rather than inheriting a
+        smaller update's nearly-spent one (direct user feedback on issue
+        #17, confirming this follow-up scenario) -- *or* once the new
+        version is a genuinely new release on top of the previously stored
+        one even at the same size rank (e.g. two unrelated major releases
+        that both happen to classify as "large" against the same installed
+        version): found live, issue #17 follow-up, 2026-12-08, the size-rank
+        check alone can't tell those two cases apart since it only ever
+        compares against the installed version, never the previous target.
+
+        AvailableSince.version_since is a second, display-only timestamp:
+        when the *exact* currently pending `latest_version` was first seen,
+        kept separate from the anchor so a patch-level follow-up that keeps
+        the original anchor (the issue #17 fix itself) doesn't also make the
+        frontend show that older anchor date next to a newer version it was
+        never actually true of."""
         key = self._stable_key(entity_id)
         record = self._available_since.get(key)
         if record is not None:
             stored_max_size: str | None = record.get("max_size")
+            stored_version = record.get("version")
+            version_changed = stored_version is not None and stored_version != latest_version
+            new_episode = version_changed and is_new_pending_jump(
+                cast(str, stored_version), latest_version, known_prerelease=known_prerelease
+            )
             # None covers both a record persisted before this field existed
             # and async_reset_available_since's own deliberate re-anchor
             # (just as fresh a start as a brand-new entity, nothing yet to
@@ -1611,7 +1654,7 @@ class UpdateManagerCoordinator:
             # anchor once more and start tracking max_size from here on,
             # rather than treating "no recorded size yet" as license to
             # reset.
-            if stored_max_size is None or size_rank(size) <= size_rank(cast(Size, stored_max_size)):
+            if not new_episode and (stored_max_size is None or size_rank(size) <= size_rank(cast(Size, stored_max_size))):
                 parsed = dt_util.parse_datetime(record.get("since", ""))
                 if parsed is not None:
                     # Keeps the running maximum, never shrinks it: a smaller
@@ -1620,20 +1663,29 @@ class UpdateManagerCoordinator:
                     # exactly the issue #17 regression this method's own
                     # docstring exists to prevent).
                     new_max_size = stored_max_size if stored_max_size is not None and size_rank(cast(Size, stored_max_size)) >= size_rank(size) else size
-                    if record.get("version") != latest_version or stored_max_size != new_max_size:
+                    if version_changed:
+                        # Only a fresh recorder lookup on an actual version
+                        # change, not every tick: version_since is purely
+                        # display, no staging math depends on its precision.
+                        version_since = await _async_available_since(self.hass, entity_id, latest_version)
+                    else:
+                        version_since = dt_util.parse_datetime(record.get("version_since", "")) or parsed
+                    if record.get("version") != latest_version or stored_max_size != new_max_size or record.get("version_since") != version_since.isoformat():
                         record["version"] = latest_version
                         record["max_size"] = new_max_size
+                        record["version_since"] = version_since.isoformat()
                         await self._available_since_store.async_save(self._available_since)
-                    return parsed
+                    return AvailableSince(parsed, version_since)
 
         available_since = await _async_available_since(self.hass, entity_id, latest_version)
         self._available_since[key] = {
             "version": latest_version,
             "since": available_since.isoformat(),
+            "version_since": available_since.isoformat(),
             "max_size": size,
         }
         await self._available_since_store.async_save(self._available_since)
-        return available_since
+        return AvailableSince(available_since, available_since)
 
     async def async_reset_available_since(self, entity_id: str, to_version: str) -> None:
         """Re-anchors to_version's own available_since to right now.
@@ -1934,7 +1986,8 @@ class UpdateManagerCoordinator:
         # release_url isn't even a GitHub URL at all, so the raw attribute
         # would never match anything remembered for it.
         corrected_release_url = release_url_for_entity(self.hass, entity_id, state.attributes.get("release_url"), latest)
-        size = classify_version_size(current, latest, known_prerelease=self._known_prerelease(corrected_release_url, latest))
+        known_prerelease = self._known_prerelease(corrected_release_url, latest)
+        size = classify_version_size(current, latest, known_prerelease=known_prerelease)
         now = dt_util.utcnow()
         # Uses this entry's actual configured rules (settings panel), not
         # always the hardcoded defaults -- a user may have given "large" a
@@ -1945,8 +1998,11 @@ class UpdateManagerCoordinator:
         configured_wait = wait_for_size(rules, size)
         if configured_wait is None:
             available_since = now
+            version_available_since = now
         else:
-            available_since = await self._async_get_available_since(entity_id, latest, size)
+            available_since, version_available_since = await self._async_get_available_since(
+                entity_id, latest, size, known_prerelease=known_prerelease
+            )
         # available_since is still computed normally above either way, it's
         # a real fact used elsewhere (History); only the derived status/
         # remaining is overridden, see _staging_result's own comment.
@@ -2023,6 +2079,15 @@ class UpdateManagerCoordinator:
             # checked by hand (diagnostics download) instead of only being
             # inferable from status/remaining_seconds.
             "available_since": available_since.isoformat(),
+            # The exact currently pending version's own first-seen date,
+            # for display (update-manager-panel.js's "Update available"
+            # timeline step) -- deliberately *not* the same as
+            # available_since once a patch-level follow-up has kept the
+            # original wait-period anchor (issue #17 follow-up, found live
+            # 2026-12-08): showing the anchor there looked like a stale/
+            # wrong date next to a newer version it was never actually
+            # true of. See AvailableSince's own docstring.
+            "version_available_since": version_available_since.isoformat(),
             # Core/Supervisor/HAOS, plus whatever the user picked themselves:
             # always manual, regardless of the size/auto-install settings --
             # install_manager.py checks this before ever auto-installing.
@@ -2581,8 +2646,15 @@ class UpdateManagerCoordinator:
         # version has moved on since.
         if record is not None:
             available_since = record["since"]
+            # Same read-only reasoning as available_since just above; falls
+            # back to "since" itself for a record persisted before this
+            # field existed (issue #17 follow-up, 2026-12-08), same anchor
+            # the display would already have shown before that field was
+            # added.
+            version_available_since = record.get("version_since", record["since"])
         else:
             available_since = previous["available_since"] if previous else dt_util.utcnow().isoformat()
+            version_available_since = previous.get("version_available_since", available_since) if previous else available_since
         # ready_since has no equivalent persisted store of its own to fall
         # back on the way available_since just above now does -- a skipped
         # entity never runs through _resolve_ready_since (no staging
@@ -2617,6 +2689,7 @@ class UpdateManagerCoordinator:
             # this twice.
             "release_url": corrected_release_url,
             "available_since": available_since,
+            "version_available_since": version_available_since,
             "auto_install_excluded": _is_excluded_from_auto_install(entity_id, self.excluded_entities),
             "auto_install_whitelisted": _is_whitelisted_for_auto_install(entity_id, self.whitelisted_entities),
             "native_auto_update": has_native_auto_update(state),

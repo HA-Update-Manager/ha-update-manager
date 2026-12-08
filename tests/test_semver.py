@@ -415,3 +415,22 @@ class TestSizeRank:
 
     def test_same_size_equal_rank(self):
         assert semver.size_rank("medium") == semver.size_rank("medium")
+
+
+class TestIsNewPendingJump:
+    def test_patch_level_follow_up_is_not_a_new_jump(self):
+        # issue #17's own original scenario: 2.0.0 already pending, 2.0.1
+        # supersedes it, should still read as the same pending upgrade.
+        assert semver.is_new_pending_jump("2.0.0", "2.0.1") is False
+
+    def test_new_major_at_the_same_size_rank_is_a_new_jump(self):
+        # issue #17 follow-up, found live 2026-12-08: 11.0.0 and 12.0.0 both
+        # classify as "large" against the same installed version, but
+        # 12.0.0 is a genuinely new release on top of 11.0.0, not a patch.
+        assert semver.is_new_pending_jump("11.0.0", "12.0.0") is True
+
+    def test_minor_bump_is_a_new_jump(self):
+        assert semver.is_new_pending_jump("1.2.0", "1.3.0") is True
+
+    def test_prerelease_target_is_always_a_new_jump(self):
+        assert semver.is_new_pending_jump("1.2.3", "1.2.4", known_prerelease=True) is True

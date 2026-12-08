@@ -119,6 +119,7 @@ class InstallLog:
         trusted_voter_usernames: list[str] | None = None,
         announced_at: str | None = None,
         available_since: str | None = None,
+        version_available_since: str | None = None,
         from_version_real: str | None = None,
         to_version_real: str | None = None,
     ) -> None:
@@ -181,6 +182,14 @@ class InstallLog:
                 "trusted_voter_usernames": trusted_voter_usernames or [],
                 "announced_at": announced_at,
                 "available_since": available_since,
+                # The exact to_version's own first-seen date, for the panel
+                # History dialog's "Update available" row -- deliberately
+                # not always the same as available_since just above (that's
+                # the wait-period anchor, which a patch-level follow-up can
+                # leave pointing at an older, superseded version, issue #17
+                # follow-up, found live 2026-12-08). See coordinator.py's
+                # own AvailableSince docstring.
+                "version_available_since": version_available_since,
                 # Whatever was already known at the moment of logging, from
                 # coordinator.cache's own installed_version_real/
                 # latest_version_real -- see __init__.py's own

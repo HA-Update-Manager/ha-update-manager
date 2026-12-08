@@ -36,6 +36,23 @@ def size_rank(size: Size) -> int:
     wait left -- it should start its own, fresh large-size wait instead)."""
     return _SIZE_RANK[size]
 
+
+def is_new_pending_jump(stored_version: str, new_version: str, *, known_prerelease: bool = False) -> bool:
+    """True if `new_version` is a genuinely new release on top of
+    `stored_version` (the previous pending target, not the installed
+    version), rather than just a patch-level follow-up of the same one.
+
+    coordinator.py's own available_since anchor (size_rank's own docstring
+    above) only compares the overall jump's size against the installed
+    version, so two unrelated releases that both land in the same size
+    bucket relative to that installed version (e.g. two different major
+    releases) used to tie and the second silently inherited the first's
+    almost-spent wait -- issue #17 follow-up, found live 2026-12-08. This
+    instead classifies the *step* from one pending target to the next, so
+    only an actual patch-level follow-up (the original issue #17 scenario)
+    keeps the existing anchor."""
+    return classify_version_size(stored_version, new_version, known_prerelease=known_prerelease) != "small"
+
 # Strict semver: exactly major.minor.patch, each a plain non-negative
 # integer (no leading zeros other than "0" itself), with an optional
 # pre-release (-foo.1) and/or build metadata (+build.5, or an underscore in
