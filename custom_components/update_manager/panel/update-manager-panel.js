@@ -1609,14 +1609,10 @@ function useAmPm(hass) {
 // setter), only changes anything together with `compact`: on an actually
 // wide (desktop) viewport that pill has enough room to always spell the day
 // out, same as the dialog; only a narrow (mobile) viewport needs the
-// shorter forms below. Reported live (GitHub issue #23): a bare time for
-// tomorrow, with no day word at all, read as ambiguous even under the one
-// clock-time-already-passed-today reasoning that used to justify dropping
-// the word -- fixed for the (roomier) desktop pill by always spelling
-// "Tomorrow" out there; left as-is on the (cramped) mobile pill, a
-// deliberate trade-off for that one case, since the word really is this
-// function's single most common one to show and still reads fine once
-// that day's own clock time has passed.
+// shorter forms below (a short weekday abbreviation, e.g. "Sun", same
+// treatment for dayDiff 1 through 6 alike -- direct user feedback,
+// 2026-12-09, the mobile pill used to keep spelling "Tomorrow" out even
+// though every other day already got the short form).
 // Midnight of d's own calendar day, as a plain timestamp -- shared by
 // absoluteWhen's own day-diff below and daysSince further down (found by
 // /simplify review: each had declared its own identical local copy).
@@ -1662,6 +1658,16 @@ function absoluteWhen(tr, iso, hass, compact, narrow) {
     // below instead, room to spare.
     if (compact && narrow && time && date.getHours() * 60 + date.getMinutes() <= now.getHours() * 60 + now.getMinutes()) {
       return time;
+    }
+    // Mobile pill: direct user feedback, 2026-12-09 -- same short weekday
+    // abbreviation as the dayDiff 2-6 branch below, instead of spelling
+    // "Tomorrow" out, for the same room-to-spare reasoning (this is the
+    // one dayDiff this function used to special-case away from that
+    // treatment; no longer, now that the mobile pill treats every day
+    // name the same way). Desktop still always spells "Tomorrow" out.
+    if (compact && narrow) {
+      const weekday = date.toLocaleDateString(locale, { weekday: "short" });
+      return tr.when_weekday(weekday, time);
     }
     return tr.when_tomorrow(time);
   }
