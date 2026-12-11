@@ -460,6 +460,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         # installed, if its real string happened to already be known).
         from_version_real = cached.get("installed_version_real") if cached else None
         to_version_real = cached.get("latest_version_real") if cached else None
+        # Same reasoning, for a known add-on's own display versions
+        # (addon_upstream_repos.py's own table) -- always present on a cache
+        # entry that has one (coordinator.py's own _addon_display_versions
+        # never returns None), so this is None here only when cached itself
+        # is None (a retroactive install, same as every other field above).
+        from_version_display = cached.get("installed_version_display") if cached else None
+        to_version_display = cached.get("latest_version_display") if cached else None
 
         async def _async_log_install() -> None:
             # Live transition: coordinator.cache already has the right
@@ -512,6 +519,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
                 version_available_since=version_available_since,
                 from_version_real=from_version_real,
                 to_version_real=to_version_real,
+                from_version_display=from_version_display,
+                to_version_display=to_version_display,
             )
 
         hass.async_create_task(_async_log_install())

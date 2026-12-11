@@ -54,6 +54,7 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
+from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
 from .hacs_identity import corrected_release_url
 from .zigbee import device_for_entity
 
@@ -112,13 +113,32 @@ def release_url_for_entity(
     user-facing display of it: corrected_release_url's own entity-specific
     fix-ups (Core's own always-latest native URL chief among them) first,
     this module's own static per-manufacturer fallback once that still
-    comes back empty. Three call sites (coordinator.py's own
-    _async_cache_active/_cache_skipped, __init__.py's own install-log
-    capture) used to each repeat this exact `corrected_release_url(...) or
-    vendor_fallback_release_url(...)` pair by hand (found by /simplify) --
-    one shared place for "the" release-url decision instead, so a future
-    call site can't forget this fallback tier the way a copy-pasted `or`
-    chain risks."""
-    return corrected_release_url(entity_id, native_release_url, version) or vendor_fallback_release_url(
-        hass, entity_id
+    comes back empty, and finally addon_upstream_repos.py's own small
+    per-add-on-slug table (a Supervisor add-on's own update entity never
+    sets release_url at all, so without this last tier the GitHub-compiled
+    release-notes fallback never has anything to start from either). Three
+    call sites (coordinator.py's own _async_cache_active/_cache_skipped,
+    __init__.py's own install-log capture) used to each repeat this exact
+    `corrected_release_url(...) or vendor_fallback_release_url(...)` pair by
+    hand (found by /simplify) -- one shared place for "the" release-url
+    decision instead, so a future call site can't forget this fallback tier
+    the way a copy-pasted `or` chain risks."""
+    return (
+        corrected_release_url(entity_id, native_release_url, version)
+        or vendor_fallback_release_url(hass, entity_id)
+        or _addon_fallback_release_url(hass, entity_id, version)
     )
+
+
+def _addon_fallback_release_url(hass: HomeAssistant, entity_id: str, version: str) -> str | None:
+    """A specific github.com/.../releases/tag/{tag} URL for a known add-on
+    (addon_upstream_repos.py's own small table), same "build a specific tag
+    URL ourselves" shape corrected_release_url already uses for Core.
+    normalize_addon_version strips this add-on's own Docker-image-tag
+    suffix first, since its upstream project's real GitHub tags never carry
+    one (see that function's own docstring)."""
+    known_repo = addon_upstream_repo(hass, entity_id)
+    if known_repo is None:
+        return None
+    owner, repo = known_repo
+    return f"https://github.com/{owner}/{repo}/releases/tag/{normalize_addon_version(version)}"

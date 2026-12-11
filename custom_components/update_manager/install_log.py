@@ -19,6 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
 from .const import DOMAIN, SERVICE_GET_RELEASE_NOTES
 from .firmware_version_discovery import backfill_real_versions_for_entry
 from .firmware_version_registry import FirmwareVersionManager
@@ -122,6 +123,8 @@ class InstallLog:
         version_available_since: str | None = None,
         from_version_real: str | None = None,
         to_version_real: str | None = None,
+        from_version_display: str | None = None,
+        to_version_display: str | None = None,
     ) -> None:
         # "auto_installed" kept as its own bool key too (derived, not a
         # second independent input) -- existing readers (sensor.py,
@@ -200,6 +203,14 @@ class InstallLog:
                 # versies weten moeten we ze kunnen laten zien").
                 "from_version_real": from_version_real,
                 "to_version_real": to_version_real,
+                # Deterministic, computed once at logging time, unlike
+                # from_version_real/to_version_real above -- a known add-on's
+                # own Docker-image-tag suffix (addon_upstream_repos.py's own
+                # table) is never going to "become known later" the way a
+                # crowd-sourced firmware version can, so this needs no
+                # backfill-style catch-up method of its own.
+                "from_version_display": from_version_display,
+                "to_version_display": to_version_display,
             }
         )
         if len(self._entries) > MAX_ENTRIES:
@@ -267,6 +278,50 @@ class InstallLog:
                 changed = True
             if to_real and not entry.get("to_version_real"):
                 entry["to_version_real"] = to_real
+                changed = True
+        if changed:
+            await self._store.async_save(self._entries)
+
+    async def async_backfill_addon_display(self) -> None:
+        """Catches up an already-logged entry for a known add-on (see
+        addon_upstream_repos.py) whose own release_url/from_version_display/
+        to_version_display weren't resolved yet at the time it was first
+        logged -- either because the entry predates addon_upstream_repos.py
+        entirely, or because the install itself raced ahead of a Home
+        Assistant restart that would have picked up a newer entry in its own
+        table (confirmed live, 2026-12-09: Scrypted's own entry stayed
+        unresolved despite a restart, traced back to addon_upstream_repo's
+        own slug lookup matching the bare config slug instead of the real,
+        repository-prefixed one -- fixed there, but this entry was already
+        frozen with the broken result by then).
+
+        Registry-only, no network involved (device_for_entity's own
+        reasoning), so always safe to redo for every entry each time this
+        runs, not just once -- the device registry lookup is cheap, unlike
+        async_backfill_broken_release_notes's own GitHub fetches right
+        below, which is why that one bothers with a narrower candidate set
+        and this one doesn't need to."""
+        changed = False
+        for entry in self._entries:
+            entity_id = entry.get("entity_id")
+            if not entity_id:
+                continue
+            known_repo = addon_upstream_repo(self._hass, entity_id)
+            if known_repo is None:
+                continue
+            owner, repo = known_repo
+            from_version = entry.get("from_version")
+            to_version = entry.get("to_version")
+            from_display = normalize_addon_version(from_version)
+            to_display = normalize_addon_version(to_version)
+            if from_display and entry.get("from_version_display") != from_display:
+                entry["from_version_display"] = from_display
+                changed = True
+            if to_display and entry.get("to_version_display") != to_display:
+                entry["to_version_display"] = to_display
+                changed = True
+            if to_version and not entry.get("release_url"):
+                entry["release_url"] = f"https://github.com/{owner}/{repo}/releases/tag/{normalize_addon_version(to_version)}"
                 changed = True
         if changed:
             await self._store.async_save(self._entries)

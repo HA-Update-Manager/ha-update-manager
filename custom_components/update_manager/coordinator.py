@@ -39,6 +39,7 @@ from .const import (
 from .community_votes_api import async_fetch_authoritative_json
 from .device_identity import resolve_zigbee_manufacturer_model_for_entity
 from .entity_rename import relabel_key
+from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
 from .firmware_version_discovery import real_versions_for_entity, same_value_for_different_raw
 from .firmware_version_registry import FirmwareVersionManager
 from .firmware_version_submit import async_has_pending_submission, async_submit_firmware_version
@@ -418,6 +419,30 @@ async def _async_available_since(hass: HomeAssistant, entity_id: str, current_la
     except Exception:
         _LOGGER.debug("Couldn't look up update history for %s", entity_id, exc_info=True)
         return now
+
+
+def _addon_display_versions(hass: HomeAssistant, entity_id: str, current: str, latest: str) -> tuple[str, str]:
+    """(installed_version_display, latest_version_display): a known add-on's
+    own Docker-image-tag versions (addon_upstream_repos.py's own small
+    table) with their base-image/variant suffix stripped for display, or
+    current/latest themselves unchanged for anything not in that table --
+    always a real pair, never None, so every consumer can use it directly
+    with no fallback-to-raw logic of its own.
+
+    Deliberately a *replacement* for display, not an addition alongside the
+    raw string the way installed_version_real/latest_version_real (crowd-
+    sourced Zigbee/firmware versions) already work -- found live, issue
+    #17 follow-up, 2026-12-08: that mechanism exists to show a nicer string
+    *next to* a raw one worth keeping visible (a device's own opaque
+    firmware build number), whereas an add-on's own Docker-tag suffix is
+    noise nobody wants to see at all. current/latest themselves (the raw,
+    exact strings an entity actually reports) are never touched by this --
+    staging/anchor tracking, size classification and dispatch sorting all
+    keep reading those unchanged."""
+    known_repo = addon_upstream_repo(hass, entity_id)
+    if known_repo is None:
+        return current, latest
+    return normalize_addon_version(current) or current, normalize_addon_version(latest) or latest
 
 
 class AvailableSince(NamedTuple):
@@ -2053,11 +2078,14 @@ class UpdateManagerCoordinator:
             self.hass.async_create_task(
                 self._async_refresh_firmware_version_display(entity_id, current, latest)
             )
+        installed_version_display, latest_version_display = _addon_display_versions(self.hass, entity_id, current, latest)
         self.cache[entity_id] = {
             "entity_id": entity_id,
             "installed_version": current,
             "latest_version": latest,
             "version_size": size,
+            "installed_version_display": installed_version_display,
+            "latest_version_display": latest_version_display,
             "installed_version_real": installed_version_real,
             "latest_version_real": latest_version_real,
             "version_size_real": _version_size_real(installed_version_real, latest_version_real),
@@ -2667,11 +2695,19 @@ class UpdateManagerCoordinator:
         # this exact line: the raw state attribute can't ever match what
         # remember_release_prerelease recorded for this entity.
         corrected_release_url = release_url_for_entity(self.hass, entity_id, state.attributes.get("release_url"), latest)
+        installed_version_display, latest_version_display = _addon_display_versions(self.hass, entity_id, current, latest)
         self.cache[entity_id] = {
             "entity_id": entity_id,
             "installed_version": current,
             "latest_version": latest,
             "version_size": classify_version_size(current, latest, known_prerelease=self._known_prerelease(corrected_release_url, latest)),
+            # Same "cheap, registry-only lookup, fine to redo fresh every
+            # time" reasoning as version_size just above -- unlike
+            # available_since's own recorder lookup, nothing here is
+            # expensive enough to need a carried-over-from-previous
+            # treatment.
+            "installed_version_display": installed_version_display,
+            "latest_version_display": latest_version_display,
             # Not fetched for a skipped entity, same "not this slice's
             # target" reasoning as community_verdict just below -- only
             # ever carried over from previous.

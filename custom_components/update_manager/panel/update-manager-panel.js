@@ -5125,7 +5125,7 @@ class UpdateManagerPanel extends HTMLElement {
         // own (_buildHistoryList), direct user feedback, 2026-11-05.
         const supportingText = [
           deviceAreaName(this._hass, entityId),
-          u ? formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real) : null,
+          u ? formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real) : null,
         ]
           .filter(Boolean)
           .join(" ⋅ ");
@@ -5519,7 +5519,7 @@ class UpdateManagerPanel extends HTMLElement {
               u.entity_id,
               [
                 deviceAreaName(this._hass, u.entity_id),
-                formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real) +
+                formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real) +
                   (u.status === "skipped" && !installingNow ? ` (${tr.status_skipped_suffix})` : ""),
               ]
                 .filter(Boolean)
@@ -5877,7 +5877,7 @@ class UpdateManagerPanel extends HTMLElement {
     list.appendChild(
       this._buildListRow(
         entry.entity_id,
-        formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real),
+        formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real),
         () => this._openDetailDialog(entry.entity_id, entry)
       )
     );
@@ -6041,7 +6041,7 @@ class UpdateManagerPanel extends HTMLElement {
         // information within a single day). Every other section's own
         // heading already places it roughly in time, so repeating that in
         // every single row under it was redundant. Direct user feedback.
-        const versionJump = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
+        const versionJump = formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real);
         const supporting =
           section.key === "today" ? `${versionJump} ⋅ ${relativeTime(tr, entry.installed_at)}` : versionJump;
         // Same download-icon pill _buildListRow already renders for the
@@ -6537,7 +6537,7 @@ class UpdateManagerPanel extends HTMLElement {
       // Announcement already being folded into this step silently rather
       // than getting a combined title of its own.
       const step = addStep("var(--success-color)", ICON_CHECK_CIRCLE, tr.group_ready, absoluteWhen(tr, u.version_available_since || u.available_since, this._hass));
-      addDetail(step, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
+      addDetail(step, `${formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real)} [${size}]`);
       const problematicWrapper = addCommunityDetail(step);
       addOtherJumpsDetail(step);
       if (!moveReportControlsToCancelStep) addReportControls(step, null, problematicWrapper);
@@ -6571,7 +6571,7 @@ class UpdateManagerPanel extends HTMLElement {
         tr.dialog_timeline_update_available,
         absoluteWhen(tr, u.version_available_since || u.available_since, this._hass)
       );
-      addDetail(step1, `${formatVersionJump(u.installed_version, u.latest_version, u.installed_version_real, u.latest_version_real)} [${size}]`);
+      addDetail(step1, `${formatVersionJump(u.installed_version_display, u.latest_version_display, u.installed_version_real, u.latest_version_real)} [${size}]`);
       // Moved here from each individual status branch below (skipped/
       // waiting/ready/postponed each used to carry their own copy).
       // Direct user feedback, 2026-11-02: this is about the version jump
@@ -7833,7 +7833,7 @@ class UpdateManagerPanel extends HTMLElement {
           let correctedUrl = null;
           if (!finalNotes) {
             ({ notes: finalNotes, correctedUrl } = await this._fetchGithubReleaseNotesFallback(
-              releaseUrl, u.installed_version, u.latest_version, entityId
+              releaseUrl, u.installed_version_display, u.latest_version_display, entityId
             ));
           }
           // Last resort, see _applyZigbeeOtaFallback's own comment --
@@ -7870,7 +7870,7 @@ class UpdateManagerPanel extends HTMLElement {
           // handles Core's release cadence correctly on its own, so this no
           // longer needs to special-case Core down to a single version.
           this._fetchGithubReleaseNotesFallback(
-            releaseUrl, u.installed_version, u.latest_version, entityId
+            releaseUrl, u.installed_version_display, u.latest_version_display, entityId
           ).then(async ({ notes, correctedUrl }) => {
             // Last resort, see _applyZigbeeOtaFallback's own comment --
             // harmless no-op for anything that isn't a genuine match.
@@ -8121,7 +8121,7 @@ class UpdateManagerPanel extends HTMLElement {
         const content = document.createElement("div");
         content.className = "card-content dialog-history-card";
 
-        const versionText = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
+        const versionText = formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real);
         const whenText = relativeTime(tr, entry.installed_at);
         const pill = entry.auto_installed
           ? this._buildTimerPill({ icon: ICON_AUTO_DOWNLOAD, title: installMethodText(tr, entry) })
@@ -8339,7 +8339,10 @@ class UpdateManagerPanel extends HTMLElement {
           // entity -- see the pending-update section's own comment above
           // this same call.
           this._fetchGithubReleaseNotesFallback(
-            entry.release_url, entry.from_version, entry.to_version, entry.entity_id
+            entry.release_url,
+            entry.from_version_display || entry.from_version,
+            entry.to_version_display || entry.to_version,
+            entry.entity_id
           ).then(async ({ notes, correctedUrl }) => {
             // Core-only link override -- see _fetchCoreAnnouncement's own
             // comment. entry.to_version (the version this History entry
@@ -10109,7 +10112,7 @@ class UpdateManagerPanel extends HTMLElement {
     info.appendChild(nameEl);
     const jumpEl = document.createElement("div");
     jumpEl.className = "dialog-header-identity";
-    jumpEl.textContent = formatVersionJump(entry.from_version, entry.to_version, entry.from_version_real, entry.to_version_real);
+    jumpEl.textContent = formatVersionJump(entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version, entry.from_version_real, entry.to_version_real);
     info.appendChild(jumpEl);
     header.appendChild(info);
     body.appendChild(header);

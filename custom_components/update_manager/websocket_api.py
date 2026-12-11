@@ -325,6 +325,11 @@ async def _handle_refresh_community_verdicts(
     # the refresh above may have just learned it -- direct user feedback,
     # 2026-11-24.
     await data.install_log.async_backfill_real_versions(data.firmware_version_manager)
+    # Same catch-up, for a known add-on's own release_url/display versions
+    # (see async_backfill_addon_display's own docstring) -- registry-only,
+    # cheap enough to just always run alongside the version-real backfill
+    # above rather than behind its own narrower trigger.
+    await data.install_log.async_backfill_addon_display()
     # One-time repair for an already-logged entry's own release_notes,
     # broken by a now-fixed tuple-unpacking bug -- see
     # async_backfill_broken_release_notes's own docstring. Same access
@@ -395,10 +400,14 @@ async def async_fetch_github_release_notes(
     attribute had anything to show. Not a rare edge case: HACS's own
     async_release_notes() (custom_components/hacs/update.py) returns None
     whenever pending_restart is still true, or the installed version isn't
-    in its own published_tags; Home Assistant Supervisor's own update entity
-    doesn't support UpdateEntityFeature.RELEASE_NOTES at all (verified
-    against hassio's own update.py, 2026-08-01) -- confirmed live, and not
-    just for HACS. owner/repo are
+    in its own published_tags; a Supervisor add-on's own update entity does
+    support UpdateEntityFeature.RELEASE_NOTES (corrects an earlier, 2026-08-01
+    version of this comment claiming it supported neither this nor
+    release_summary at all -- no longer accurate, verified live against
+    hassio's own update.py, 2026-12-08), but never sets release_url at all,
+    so this fallback still has nothing to start from without
+    addon_upstream_repos.py's own small table (see vendor_fallback_urls.py's
+    own release_url_for_entity). owner/repo are
     returned alongside the notes so the frontend can turn #1234/@username
     references in the notes into real GitHub links without having to
     re-parse release_url itself.
