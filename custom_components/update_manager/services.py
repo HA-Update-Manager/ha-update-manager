@@ -73,7 +73,7 @@ from .const import ATTR_TO_VERSION, DOMAIN, SERVICE_CANCEL_SCHEDULED_INSTALL, SE
 from .coordinator import home_assistant_component_for_entity
 from .embedded_upstream_release import find_embedded_upstream_release, find_self_reference_repo
 from .github_release_notes import parse_release_url
-from .release_notes_decoration import decorate_release_notes
+from .release_notes_decoration import decorate_release_notes, is_supervisor_no_changelog_placeholder
 from .runtime_data import UpdateManagerData
 from .runtime_data import get_data as _get_data
 from .websocket_api import async_fetch_core_announcement, async_fetch_github_release_notes
@@ -139,32 +139,45 @@ def async_setup_services(hass: HomeAssistant) -> None:
         Neither is guaranteed to actually have anything (confirmed live:
         HACS's own async_release_notes() returns None whenever
         pending_restart is still true, or the installed version isn't in
-        its own published_tags; Home Assistant Supervisor's update entity
-        supports neither at all), so the caller falls back to the
+        its own published_tags), so the caller falls back to the
         GitHub-compiled range whenever this comes back empty either way.
         Found live, 2026-09-27: skipping the RELEASE_NOTES branch entirely
         returned nothing at all for a Supervisor add-on, which (like every
         add-on) never sets release_url either, so the GitHub-only fallback
         had nothing to work with even though the entity's own real release
-        notes were right there."""
+        notes were right there.
+
+        A Supervisor add-on's own update entity does support RELEASE_NOTES
+        (confirmed live against hassio's own update.py, 2026-12-08 --
+        corrects an earlier, 2026-08-01 comment here claiming it supported
+        neither this nor release_summary at all, no longer accurate),
+        taking the RELEASE_NOTES branch below, not the release_summary one
+        -- but its own async_release_notes() can itself return Supervisor's
+        "no changelog" placeholder (is_supervisor_no_changelog_placeholder's
+        own comment) as if it were real content, so that same check applies
+        to both branches here, not just release_summary."""
         state = hass.states.get(entity_id)
         supports_release_notes = bool(state) and bool(
             (state.attributes.get("supported_features") or 0) & UpdateEntityFeature.RELEASE_NOTES
         )
         if not supports_release_notes:
-            return state.attributes.get("release_summary") if state else None
+            release_summary = state.attributes.get("release_summary") if state else None
+            if is_supervisor_no_changelog_placeholder(release_summary):
+                return None
+            return release_summary
         entity = hass.data.get(DATA_COMPONENT)
         entity = entity.get_entity(entity_id) if entity else None
         if entity is None or entity.available is False:
             return None
         try:
-            return await entity.async_release_notes()
+            notes = await entity.async_release_notes()
         # Third-party entity code (whatever integration provides
         # update.<x>) -- never let it crash this service, same "don't let
         # this crash the service" reasoning update-manager-panel.js's own
         # try/except already applies to the exact same call.
         except Exception:  # noqa: BLE001
             return None
+        return None if is_supervisor_no_changelog_placeholder(notes) else notes
 
     async def _async_release_notes_messages(entity_id: str) -> list[dict[str, str]]:
         """Mirrors update-manager-panel.js's own appendReleaseNotesSection

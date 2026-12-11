@@ -2800,6 +2800,15 @@ function _decorateReleaseNotes(notes, releaseUrl, fromVersion) {
   return _stripImageDimensions(_replaceGithubEmojiShortcodes(linkified));
 }
 
+// Mirrors release_notes_decoration.py's own is_supervisor_no_changelog_placeholder
+// exactly -- see that function's own comment for why Supervisor's add-on
+// changelog endpoint returns this exact sentence as an ordinary 200
+// response instead of an empty one, fooling a plain truthiness check.
+const _SUPERVISOR_NO_CHANGELOG_RE = /^No changelog found for .+!$/;
+function _isSupervisorNoChangelogPlaceholder(text) {
+  return !!text && _SUPERVISOR_NO_CHANGELOG_RE.test(text);
+}
+
 // Confirmed live, 2026-11-27, against a real release (frenck/spook
 // v5.12.0): GitHub's own release editor writes a raw <img width="1600"
 // height="947" ...> tag for a drag-and-dropped screenshot. ha-markdown's
@@ -3793,6 +3802,14 @@ class UpdateManagerPanel extends HTMLElement {
       result && typeof result === "object"
         ? { notes: result.release_notes, messages: result.messages || [] }
         : { notes: result, messages: [] };
+    // Supervisor's own "no changelog" placeholder (see
+    // _isSupervisorNoChangelogPlaceholder's own comment) can come back
+    // through this exact call for a Supervisor add-on -- it does support
+    // RELEASE_NOTES (confirmed live, 2026-12-08, correcting an earlier
+    // assumption elsewhere in this project that it supported neither this
+    // nor release_summary at all), so treated as no notes here too, not
+    // just in the release_summary branch below this method's own caller.
+    if (_isSupervisorNoChangelogPlaceholder(normalized.notes)) normalized.notes = null;
     // Only a real result is worth caching. A resolved-but-empty one (seen
     // live, 2026-11-30, a Supervisor add-on whose changelog wasn't ready
     // yet the first time this dialog was opened) has no releaseUrl to fall
@@ -7722,8 +7739,12 @@ class UpdateManagerPanel extends HTMLElement {
       // guaranteed to actually have anything, though (confirmed live,
       // 2026-08-01, and not just for HACS: HACS's own async_release_notes() returns None whenever
       // pending_restart is still true or the installed version isn't in its
-      // own published_tags, and Home Assistant Supervisor's own update
-      // entity doesn't support RELEASE_NOTES at all), so both paths below
+      // own published_tags; a Supervisor add-on's own update entity does
+      // support RELEASE_NOTES -- corrects an earlier claim right here that
+      // it supported neither this nor release_summary at all, no longer
+      // accurate, verified live 2026-12-08 -- but its own fetched notes can
+      // themselves be Supervisor's own "no changelog" placeholder sentence,
+      // see _isSupervisorNoChangelogPlaceholder's own comment), so both paths below
       // fall back to fetching GitHub's own release body directly
       // (_fetchGithubReleaseNotesFallback) whenever they'd otherwise show
       // nothing but the release_url link above. The `<hr>` + markdown block
@@ -7854,7 +7875,7 @@ class UpdateManagerPanel extends HTMLElement {
         });
       } else {
         const releaseSummary = state && state.attributes && state.attributes.release_summary;
-        if (releaseSummary) {
+        if (releaseSummary && !_isSupervisorNoChangelogPlaceholder(releaseSummary)) {
           appendReleaseNotesSection(releaseSummary);
         } else {
           // Same "skip the loader on a cache hit" fix as the

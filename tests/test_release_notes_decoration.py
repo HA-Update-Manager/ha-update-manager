@@ -115,3 +115,26 @@ class TestDecorateReleaseNotes:
             '<img width="1600" height="947" src="a.png">', "acme", "widget"
         )
         assert result == '<img src="a.png">'
+
+
+class TestIsSupervisorNoChangelogPlaceholder:
+    def test_matches_real_supervisor_text(self):
+        assert release_notes_decoration.is_supervisor_no_changelog_placeholder(
+            "No changelog found for app 09e60fb6_scrypted!"
+        ) is True
+
+    def test_matches_regardless_of_slug(self):
+        assert release_notes_decoration.is_supervisor_no_changelog_placeholder(
+            "No changelog found for app test_store_addon!"
+        ) is True
+
+    def test_real_changelog_does_not_match(self):
+        assert release_notes_decoration.is_supervisor_no_changelog_placeholder(
+            "## v1.2.3\n\n- Fixed a bug"
+        ) is False
+
+    def test_none_does_not_match(self):
+        assert release_notes_decoration.is_supervisor_no_changelog_placeholder(None) is False
+
+    def test_empty_string_does_not_match(self):
+        assert release_notes_decoration.is_supervisor_no_changelog_placeholder("") is False

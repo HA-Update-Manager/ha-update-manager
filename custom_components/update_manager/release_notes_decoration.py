@@ -149,3 +149,26 @@ def decorate_release_notes(notes: str | None, owner: str | None, repo: str | Non
     if not notes:
         return notes
     return strip_image_dimensions(replace_github_emoji_shortcodes(linkify_github_references(notes, owner, repo)))
+
+
+# home-assistant/supervisor's own REST layer (supervisor/api/store.py's
+# apps_app_changelog), confirmed against its real source, 2026-12-08: an
+# add-on with no changelog file gets this exact sentence back as an
+# ordinary 200 response (their own code comment admits it's a workaround,
+# "Frontend can't handle error response here, need to return 200 and error
+# as text for now"), not an empty string or an error -- so every caller
+# that only ever checked "is this non-empty" (services.py's own
+# _async_main_notes, update-manager-panel.js's own release_summary branch)
+# took it at face value as a real changelog. The AI safety check then
+# judged this content-free placeholder as if it were a real release,
+# reported live (Scrypted, add-on slug varies per install so the slug
+# itself is deliberately not matched, only the fixed wrapper text around
+# it).
+_SUPERVISOR_NO_CHANGELOG_RE = re.compile(r"^No changelog found for .+!$")
+
+
+def is_supervisor_no_changelog_placeholder(text: str | None) -> bool:
+    """True for Supervisor's own "no changelog" placeholder sentence (see
+    the comment above) -- never a real changelog's own content, regardless
+    of how non-empty it looks to a plain truthiness check."""
+    return bool(text) and bool(_SUPERVISOR_NO_CHANGELOG_RE.match(text))
