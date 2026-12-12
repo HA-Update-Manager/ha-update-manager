@@ -106,3 +106,61 @@ class TestEvaluateStagingCustomRules:
         )
         result = staging.evaluate_staging("small", available_since=NOW, now=NOW, rules=rules)
         assert result.status == "blocked"
+
+
+class TestEvaluateStagingMinReadyAt:
+    """min_ready_at (issue #17 follow-up, WashWise, 2026-12-12): a frozen
+    anchor whose own wait already elapsed used to let a brand new
+    patch-level follow-up inherit a zero remaining wait."""
+
+    def test_min_ready_at_raises_an_already_elapsed_deadline(self):
+        # available_since is 30 days ago, the medium wait (7 days) is long
+        # since satisfied, but the exact version just appeared and still
+        # needs its own small_wait before counting as ready.
+        rules = staging.StagingRules(
+            small_wait=timedelta(days=4),
+            medium_wait=timedelta(days=7),
+            large_wait=None,
+        )
+        version_since = NOW
+        result = staging.evaluate_staging(
+            "medium",
+            available_since=NOW - timedelta(days=30),
+            now=NOW,
+            rules=rules,
+            min_ready_at=version_since + rules.small_wait,
+        )
+        assert result.status == "waiting"
+        assert result.remaining == timedelta(days=4)
+
+    def test_min_ready_at_below_the_normal_deadline_changes_nothing(self):
+        # The normal case: the anchor's own wait hasn't elapsed yet, and
+        # min_ready_at (a fresh version just seen) is well before it, so
+        # the later of the two (the normal deadline) still wins.
+        rules = staging.StagingRules(small_wait=timedelta(0), medium_wait=timedelta(days=7), large_wait=None)
+        result = staging.evaluate_staging(
+            "medium",
+            available_since=NOW,
+            now=NOW + timedelta(days=3),
+            rules=rules,
+            min_ready_at=NOW + timedelta(days=3),
+        )
+        assert result.status == "waiting"
+        assert result.remaining == timedelta(days=4)
+
+    def test_min_ready_at_satisfied_resolves_ready(self):
+        rules = staging.StagingRules(small_wait=timedelta(days=4), medium_wait=timedelta(days=7), large_wait=None)
+        result = staging.evaluate_staging(
+            "medium",
+            available_since=NOW - timedelta(days=30),
+            now=NOW + timedelta(days=4),
+            rules=rules,
+            min_ready_at=NOW + timedelta(days=4),
+        )
+        assert result.status == "ready"
+
+    def test_min_ready_at_none_leaves_the_elapsed_deadline_as_is(self):
+        # No floor at all when the caller doesn't pass one, the exact
+        # pre-existing behavior, confirming this parameter is opt-in.
+        result = staging.evaluate_staging("medium", available_since=NOW - timedelta(days=30), now=NOW)
+        assert result.status == "ready"

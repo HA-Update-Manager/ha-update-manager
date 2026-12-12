@@ -240,6 +240,22 @@ def _cache_timing_fields(result: StagingResult, now: datetime) -> dict:
     }
 
 
+def _min_ready_at(version_since: datetime, rules: StagingRules) -> datetime | None:
+    """The earliest instant a never-before-seen pending version is allowed
+    to count as ready, regardless of how long its episode's own frozen
+    anchor has already been waiting. Fixes issue #17 follow-up (WashWise,
+    2026-12-12): a patch-level follow-up that showed up after the frozen
+    anchor's own wait had already fully elapsed used to inherit a zero
+    remaining wait the instant it appeared.
+
+    None (no floor at all) when rules.small_wait is itself None, since
+    that setting means "small-sized updates need a manual decision", not
+    "block this already-mature, much larger pending update forever just
+    because a patch for it showed up". Passed straight through to
+    staging.py's own evaluate_staging as min_ready_at."""
+    return version_since + rules.small_wait if rules.small_wait is not None else None
+
+
 def _version_size_real(installed_version_real: str | None, latest_version_real: str | None) -> Size | None:
     """classify_version_size applied to the real, human-readable firmware
     strings instead of the raw OTA integers, whenever both sides are known
@@ -1744,7 +1760,14 @@ class UpdateManagerCoordinator:
         return record is not None and record.get("version") == latest
 
     def _staging_result(
-        self, entity_id: str, latest: str, size: Size, available_since: datetime, now: datetime, rules: StagingRules
+        self,
+        entity_id: str,
+        latest: str,
+        size: Size,
+        available_since: datetime,
+        version_since: datetime,
+        now: datetime,
+        rules: StagingRules,
     ) -> StagingResult:
         """The panel's own "Ready now" button (see self._force_ready's own
         comment) overrides the normal wait-days verdict for this one
@@ -1754,10 +1777,17 @@ class UpdateManagerCoordinator:
         three-line branch independently)."""
         if self._is_force_ready(entity_id, latest):
             return StagingResult("ready", None)
-        return evaluate_staging(size, available_since, now, rules)
+        return evaluate_staging(size, available_since, now, rules, min_ready_at=_min_ready_at(version_since, rules))
 
     def _staged_result(
-        self, entity_id: str, latest: str, size: Size, available_since: datetime, now: datetime, rules: StagingRules
+        self,
+        entity_id: str,
+        latest: str,
+        size: Size,
+        available_since: datetime,
+        version_since: datetime,
+        now: datetime,
+        rules: StagingRules,
     ) -> StagingResult:
         """_staging_result's own wait-based verdict, with the postponement
         schedule (issue #4) composed on top of it -- shared by
@@ -1769,7 +1799,7 @@ class UpdateManagerCoordinator:
         both call sites once _apply_schedule_gate's own signature grew a
         `wait_deadline` parameter -- the same shape of duplication
         _staging_result was already extracted once to fix."""
-        result = self._staging_result(entity_id, latest, size, available_since, now, rules)
+        result = self._staging_result(entity_id, latest, size, available_since, version_since, now, rules)
         if result.status not in ("ready", "waiting"):
             # "blocked" needs a manual decision regardless of any schedule;
             # "skipped" never reaches here at all (see _recompute_all's own
@@ -1800,6 +1830,9 @@ class UpdateManagerCoordinator:
         wait = wait_for_size(rules, size)
         assert wait is not None
         wait_deadline = available_since + wait
+        min_ready_at = _min_ready_at(version_since, rules)
+        if min_ready_at is not None and min_ready_at > wait_deadline:
+            wait_deadline = min_ready_at
         return self._apply_schedule_gate(result, wait_deadline, now)
 
     def _apply_schedule_gate(self, result: StagingResult, wait_deadline: datetime, now: datetime) -> StagingResult:
@@ -1859,7 +1892,14 @@ class UpdateManagerCoordinator:
         return StagingResult("waiting", target - now)
 
     def _resolve_ready_since(
-        self, entity_id: str, latest: str, size: Size, available_since: datetime, rules: StagingRules, status: str
+        self,
+        entity_id: str,
+        latest: str,
+        size: Size,
+        available_since: datetime,
+        version_since: datetime,
+        rules: StagingRules,
+        status: str,
     ) -> str | None:
         """The real instant this entity/version pair actually stopped
         "waiting" -- shown on the panel's own "Ready to update" timeline
@@ -1892,6 +1932,9 @@ class UpdateManagerCoordinator:
         if wait is None:
             return None
         wait_deadline = available_since + wait
+        min_ready_at = _min_ready_at(version_since, rules)
+        if min_ready_at is not None and min_ready_at > wait_deadline:
+            wait_deadline = min_ready_at
         if self._schedule_active:
             target = next_allowed_ready(self.schedule, dt_util.as_local(wait_deadline))
             if target is not None:
@@ -1947,11 +1990,18 @@ class UpdateManagerCoordinator:
         something to lose (staleness) every time it's read after having
         been stored."""
         available_since = dt_util.parse_datetime(cached["available_since"])
+        version_since = dt_util.parse_datetime(cached.get("version_available_since", "")) or available_since
         result = self._staged_result(
-            entity_id, cached["latest_version"], cached["version_size"], available_since, now, self.rules
+            entity_id, cached["latest_version"], cached["version_size"], available_since, version_since, now, self.rules
         )
         ready_since = self._resolve_ready_since(
-            entity_id, cached["latest_version"], cached["version_size"], available_since, self.rules, result.status
+            entity_id,
+            cached["latest_version"],
+            cached["version_size"],
+            available_since,
+            version_since,
+            self.rules,
+            result.status,
         )
         status = self._status_with_postponed_override(entity_id, result.status)
         return {"status": status, **_cache_timing_fields(result, now), "ready_since": ready_since}
@@ -2031,8 +2081,10 @@ class UpdateManagerCoordinator:
         # available_since is still computed normally above either way, it's
         # a real fact used elsewhere (History); only the derived status/
         # remaining is overridden, see _staging_result's own comment.
-        result = self._staged_result(entity_id, latest, size, available_since, now, rules)
-        ready_since = self._resolve_ready_since(entity_id, latest, size, available_since, rules, result.status)
+        result = self._staged_result(entity_id, latest, size, available_since, version_available_since, now, rules)
+        ready_since = self._resolve_ready_since(
+            entity_id, latest, size, available_since, version_available_since, rules, result.status
+        )
         # Some update entities (e.g. firmware that must be flashed manually)
         # only ever report that a newer version exists, with no install
         # action at all -- ready/waiting/blocked is still meaningful for

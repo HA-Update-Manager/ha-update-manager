@@ -73,17 +73,33 @@ def evaluate_staging(
     available_since: datetime,
     now: datetime,
     rules: StagingRules = DEFAULT_RULES,
+    *,
+    min_ready_at: datetime | None = None,
 ) -> StagingResult:
     """`available_since` and `now` must both be timezone-aware (or both
     naive) datetimes in the same timezone -- callers are expected to pass
     HA's own dt_util.utcnow()-style values, this function doesn't normalize
-    timezones itself."""
+    timezones itself.
+
+    `min_ready_at`, when given, raises the effective deadline to at least
+    that instant. Fixes issue #17 follow-up (WashWise, 2026-12-12): a frozen
+    `available_since` anchor whose own wait had already fully elapsed used
+    to let a brand new patch-level follow-up inherit a zero remaining wait
+    the moment it appeared. The caller is expected to pass
+    `version_since + small_wait` here (coordinator.py's own
+    `_min_ready_at`), so a never-before-seen version still gets at least
+    its own small-update wait, without disturbing the frozen anchor for
+    every other case."""
     wait = wait_for_size(rules, size)
 
     if wait is None:
         return StagingResult("blocked", None)
 
-    elapsed = now - available_since
-    if elapsed >= wait:
+    deadline = available_since + wait
+    if min_ready_at is not None and min_ready_at > deadline:
+        deadline = min_ready_at
+
+    remaining = deadline - now
+    if remaining <= timedelta(0):
         return StagingResult("ready", None)
-    return StagingResult("waiting", wait - elapsed)
+    return StagingResult("waiting", remaining)
