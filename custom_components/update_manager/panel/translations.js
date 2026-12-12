@@ -242,7 +242,6 @@ export const TRANSLATIONS = {
     ai_safety_check_entity_label: "AI safety check (optional)",
     ai_safety_check_entity_helper: "Reviews the release notes during that window and cancels the install if it finds a concrete reason to.",
     ai_safety_check_entity_disabled_reason: "Needs an announcement notice above 0 hours to have time to run.",
-    ai_safety_check_no_entity_hint: "No ai_task entity exists in this Home Assistant yet.",
     // The "why" info button next to a "Passed" timeline detail, and its
     // modal (direct user feedback, 2026-11-26).
     ai_safety_check_reason_button_label: "AI safety check details",
@@ -781,7 +780,6 @@ export const TRANSLATIONS = {
     ai_safety_check_entity_label: "AI-veiligheidscheck (optioneel)",
     ai_safety_check_entity_helper: "Beoordeelt de release notes binnen dat venster en annuleert de installatie als daar een concrete reden voor is.",
     ai_safety_check_entity_disabled_reason: "Vereist een aankondigingstermijn hoger dan 0 uur om tijd te hebben om te draaien.",
-    ai_safety_check_no_entity_hint: "Er bestaat nog geen ai_task-entity in deze Home Assistant.",
     ai_safety_check_reason_button_label: "Details AI-veiligheidscheck",
     ai_safety_check_reason_title: "AI-veiligheidscheck",
     dialog_timeline_update_available: "Update beschikbaar",

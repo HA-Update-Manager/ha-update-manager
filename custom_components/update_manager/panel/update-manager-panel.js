@@ -10540,8 +10540,8 @@ class UpdateManagerPanel extends HTMLElement {
     // null until a user picks one by hand), disabled whenever
     // announce_hours is 0, since that already means no cancel-window for
     // anyone (issue #19), the AI included. No ai_task entity at all in
-    // this HA instance shows a plain hint instead of a selector no one
-    // could ever use, a clear error instead of a silently broken control.
+    // this HA instance simply omits the row instead of showing a selector
+    // no one could ever use.
     const hasAiTaskEntity = Object.keys(this._hass.states).some((id) => id.startsWith("ai_task."));
     if (hasAiTaskEntity) {
       // narrow (direct user feedback, 2026-11-26, confirmed live on a real
@@ -10603,11 +10603,6 @@ class UpdateManagerPanel extends HTMLElement {
           currentAiRow = rebuilt;
         });
       }
-    } else {
-      const noAiTaskHint = document.createElement("p");
-      noAiTaskHint.className = "hint";
-      noAiTaskHint.textContent = tr.ai_safety_check_no_entity_hint;
-      body.appendChild(noAiTaskHint);
     }
 
     card.appendChild(body);
