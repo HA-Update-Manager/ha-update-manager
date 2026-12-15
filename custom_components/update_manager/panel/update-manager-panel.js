@@ -1352,14 +1352,18 @@ function insertReleaseNotesSection(container, before, tr, notes, releaseUrl, fro
   heading.appendChild(headingText);
   _applyReleaseNotesDownloads(heading, downloads);
   container.insertBefore(heading, before);
+  let markdown = null;
   if (notes) {
-    const markdown = document.createElement("ha-markdown");
+    markdown = document.createElement("ha-markdown");
     markdown.content = _decorateReleaseNotes(trimmedNotes, releaseUrl, fromVersion);
     container.insertBefore(markdown, before);
   }
   const linkRow = buildReleaseUrlLinkRow(tr, linkUrl || releaseUrl);
   if (linkRow) container.insertBefore(linkRow, before);
-  return heading;
+  // markdown (the created <ha-markdown> element, null when notes was
+  // empty) lets a caller append more content right after it later --
+  // see appendReleaseNotesSection's own issue #24 comment.
+  return { heading, markdown };
 }
 
 // A download count of exactly 0 is left out (not worth the clutter for a
@@ -3697,7 +3701,7 @@ class UpdateManagerPanel extends HTMLElement {
   // with. See _handle_github_release_notes's own entity_id comment for why
   // passing it is always safe, not just for Core.
   async _fetchGithubReleaseNotesFallback(releaseUrl, fromVersion, toVersion, entityId) {
-    if (!releaseUrl) return { notes: null, correctedUrl: null };
+    if (!releaseUrl) return { notes: null, correctedUrl: null, sections: [] };
     const cacheKey = `github:${releaseUrl}:${fromVersion || ""}:${toVersion || ""}`;
     if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
     let result;
@@ -3710,9 +3714,19 @@ class UpdateManagerPanel extends HTMLElement {
         ...(entityId ? { entity_id: entityId } : {}),
       });
     } catch {
-      return { notes: null, correctedUrl: null };
+      return { notes: null, correctedUrl: null, sections: [] };
     }
-    const resolved = { notes: (result && result.notes) || null, correctedUrl: (result && result.corrected_url) || null };
+    const resolved = {
+      notes: (result && result.notes) || null,
+      correctedUrl: (result && result.corrected_url) || null,
+      // Each compiled release's own "## {version}" text, target/latest
+      // first (async_fetch_github_release_notes's own sections_out
+      // comment) -- issue #24, 2026-12-15: lets a caller that already
+      // rendered native's own notes append just the releases native
+      // didn't cover (every entry here except the first) instead of
+      // replacing already-visible text wholesale.
+      sections: (result && result.sections) || [],
+    };
     // Only a real result is worth caching, same reasoning and same live
     // bug class as _fetchNativeReleaseNotes above (found by /code-review,
     // 2026-12-02): a GitHub release's notes can themselves be filled in
@@ -7767,6 +7781,32 @@ class UpdateManagerPanel extends HTMLElement {
       // instead, since History's own synchronous append always finished
       // first whenever the notes took a moment longer to resolve (e.g. the
       // GitHub fallback fetch above).
+      // A separate, earlier anchor than releaseNotesAnchor below -- issue
+      // #24, 2026-12-15: native's own release-notes fetch is the only
+      // source of `messages` (more-info-update.ts's own per-install
+      // warnings), and the supportsReleaseNotes branch further down can
+      // now show the notes *content* from whichever of two sources settles
+      // first, independently of when native itself resolves. Inserting a
+      // message alert via releaseNotesAnchor alone would land it after
+      // whatever content already got inserted before that anchor, once
+      // content rendered first -- this earlier anchor keeps messages above
+      // the content always, regardless of which one settles first.
+      const releaseNotesMessagesAnchor = document.createComment("release-notes-messages");
+      body.appendChild(releaseNotesMessagesAnchor);
+      const insertReleaseNotesMessages = (messages) => {
+        // Own alert per message, right above the actual notes, same shape
+        // more-info-update.ts itself now renders these in (see
+        // _fetchNativeReleaseNotes's own comment), e.g. "do not unplug
+        // the device while updating". Independent of where the notes
+        // content itself ended up coming from: these describe the install
+        // itself, not the text shown under it.
+        for (const message of messages || []) {
+          const messageAlert = document.createElement("ha-alert");
+          messageAlert.alertType = message.severity;
+          messageAlert.textContent = message.message;
+          body.insertBefore(messageAlert, releaseNotesMessagesAnchor);
+        }
+      };
       const releaseNotesAnchor = document.createComment("release-notes");
       body.appendChild(releaseNotesAnchor);
       const supportsReleaseNotes = state && (state.attributes.supported_features || 0) & 16;
@@ -7775,26 +7815,17 @@ class UpdateManagerPanel extends HTMLElement {
       // called at all when both are empty, same "no empty section"
       // treatment as before -- unrelated to the timeline's own report
       // controls now (see addReportControls), which no longer depend on
-      // this section existing at all.
-      const appendReleaseNotesSection = (notes, linkUrl, messages) => {
-        // Own alert per message, right above the actual notes, same shape
-        // more-info-update.ts itself now renders these in (see
-        // _fetchNativeReleaseNotes's own comment), e.g. "do not unplug
-        // the device while updating". Independent of where `notes` itself
-        // ended up coming from (native, or one of the fallbacks below):
-        // these describe the install itself, not the text shown under it.
-        for (const message of messages || []) {
-          const messageAlert = document.createElement("ha-alert");
-          messageAlert.alertType = message.severity;
-          messageAlert.textContent = message.message;
-          body.insertBefore(messageAlert, releaseNotesAnchor);
-        }
+      // this section existing at all. messages are no longer handled here
+      // (see insertReleaseNotesMessages above) -- the two callers that
+      // don't go through the supportsReleaseNotes branch below never had
+      // any to begin with.
+      const appendReleaseNotesSection = (notes, linkUrl) => {
         // Captured into the outer liveReleaseNotesHeading (see this
         // method's own marketplaceInfo comment) so a downloads count that
         // resolves after this heading already exists can still reach it.
         // toVersionIsPrerelease gates both this initial pass and that
         // later one identically (see _isPrereleaseVersion's own comment).
-        liveReleaseNotesHeading = insertReleaseNotesSection(
+        const { heading, markdown } = insertReleaseNotesSection(
           body,
           releaseNotesAnchor,
           tr,
@@ -7806,7 +7837,12 @@ class UpdateManagerPanel extends HTMLElement {
           !toVersionIsPrerelease && marketplaceInfo && marketplaceInfo.downloads,
           timelineImmediatelyAboveReleaseNotes
         );
+        liveReleaseNotesHeading = heading;
         if (notes) this._appendUpstreamReleaseNotes(body, releaseNotesAnchor, tr, notes, releaseUrl, u.installed_version, u.latest_version);
+        // Returned so a caller (the supportsReleaseNotes branch below) can
+        // append more content right after it later -- see that branch's
+        // own issue #24 comment.
+        return markdown;
       };
       // entityId === CORE_UPDATE_ENTITY_ID only: also resolve the blog
       // announcement's own link (_fetchCoreAnnouncement's own comment),
@@ -7841,43 +7877,102 @@ class UpdateManagerPanel extends HTMLElement {
         const nativeCacheKey = `native:${entityId}:${u.latest_version}`;
         const loader = this._releaseNotesCache.has(nativeCacheKey) ? null : buildReleaseNotesLoader();
         if (loader) body.insertBefore(loader, releaseNotesAnchor);
-        // _fetchNativeReleaseNotes already folds a rejection into a null
-        // resolution (see its own comment) -- a rejected update/release_notes
-        // call and a resolved-but-empty one both need exactly the same
-        // fallback treatment, so one .then() here covers both.
-        this._fetchNativeReleaseNotes(entityId, u.latest_version).then(async ({ notes, messages }) => {
-          // Stale by the time it resolves (dialog closed, or reopened for
-          // a different entity) -- checked *before* the fallback fetch
-          // below too, not just after it, so a stale dialog doesn't still
-          // pay for that (heavier) extra request for nobody. loader.remove()
-          // either way: harmless even if dialog.innerHTML already wiped it
-          // out from under us.
-          if (isDialogStale()) {
-            if (loader) loader.remove();
-            return;
-          }
-          let finalNotes = notes;
-          let correctedUrl = null;
-          if (!finalNotes) {
-            ({ notes: finalNotes, correctedUrl } = await this._fetchGithubReleaseNotesFallback(
-              releaseUrl, u.installed_version_display, u.latest_version_display, entityId
-            ));
-          }
+        // Issue #24, 2026-12-15: HACS's own native notes only ever cover
+        // the single latest release once the installed version has fallen
+        // out of its own published_tags, silently dropping every skipped
+        // release's own notes in between even though a real multi-release
+        // jump happened. Started unconditionally, in parallel with native
+        // below (not only once native turns out empty), so whichever
+        // settles first can be shown immediately -- in the exact scenario
+        // this fixes, HACS's own native fetch does a live GitHub call of
+        // its own (confirmed against its real source), so it's no faster
+        // than this one. Only ever *appended* to native's own content, not
+        // swapped in wholesale, once it's known richer (see render()'s own
+        // comment below) -- GitHub's own compiled text carries its own
+        // "## {version}" heading for the latest release too, which would
+        // otherwise show up above text a reader may already be looking at.
+        const fromVersion = u.installed_version_display;
+        const githubPromise =
+          releaseUrl && fromVersion
+            ? this._fetchGithubReleaseNotesFallback(releaseUrl, fromVersion, u.latest_version_display, entityId)
+            : Promise.resolve({ notes: null, correctedUrl: null, sections: [] });
+
+        let shown = false;
+        let shownMarkdown = null;
+
+        // messages (more-info-update.ts's own per-install warnings) only
+        // ever come from native, independently of which source ends up
+        // providing the notes *content* below -- applied through its own
+        // earlier anchor (insertReleaseNotesMessages) the moment native
+        // resolves, regardless of whether it also wins the content race.
+        const render = async (notes, correctedUrl) => {
           // Last resort, see _applyZigbeeOtaFallback's own comment --
           // harmless no-op for anything that isn't a genuine match.
+          let finalNotes = notes;
           let sourceUrl;
           ({ notes: finalNotes, sourceUrl } = await this._applyZigbeeOtaFallback(
             finalNotes, entityId, u.installed_version, u.latest_version
           ));
           const { linkUrl } = await withCoreAnnouncement(correctedUrl);
           if (loader) loader.remove();
-          // messages.length on its own is also reason enough to show this
-          // section, same as more-info-update.ts's own real condition
-          // (confirmed against its source): a warning can matter even
-          // when nothing else here has anything to show.
-          if (!isDialogStale() && (finalNotes || releaseUrl || sourceUrl || messages.length)) {
-            appendReleaseNotesSection(finalNotes, linkUrl || sourceUrl, messages);
+          shown = true;
+          if (!isDialogStale() && (finalNotes || releaseUrl || sourceUrl)) {
+            shownMarkdown = appendReleaseNotesSection(finalNotes, linkUrl || sourceUrl);
           }
+        };
+
+        // _fetchNativeReleaseNotes already folds a rejection into a null
+        // resolution (see its own comment) -- a rejected update/release_notes
+        // call and a resolved-but-empty one both need exactly the same
+        // fallback treatment, so this .then() covers both (the empty case
+        // falling through to whatever the (already in-flight) GitHub
+        // compile above found, same as before, just no longer a fresh
+        // request of its own).
+        this._fetchNativeReleaseNotes(entityId, u.latest_version).then(async ({ notes, messages }) => {
+          if (isDialogStale()) {
+            if (loader) loader.remove();
+            return;
+          }
+          insertReleaseNotesMessages(messages);
+          if (shown) return; // the GitHub compile already won the content race below
+          if (notes) {
+            await render(notes, null);
+          } else {
+            const g = await githubPromise;
+            if (isDialogStale() || shown) {
+              if (loader) loader.remove();
+              return;
+            }
+            await render(g.notes, g.correctedUrl);
+          }
+        });
+
+        githubPromise.then(async (g) => {
+          if (isDialogStale()) return;
+          // Only preempts native when it genuinely found something -- a
+          // bare "nothing here" result (no releaseUrl, no from_version, a
+          // 404, ...) resolves near-instantly and must never win the race
+          // against native's own real fetch just because it's faster to
+          // report having nothing. That "both sources empty" case is
+          // already handled above, inside native's own .then(), which
+          // awaits this same (already-resolved) promise again once it
+          // finds itself empty too.
+          if (!shown && g.notes) {
+            await render(g.notes, g.correctedUrl);
+            return;
+          }
+          if (!shown) return;
+          // Native already showed something: only ever append what it
+          // didn't already cover (every compiled release except the
+          // first, always the latest/target one -- see
+          // async_fetch_github_release_notes's own sections_out comment),
+          // never touch what's already on screen.
+          if (!shownMarkdown || !g.sections || g.sections.length < 2) return;
+          const olderNotes = g.sections.slice(1).join("\n\n");
+          if (!olderNotes) return;
+          const older = document.createElement("ha-markdown");
+          older.content = _decorateReleaseNotes(olderNotes, releaseUrl, u.installed_version);
+          body.insertBefore(older, shownMarkdown.nextSibling);
         });
       } else {
         const releaseSummary = state && state.attributes && state.attributes.release_summary;

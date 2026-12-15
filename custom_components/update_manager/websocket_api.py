@@ -392,6 +392,8 @@ async def async_fetch_github_release_notes(
     access_token: str | None,
     from_version: str | None = None,
     to_version: str | None = None,
+    *,
+    sections_out: list[str] | None = None,
 ) -> tuple[str, str, str | None, str | None] | None:
     """(owner, repo, notes, corrected_url) straight from GitHub's own
     release(s) at this exact release_url -- a last-resort fallback for the
@@ -469,7 +471,16 @@ async def async_fetch_github_release_notes(
     voting, which genuinely needs an identity). None whenever release_url
     doesn't parse as a real GitHub release URL, or the lookup fails/404s for
     any reason -- same graceful "nothing to add" treatment used throughout
-    this module."""
+    this module.
+
+    sections_out, when given a list, gets each release's own "## {tag}\n\n
+    {body}" text appended to it in the exact order compiled into `notes`
+    itself (target_tag first, same guarantee select_release_range's own
+    docstring documents for both an upgrade and a downgrade) -- the panel's
+    own release-notes dialog uses this to show native notes immediately
+    without waiting on this fetch, then append just the releases native
+    didn't already cover (every entry except the first) once this resolves,
+    instead of replacing already-visible text wholesale."""
     parsed = parse_release_url(release_url)
     if parsed is None:
         _LOGGER.debug("Release notes: %r doesn't look like a GitHub release URL", release_url)
@@ -527,8 +538,11 @@ async def async_fetch_github_release_notes(
                                     for release in selected
                                 )
                             )
-                            compiled = "\n\n".join(s for s in sections if s)
+                            sections = [s for s in sections if s]
+                            compiled = "\n\n".join(sections)
                             if compiled:
+                                if sections_out is not None:
+                                    sections_out.extend(sections)
                                 return (owner, repo, compiled, corrected_url)
                     # matched already carries this exact release's own body --
                     # found by review, 2026-08-01: falling through to the
@@ -536,7 +550,10 @@ async def async_fetch_github_release_notes(
                     # release a second time whenever from_version was absent,
                     # or its own compile attempt above found nothing usable.
                     if matched is not None:
-                        return await _async_single_release_result(hass, is_core, owner, repo, matched, tag, corrected_url)
+                        result = await _async_single_release_result(hass, is_core, owner, repo, matched, tag, corrected_url)
+                        if sections_out is not None and result[2]:
+                            sections_out.append(result[2])
+                        return result
         except Exception:
             _LOGGER.debug("Release notes: listing %s/%s releases raised", owner, repo, exc_info=True)
 
@@ -558,7 +575,10 @@ async def async_fetch_github_release_notes(
     # as the matched-release path above, for the same reason -- this is
     # reached whenever from_version/to_version were both absent, or the
     # listing fetch above failed.
-    return await _async_single_release_result(hass, is_core, owner, repo, data, tag, None)
+    result = await _async_single_release_result(hass, is_core, owner, repo, data, tag, None)
+    if sections_out is not None and result[2]:
+        sections_out.append(result[2])
+    return result
 
 
 async def _async_single_release_result(
@@ -689,14 +709,20 @@ async def _handle_github_release_notes(hass: HomeAssistant, connection: websocke
     entity_id = msg.get("entity_id")
     if entity_id and to_version:
         release_url = corrected_release_url(entity_id, release_url, to_version) or release_url
+    sections: list[str] = []
     result = await async_fetch_github_release_notes(
-        hass, release_url, access_token, msg.get("from_version"), to_version
+        hass, release_url, access_token, msg.get("from_version"), to_version, sections_out=sections
     )
     if result is None:
-        connection.send_result(msg["id"], {"notes": None, "owner": None, "repo": None, "corrected_url": None})
+        connection.send_result(
+            msg["id"], {"notes": None, "owner": None, "repo": None, "corrected_url": None, "sections": []}
+        )
         return
     owner, repo, notes, corrected_url = result
-    connection.send_result(msg["id"], {"notes": notes, "owner": owner, "repo": repo, "corrected_url": corrected_url})
+    connection.send_result(
+        msg["id"],
+        {"notes": notes, "owner": owner, "repo": repo, "corrected_url": corrected_url, "sections": sections},
+    )
 
 
 async def _async_fetch_text(hass: HomeAssistant, url: str) -> str | None:
