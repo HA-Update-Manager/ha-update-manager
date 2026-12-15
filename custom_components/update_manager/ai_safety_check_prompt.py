@@ -27,6 +27,7 @@ def build_ai_safety_check_instructions(
     to_version: str,
     release_text: str,
     messages: list[dict[str, str]] | None = None,
+    current_core_version: str | None = None,
 ) -> str:
     """release_text is whatever the caller already has in hand (the same
     compiled, trimmed-to-this-jump text the dialog/get_release_notes action
@@ -36,6 +37,15 @@ def build_ai_safety_check_instructions(
     (or the AI) at all when release_text would be empty (see the fail-open
     paths this feature is built around), so this doesn't special-case that
     itself.
+
+    current_core_version is hass.config.version, the Home Assistant Core
+    version already running. Without it, the model has no way to tell a
+    genuinely unmet "requires Core X.Y+" statement from one this install
+    already satisfies, and defaults to blocking either way -- this lets it
+    only block the first case. Nothing else about the current install
+    (installed integration versions, add-ons, ...) is knowable this way, an
+    arbitrary name mentioned in prose can't be resolved to one reliably, so
+    that stays under the existing "don't speculate" rule below instead.
 
     messages is release_notes_messages, HA Core 2026.12's own per-update
     warning/info/error the update entity's own integration can attach
@@ -52,12 +62,24 @@ def build_ai_safety_check_instructions(
             f"least as reliable as the text below):\n{lines}\n"
         )
 
+    core_version_line = ""
+    if current_core_version:
+        core_version_line = (
+            f"The Home Assistant Core version currently running is {current_core_version}. If the "
+            "release notes state a minimum required Core version, only treat that as a blocking reason "
+            "if this version doesn't already meet it. You have no information about any other installed "
+            "integration, add-on, or library version, so a stated requirement for one of those still "
+            "falls under the general rule below: don't block on it unless the text gives a concrete, "
+            "verifiable reason beyond just naming a version you can't check.\n\n"
+        )
+
     return (
         "Review the release notes below for a scheduled automatic Home Assistant update, and decide "
         "whether a person should review it manually before it installs, rather than letting it install "
         "automatically as planned.\n\n"
         f"Update: {update_name}\n"
         f"Version change: {from_version} -> {to_version}\n\n"
+        f"{core_version_line}"
         "Set block_update=true ONLY if the text below describes a concrete reason why manual review is "
         "needed before this exact jump installs. This includes, specifically:\n"
         "- An explicitly stated breaking change (renamed or removed entities, services, or configuration keys)\n"

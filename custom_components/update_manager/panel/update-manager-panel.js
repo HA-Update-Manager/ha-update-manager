@@ -7897,15 +7897,24 @@ class UpdateManagerPanel extends HTMLElement {
             ? this._fetchGithubReleaseNotesFallback(releaseUrl, fromVersion, u.latest_version_display, entityId)
             : Promise.resolve({ notes: null, correctedUrl: null, sections: [] });
 
-        let shown = false;
         let shownMarkdown = null;
+        // Whether the one real render ended up using githubPromise's own
+        // content (either it won the primary-content race outright, or
+        // native resolved empty and fell back to it) -- that's always this
+        // entity's own full compiled range already, so the second
+        // githubPromise.then() below must never append anything more on
+        // top of it, see its own comment.
+        let shownFromGithub = false;
+        // The exact text actually rendered (post zigbee-fallback), so the
+        // second githubPromise.then() below can check which of its own
+        // sections native already covered, rather than assuming it only
+        // ever covers the single latest one -- found live, 2026-12-15:
+        // some integrations' own native notes already compile more than
+        // one release, and blindly appending every section past the first
+        // duplicated those.
+        let shownNotesText = null;
 
-        // messages (more-info-update.ts's own per-install warnings) only
-        // ever come from native, independently of which source ends up
-        // providing the notes *content* below -- applied through its own
-        // earlier anchor (insertReleaseNotesMessages) the moment native
-        // resolves, regardless of whether it also wins the content race.
-        const render = async (notes, correctedUrl) => {
+        const render = async (notes, correctedUrl, fromGithub) => {
           // Last resort, see _applyZigbeeOtaFallback's own comment --
           // harmless no-op for anything that isn't a genuine match.
           let finalNotes = notes;
@@ -7915,12 +7924,39 @@ class UpdateManagerPanel extends HTMLElement {
           ));
           const { linkUrl } = await withCoreAnnouncement(correctedUrl);
           if (loader) loader.remove();
-          shown = true;
+          shownFromGithub = !!fromGithub;
+          shownNotesText = finalNotes;
           if (!isDialogStale() && (finalNotes || releaseUrl || sourceUrl)) {
             shownMarkdown = appendReleaseNotesSection(finalNotes, linkUrl || sourceUrl);
           }
         };
 
+        // Both native and the GitHub compile can each independently decide
+        // they're the one that should render (both can resolve with real
+        // content at nearly the same time), and render() itself is async
+        // (its own two awaits above run before anything actually lands in
+        // the DOM) -- a plain "if not shown yet" check on either side,
+        // found live, 2026-12-15: both could pass that check before either
+        // had set anything, so both went ahead and rendered their own full
+        // section underneath each other. One single, memoized promise for
+        // the actual render closes that: whichever caller reaches this
+        // first (synchronously, nothing async happens before the check)
+        // starts the one real render() with its own content; every other
+        // caller, whenever it gets here, gets that exact same promise back
+        // instead of ever starting a second one, and can safely await it to
+        // know the primary content is fully decided and on screen before
+        // acting on shownFromGithub/shownMarkdown/shownNotesText itself.
+        let primaryRenderPromise = null;
+        const claimPrimaryRender = (notes, correctedUrl, fromGithub) => {
+          if (!primaryRenderPromise) primaryRenderPromise = render(notes, correctedUrl, fromGithub);
+          return primaryRenderPromise;
+        };
+
+        // messages (more-info-update.ts's own per-install warnings) only
+        // ever come from native, independently of which source ends up
+        // providing the notes *content* below -- applied through its own
+        // earlier anchor (insertReleaseNotesMessages) the moment native
+        // resolves, regardless of whether it also wins the content race.
         // _fetchNativeReleaseNotes already folds a rejection into a null
         // resolution (see its own comment) -- a rejected update/release_notes
         // call and a resolved-but-empty one both need exactly the same
@@ -7934,42 +7970,58 @@ class UpdateManagerPanel extends HTMLElement {
             return;
           }
           insertReleaseNotesMessages(messages);
-          if (shown) return; // the GitHub compile already won the content race below
           if (notes) {
-            await render(notes, null);
+            await claimPrimaryRender(notes, null, false);
           } else {
             const g = await githubPromise;
-            if (isDialogStale() || shown) {
+            if (isDialogStale()) {
               if (loader) loader.remove();
               return;
             }
-            await render(g.notes, g.correctedUrl);
+            await claimPrimaryRender(g.notes, g.correctedUrl, true);
           }
         });
 
         githubPromise.then(async (g) => {
           if (isDialogStale()) return;
-          // Only preempts native when it genuinely found something -- a
-          // bare "nothing here" result (no releaseUrl, no from_version, a
-          // 404, ...) resolves near-instantly and must never win the race
-          // against native's own real fetch just because it's faster to
-          // report having nothing. That "both sources empty" case is
-          // already handled above, inside native's own .then(), which
-          // awaits this same (already-resolved) promise again once it
-          // finds itself empty too.
-          if (!shown && g.notes) {
-            await render(g.notes, g.correctedUrl);
+          if (g.notes) {
+            // Only preempts native when it genuinely found something -- a
+            // bare "nothing here" result (no releaseUrl, no from_version, a
+            // 404, ...) resolves near-instantly and must never win the race
+            // against native's own real fetch just because it's faster to
+            // report having nothing.
+            await claimPrimaryRender(g.notes, g.correctedUrl, true);
+          } else if (!primaryRenderPromise) {
+            // Nothing real here, and native hasn't claimed the primary
+            // render yet either -- native's own branch above is the one
+            // that'll decide, once it resolves (either with its own real
+            // notes, or by awaiting this same, already-settled promise
+            // again and finding it just as empty).
             return;
+          } else {
+            await primaryRenderPromise;
           }
-          if (!shown) return;
-          // Native already showed something: only ever append what it
-          // didn't already cover (every compiled release except the
-          // first, always the latest/target one -- see
+          if (isDialogStale()) return;
+          // Already showing this exact compiled range (whichever path got
+          // there), nothing left for this one to add on top of itself.
+          if (shownFromGithub) return;
+          // Native ended up being the one shown: only ever append sections
+          // it didn't already cover itself (checked by tag, "## {tag}" is
+          // this section's own first line, see
           // async_fetch_github_release_notes's own sections_out comment),
-          // never touch what's already on screen.
-          if (!shownMarkdown || !g.sections || g.sections.length < 2) return;
-          const olderNotes = g.sections.slice(1).join("\n\n");
-          if (!olderNotes) return;
+          // never touch what's already on screen, and never re-add a
+          // release native's own text already included. Every section gets
+          // this same check, including the target/latest one: assuming
+          // native always covers at least that one and skipping it
+          // unconditionally isn't actually safe, found live, 2026-12-15 --
+          // native can show something that doesn't include it too.
+          if (!shownMarkdown || !g.sections || !g.sections.length) return;
+          const olderSections = g.sections.filter((section) => {
+            const tag = (section.split("\n", 1)[0] || "").replace(/^##\s*/, "").trim();
+            return tag && !(shownNotesText && shownNotesText.includes(tag));
+          });
+          if (!olderSections.length) return;
+          const olderNotes = olderSections.join("\n\n");
           const older = document.createElement("ha-markdown");
           older.content = _decorateReleaseNotes(olderNotes, releaseUrl, u.installed_version);
           body.insertBefore(older, shownMarkdown.nextSibling);

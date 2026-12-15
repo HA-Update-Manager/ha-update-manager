@@ -91,7 +91,9 @@ async def async_run_ai_safety_check(
         return AiSafetyCheckResult("failed", "No release notes were available for this update.", "no_release_notes")
     messages = (notes_result or {}).get("messages")
 
-    instructions = build_ai_safety_check_instructions(update_name, from_version, to_version, notes, messages=messages)
+    instructions = build_ai_safety_check_instructions(
+        update_name, from_version, to_version, notes, messages=messages, current_core_version=hass.config.version
+    )
 
     last_error: Exception | None = None
     for delay in (0, *_RETRY_DELAYS_SECONDS):

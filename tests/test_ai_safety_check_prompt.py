@@ -79,3 +79,16 @@ class TestBuildAiSafetyCheckInstructions:
         )
         assert "1.90.0 -> 1.94.0" in instructions
         assert "multi-version jump" in instructions
+
+    def test_without_current_core_version_has_no_core_version_line(self):
+        instructions = ai_safety_check_prompt.build_ai_safety_check_instructions(
+            "Hue Bridge", "1.93.7", "1.94.0", "Some release notes."
+        )
+        assert "Home Assistant Core version currently running" not in instructions
+
+    def test_with_current_core_version_tells_the_model_what_it_is(self):
+        instructions = ai_safety_check_prompt.build_ai_safety_check_instructions(
+            "Hue Bridge", "1.93.7", "1.94.0", "Some release notes.", current_core_version="2026.12.1"
+        )
+        assert "Home Assistant Core version currently running is 2026.12.1" in instructions
+        assert "no information about any other installed" in instructions
