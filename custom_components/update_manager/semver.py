@@ -37,21 +37,20 @@ def size_rank(size: Size) -> int:
     return _SIZE_RANK[size]
 
 
-def is_new_pending_jump(stored_version: str, new_version: str, *, known_prerelease: bool = False) -> bool:
-    """True if `new_version` is a genuinely new release on top of
-    `stored_version` (the previous pending target, not the installed
-    version), rather than just a patch-level follow-up of the same one.
-
-    coordinator.py's own available_since anchor (size_rank's own docstring
-    above) only compares the overall jump's size against the installed
-    version, so two unrelated releases that both land in the same size
-    bucket relative to that installed version (e.g. two different major
-    releases) used to tie and the second silently inherited the first's
-    almost-spent wait -- issue #17 follow-up, found live 2026-12-08. This
-    instead classifies the *step* from one pending target to the next, so
-    only an actual patch-level follow-up (the original issue #17 scenario)
-    keeps the existing anchor."""
-    return classify_version_size(stored_version, new_version, known_prerelease=known_prerelease) != "small"
+def is_new_pending_episode(stored_version: str, new_version: str, *, known_prerelease: bool = False) -> bool:
+    """True if the *step* from `stored_version` (the previous pending
+    target, not the installed version) to `new_version` is itself "large"
+    on its own, meaning it deserves its own full, fresh wait rather than
+    continuing the one already running -- e.g. two unrelated major
+    releases that both land on "large" against the same installed version
+    (issue #17 follow-up, 2026-12-08). Deliberately not "at least as big as
+    the size already reached" for every size: below "large", coordinator.py's
+    own separate "overall jump grew past the max reached" check already
+    covers a genuine escalation, and comparing ranks instead reopened the
+    original issue #17 problem for an ordinary same-or-smaller follow-up
+    (issue #17 follow-ups, 2026-12-15/16)."""
+    step_size = classify_version_size(stored_version, new_version, known_prerelease=known_prerelease)
+    return step_size == "large"
 
 # Strict semver: exactly major.minor.patch, each a plain non-negative
 # integer (no leading zeros other than "0" itself), with an optional

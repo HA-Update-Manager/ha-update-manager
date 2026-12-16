@@ -16,6 +16,7 @@ import asyncio
 import logging
 from typing import Literal, NamedTuple
 
+from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 
 from .ai_safety_check_prompt import build_ai_safety_check_instructions
@@ -92,7 +93,7 @@ async def async_run_ai_safety_check(
     messages = (notes_result or {}).get("messages")
 
     instructions = build_ai_safety_check_instructions(
-        update_name, from_version, to_version, notes, messages=messages, current_core_version=hass.config.version
+        update_name, from_version, to_version, notes, messages=messages, current_core_version=HA_VERSION
     )
 
     last_error: Exception | None = None

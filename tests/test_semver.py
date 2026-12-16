@@ -417,20 +417,34 @@ class TestSizeRank:
         assert semver.size_rank("medium") == semver.size_rank("medium")
 
 
-class TestIsNewPendingJump:
-    def test_patch_level_follow_up_is_not_a_new_jump(self):
+class TestIsNewPendingEpisode:
+    def test_patch_level_follow_up_is_not_a_new_episode(self):
         # issue #17's own original scenario: 2.0.0 already pending, 2.0.1
         # supersedes it, should still read as the same pending upgrade.
-        assert semver.is_new_pending_jump("2.0.0", "2.0.1") is False
+        assert semver.is_new_pending_episode("2.0.0", "2.0.1") is False
 
-    def test_new_major_at_the_same_size_rank_is_a_new_jump(self):
+    def test_chained_patch_level_follow_ups_are_never_a_new_episode(self):
+        # Found by code review, 2026-12-16: an earlier version of this
+        # check compared the step against the stored max_size's own rank,
+        # which always came out true once that max_size was "small" (the
+        # bottom of the scale), reopening the original issue #17 problem
+        # for a chain of ordinary patches that never escalates past small.
+        assert semver.is_new_pending_episode("1.0.1", "1.0.2") is False
+
+    def test_new_major_is_a_new_episode(self):
         # issue #17 follow-up, found live 2026-12-08: 11.0.0 and 12.0.0 both
         # classify as "large" against the same installed version, but
         # 12.0.0 is a genuinely new release on top of 11.0.0, not a patch.
-        assert semver.is_new_pending_jump("11.0.0", "12.0.0") is True
+        assert semver.is_new_pending_episode("11.0.0", "12.0.0") is True
 
-    def test_minor_bump_is_a_new_jump(self):
-        assert semver.is_new_pending_jump("1.2.0", "1.3.0") is True
+    def test_minor_bump_is_not_a_new_episode(self):
+        # issue #17 follow-up, found live 2026-12-15 (Versatile Thermostat
+        # 12.0.0 -> 12.1.0 -> 12.1.1): an ordinary medium step stacked on an
+        # already-large pending episode shouldn't restart the full large wait.
+        # coordinator.py's own separate "overall jump grew past the max
+        # already reached" check is what catches a genuine medium-sized
+        # escalation instead, not this function.
+        assert semver.is_new_pending_episode("12.0.0", "12.1.0") is False
 
-    def test_prerelease_target_is_always_a_new_jump(self):
-        assert semver.is_new_pending_jump("1.2.3", "1.2.4", known_prerelease=True) is True
+    def test_prerelease_target_is_always_a_new_episode(self):
+        assert semver.is_new_pending_episode("1.2.3", "1.2.4", known_prerelease=True) is True

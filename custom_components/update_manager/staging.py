@@ -68,6 +68,29 @@ def wait_for_size(rules: StagingRules, size: Size) -> timedelta | None:
     }[size]
 
 
+def wait_deadline_for_size(
+    size: Size,
+    available_since: datetime,
+    rules: StagingRules,
+    *,
+    min_ready_at: datetime | None = None,
+) -> datetime | None:
+    """The instant this size's wait ends: `available_since + wait`, raised
+    to `min_ready_at` when given and later (see evaluate_staging's own
+    docstring for why). None when this size's wait is configured to always
+    block. Shared by evaluate_staging below and coordinator.py's own
+    _staged_result/_resolve_ready_since, which both separately need this
+    same deadline besides the ready/waiting/remaining verdict itself --
+    found by code review, 2026-12-16, previously hand-copied three times."""
+    wait = wait_for_size(rules, size)
+    if wait is None:
+        return None
+    deadline = available_since + wait
+    if min_ready_at is not None and min_ready_at > deadline:
+        deadline = min_ready_at
+    return deadline
+
+
 def evaluate_staging(
     size: Size,
     available_since: datetime,
@@ -90,14 +113,9 @@ def evaluate_staging(
     `_min_ready_at`), so a never-before-seen version still gets at least
     its own small-update wait, without disturbing the frozen anchor for
     every other case."""
-    wait = wait_for_size(rules, size)
-
-    if wait is None:
+    deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=min_ready_at)
+    if deadline is None:
         return StagingResult("blocked", None)
-
-    deadline = available_since + wait
-    if min_ready_at is not None and min_ready_at > deadline:
-        deadline = min_ready_at
 
     remaining = deadline - now
     if remaining <= timedelta(0):

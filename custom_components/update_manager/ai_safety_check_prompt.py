@@ -38,14 +38,11 @@ def build_ai_safety_check_instructions(
     paths this feature is built around), so this doesn't special-case that
     itself.
 
-    current_core_version is hass.config.version, the Home Assistant Core
-    version already running. Without it, the model has no way to tell a
-    genuinely unmet "requires Core X.Y+" statement from one this install
-    already satisfies, and defaults to blocking either way -- this lets it
-    only block the first case. Nothing else about the current install
-    (installed integration versions, add-ons, ...) is knowable this way, an
-    arbitrary name mentioned in prose can't be resolved to one reliably, so
-    that stays under the existing "don't speculate" rule below instead.
+    current_core_version is homeassistant.const.__version__: lets the model
+    tell a genuinely unmet "requires Core X.Y+" statement apart from one
+    this install already satisfies, instead of blocking on either. Nothing
+    else about the install (integrations, add-ons, ...) is knowable this
+    way, so those still fall under the "don't speculate" rule below.
 
     messages is release_notes_messages, HA Core 2026.12's own per-update
     warning/info/error the update entity's own integration can attach

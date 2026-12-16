@@ -1343,7 +1343,7 @@ function insertReleaseNotesSection(container, before, tr, notes, releaseUrl, fro
   // toVersion's heading to the end of the file" fallback kicks in (see
   // its own comment), which can span the repo's *entire* history and
   // would make nearly every such case misreport as a multi-version jump.
-  const spansMultipleVersions = !!(fromVersion && trimmedNotes && _splitIntoHeadingSections(trimmedNotes).length > 1);
+  const spansMultipleVersions = !!(fromVersion && trimmedNotes && _countVersionHeadingSections(trimmedNotes) > 1);
   headingText.textContent = !versionText
     ? tr.dialog_release_notes_heading
     : spansMultipleVersions
@@ -3055,6 +3055,21 @@ function _splitIntoHeadingSections(text) {
   }
   if (indices.length === 0) return [text];
   return indices.map((start, i) => text.slice(start, i + 1 < indices.length ? indices[i + 1] : text.length));
+}
+
+// How many of a changelog's own top-level headings actually look like a
+// version number (optional "v" then a digit right after the "#"s), rather
+// than every heading -- used to tell a real multi-version jump apart from
+// a single release's own internal structure (e.g. "## Highlights &
+// Changes", "## Bug Fixes", confirmed live on Versatile Thermostat, GitHub
+// issue #24) wrongly being counted as separate versions by
+// _splitIntoHeadingSections's own "any heading at all" rule. Matches the
+// same real heading shapes _findChangelogHeadingIndex's own comment
+// documents ("v3.22.0", "2026.7.5"), and the "## {tag_name}" shape
+// compile_release_range itself builds for a genuine multi-version jump.
+function _countVersionHeadingSections(text) {
+  const versionHeadingRe = /^#{1,6}[ \t]+v?\d/;
+  return _splitIntoHeadingSections(text).filter((section) => versionHeadingRe.test(section)).length;
 }
 
 // Trims release-notes text down to just the section covering toVersion,
@@ -7931,21 +7946,11 @@ class UpdateManagerPanel extends HTMLElement {
           }
         };
 
-        // Both native and the GitHub compile can each independently decide
-        // they're the one that should render (both can resolve with real
-        // content at nearly the same time), and render() itself is async
-        // (its own two awaits above run before anything actually lands in
-        // the DOM) -- a plain "if not shown yet" check on either side,
-        // found live, 2026-12-15: both could pass that check before either
-        // had set anything, so both went ahead and rendered their own full
-        // section underneath each other. One single, memoized promise for
-        // the actual render closes that: whichever caller reaches this
-        // first (synchronously, nothing async happens before the check)
-        // starts the one real render() with its own content; every other
-        // caller, whenever it gets here, gets that exact same promise back
-        // instead of ever starting a second one, and can safely await it to
-        // know the primary content is fully decided and on screen before
-        // acting on shownFromGithub/shownMarkdown/shownNotesText itself.
+        // Native and the GitHub compile can both resolve with real content
+        // at nearly the same time and render() is async, so a plain "if not
+        // shown yet" check let both render their own section underneath
+        // each other (found live, 2026-12-15). Only one render() call ever
+        // starts; every other caller just awaits that same promise.
         let primaryRenderPromise = null;
         const claimPrimaryRender = (notes, correctedUrl, fromGithub) => {
           if (!primaryRenderPromise) primaryRenderPromise = render(notes, correctedUrl, fromGithub);
@@ -8018,7 +8023,7 @@ class UpdateManagerPanel extends HTMLElement {
           if (!shownMarkdown || !g.sections || !g.sections.length) return;
           const olderSections = g.sections.filter((section) => {
             const tag = (section.split("\n", 1)[0] || "").replace(/^##\s*/, "").trim();
-            return tag && !(shownNotesText && shownNotesText.includes(tag));
+            return tag && (!shownNotesText || _findChangelogHeadingIndex(shownNotesText, tag) == null);
           });
           if (!olderSections.length) return;
           const olderNotes = olderSections.join("\n\n");

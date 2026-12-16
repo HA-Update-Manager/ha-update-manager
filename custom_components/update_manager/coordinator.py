@@ -48,8 +48,8 @@ from .github_release_notes import parse_release_url
 from .postponement_schedule import DayRule, EMPTY_SCHEDULE, PostponementSchedule, next_allowed_ready
 from .zigbee import slugify_zigbee_model
 from .zigbee_ota_release_notes import parse_zigbee_ota_version
-from .semver import Size, classify_version_size, is_new_pending_jump, size_rank, strip_version_prefix
-from .staging import StagingRules, StagingResult, evaluate_staging, wait_for_size
+from .semver import Size, classify_version_size, is_new_pending_episode, size_rank, strip_version_prefix
+from .staging import StagingRules, StagingResult, evaluate_staging, wait_deadline_for_size, wait_for_size
 from .vendor_fallback_urls import release_url_for_entity
 
 _LOGGER = logging.getLogger(__name__)
@@ -243,16 +243,11 @@ def _cache_timing_fields(result: StagingResult, now: datetime) -> dict:
 def _min_ready_at(version_since: datetime, rules: StagingRules) -> datetime | None:
     """The earliest instant a never-before-seen pending version is allowed
     to count as ready, regardless of how long its episode's own frozen
-    anchor has already been waiting. Fixes issue #17 follow-up (WashWise,
-    2026-12-12): a patch-level follow-up that showed up after the frozen
-    anchor's own wait had already fully elapsed used to inherit a zero
-    remaining wait the instant it appeared.
-
-    None (no floor at all) when rules.small_wait is itself None, since
-    that setting means "small-sized updates need a manual decision", not
-    "block this already-mature, much larger pending update forever just
-    because a patch for it showed up". Passed straight through to
-    staging.py's own evaluate_staging as min_ready_at."""
+    anchor has already been waiting -- fixes issue #17 follow-up
+    (WashWise, 2026-12-12), where a patch that showed up after the frozen
+    anchor's wait had already elapsed used to read as ready instantly.
+    None (no floor) when rules.small_wait itself is None, since that
+    setting means "needs a manual decision", not "block forever"."""
     return version_since + rules.small_wait if rules.small_wait is not None else None
 
 
@@ -1650,7 +1645,7 @@ class UpdateManagerCoordinator:
         __init__'s own comment) whenever it already has a record whose own
         max_size is still at least as big as `size` *and* `latest_version`
         isn't itself a genuinely new release on top of the stored one (see
-        is_new_pending_jump), so a later restart/availability blip/
+        is_new_pending_episode), so a later restart/availability blip/
         integration reload can never quietly re-derive a different answer,
         and a same-or-smaller supersession (e.g. 2.0.0 -> 2.0.1, both
         "large" against the same installed version) never restarts the
@@ -1665,13 +1660,10 @@ class UpdateManagerCoordinator:
         jump than anything seen since the last install is a new risk, and
         gets its own full consideration time rather than inheriting a
         smaller update's nearly-spent one (direct user feedback on issue
-        #17, confirming this follow-up scenario) -- *or* once the new
-        version is a genuinely new release on top of the previously stored
-        one even at the same size rank (e.g. two unrelated major releases
-        that both happen to classify as "large" against the same installed
-        version): found live, issue #17 follow-up, 2026-12-08, the size-rank
-        check alone can't tell those two cases apart since it only ever
-        compares against the installed version, never the previous target.
+        #17, confirming this follow-up scenario) -- *or* once the step from
+        the previously stored target to the new one is itself "large" on
+        its own, see is_new_pending_episode's own docstring for why that
+        check (not this one) is also needed, and why only "large" counts.
 
         AvailableSince.version_since is a second, display-only timestamp:
         when the *exact* currently pending `latest_version` was first seen,
@@ -1685,7 +1677,7 @@ class UpdateManagerCoordinator:
             stored_max_size: str | None = record.get("max_size")
             stored_version = record.get("version")
             version_changed = stored_version is not None and stored_version != latest_version
-            new_episode = version_changed and is_new_pending_jump(
+            new_episode = version_changed and is_new_pending_episode(
                 cast(str, stored_version), latest_version, known_prerelease=known_prerelease
             )
             # None covers both a record persisted before this field existed
@@ -1825,14 +1817,10 @@ class UpdateManagerCoordinator:
         # _staging_result above) only ever produces "ready"/"waiting",
         # the two statuses the early return at this method's own top
         # already filtered down to, when its own, identically-sourced
-        # wait_for_size(rules, size) call came back non-None (a None wait
+        # wait_deadline_for_size(size, ...) call came back non-None (None
         # means "blocked" instead, see evaluate_staging's own body).
-        wait = wait_for_size(rules, size)
-        assert wait is not None
-        wait_deadline = available_since + wait
-        min_ready_at = _min_ready_at(version_since, rules)
-        if min_ready_at is not None and min_ready_at > wait_deadline:
-            wait_deadline = min_ready_at
+        wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=_min_ready_at(version_since, rules))
+        assert wait_deadline is not None
         return self._apply_schedule_gate(result, wait_deadline, now)
 
     def _apply_schedule_gate(self, result: StagingResult, wait_deadline: datetime, now: datetime) -> StagingResult:
@@ -1928,13 +1916,9 @@ class UpdateManagerCoordinator:
         if self._is_force_ready(entity_id, latest):
             record = self._force_ready.get(self._stable_key(entity_id)) or {}
             return record.get("at")
-        wait = wait_for_size(rules, size)
-        if wait is None:
+        wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=_min_ready_at(version_since, rules))
+        if wait_deadline is None:
             return None
-        wait_deadline = available_since + wait
-        min_ready_at = _min_ready_at(version_since, rules)
-        if min_ready_at is not None and min_ready_at > wait_deadline:
-            wait_deadline = min_ready_at
         if self._schedule_active:
             target = next_allowed_ready(self.schedule, dt_util.as_local(wait_deadline))
             if target is not None:

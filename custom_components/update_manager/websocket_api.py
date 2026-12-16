@@ -474,13 +474,10 @@ async def async_fetch_github_release_notes(
     this module.
 
     sections_out, when given a list, gets each release's own "## {tag}\n\n
-    {body}" text appended to it in the exact order compiled into `notes`
-    itself (target_tag first, same guarantee select_release_range's own
-    docstring documents for both an upgrade and a downgrade) -- the panel's
-    own release-notes dialog uses this to show native notes immediately
-    without waiting on this fetch, then append just the releases native
-    didn't already cover (every entry except the first) once this resolves,
-    instead of replacing already-visible text wholesale."""
+    {body}" text appended to it in the same order compiled into `notes`
+    -- lets the panel show native notes immediately and append only the
+    releases native didn't already cover once this resolves, instead of
+    replacing already-visible text wholesale."""
     parsed = parse_release_url(release_url)
     if parsed is None:
         _LOGGER.debug("Release notes: %r doesn't look like a GitHub release URL", release_url)
@@ -550,10 +547,9 @@ async def async_fetch_github_release_notes(
                     # release a second time whenever from_version was absent,
                     # or its own compile attempt above found nothing usable.
                     if matched is not None:
-                        result = await _async_single_release_result(hass, is_core, owner, repo, matched, tag, corrected_url)
-                        if sections_out is not None and result[2]:
-                            sections_out.append(result[2])
-                        return result
+                        return await _async_single_release_result_with_sections(
+                            hass, is_core, owner, repo, matched, tag, corrected_url, sections_out
+                        )
         except Exception:
             _LOGGER.debug("Release notes: listing %s/%s releases raised", owner, repo, exc_info=True)
 
@@ -575,10 +571,7 @@ async def async_fetch_github_release_notes(
     # as the matched-release path above, for the same reason -- this is
     # reached whenever from_version/to_version were both absent, or the
     # listing fetch above failed.
-    result = await _async_single_release_result(hass, is_core, owner, repo, data, tag, None)
-    if sections_out is not None and result[2]:
-        sections_out.append(result[2])
-    return result
+    return await _async_single_release_result_with_sections(hass, is_core, owner, repo, data, tag, None, sections_out)
 
 
 async def _async_single_release_result(
@@ -589,6 +582,26 @@ async def _async_single_release_result(
     both used to build this same tuple independently."""
     notes = await _async_core_aware_section(hass, is_core, release.get("tag_name", tag), release.get("body"))
     return (owner, repo, notes, corrected_url)
+
+
+async def _async_single_release_result_with_sections(
+    hass: HomeAssistant,
+    is_core: bool,
+    owner: str,
+    repo: str,
+    release: dict[str, Any],
+    tag: str,
+    corrected_url: str | None,
+    sections_out: list[str] | None,
+) -> tuple[str, str, str | None, str | None]:
+    """_async_single_release_result, plus appending its own notes to
+    sections_out when given one -- shared by async_fetch_github_release_
+    notes's own matched-release and single-tag fallback paths, which both
+    used to repeat that same bookkeeping independently."""
+    result = await _async_single_release_result(hass, is_core, owner, repo, release, tag, corrected_url)
+    if sections_out is not None and result[2]:
+        sections_out.append(result[2])
+    return result
 
 
 async def _async_ensure_releases_present(
