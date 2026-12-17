@@ -43,9 +43,7 @@ const PANEL_PATH = "/update-manager";
 // real bug reports/service-call examples referencing it, same one
 // hacs_identity.py's own _HOME_ASSISTANT_COMPONENT_BY_ENTITY_ID already
 // keys off (kept in sync by hand, JS/Python can't literally share a
-// constant). Only used to decide whether to also fetch the Core-specific
-// announcement blog link (_fetchCoreAnnouncement) -- see that method's own
-// comment.
+// constant).
 const CORE_UPDATE_ENTITY_ID = "update.home_assistant_core_update";
 // _updateAllInGroup's own send-order rank (see that method's own comment
 // for the full reasoning): 0 for an ordinary "safe"-tier update, 1 for
@@ -280,15 +278,6 @@ const INSTALLING_SECTION_GRACE_MS = 15000;
 // misleading, not just cosmetically late.
 const REMEMBERED_PERCENTAGE_GRACE_MS = 5000;
 
-// How long _openDetailDialog's own scroll-to-history-card MutationObserver
-// keeps re-correcting the scroll position for a first-ever open of a
-// specific historyEntry, before giving up and leaving whatever the user
-// does with it alone. Generous on purpose: the content that can still
-// land late and push the card back down (the pending section's own
-// release-notes/community-verdict fetches) is a real network round trip,
-// not a fixed, predictable delay.
-const HISTORY_SCROLL_OBSERVER_TIMEOUT_MS = 5000;
-
 // The Updates tab's own vote-nudge section (_buildUpdatesEmptyState),
 // shown whenever no actionable update row is on screen: at most this many
 // of the user's own install_log entries are actually probed via
@@ -297,6 +286,19 @@ const HISTORY_SCROLL_OBSERVER_TIMEOUT_MS = 5000;
 // entries can't trigger an unbounded burst of websocket calls just
 // because the tab happens to be empty right now.
 const VOTE_NUDGE_SCAN_LIMIT = 10;
+
+// _buildHistoryList's own "earlier" bucket reveals this many more of its
+// own entries per "Toon oudere geschiedenis" click, not a backend page
+// size -- found live, 2026-12-17, direct user feedback: a long-running
+// instance's this._installLog (already loaded in full, see
+// _loadOlderHistory's own comment, including automatically the moment any
+// detail dialog ever opens) can hold hundreds of entries, and switching to
+// the History tab rebuilt a real ha-list-item-button for every single one
+// of them, every single time, including switching right back after only a
+// moment away. "Earlier" starts fully hidden behind that button (see
+// this._historyRenderLimit's own comment), this is only how big each
+// further reveal is, reusing whatever's already in memory first.
+const HISTORY_RENDER_PAGE_SIZE = 50;
 
 // Module-level, not this._voteNudge* on the instance -- direct user
 // feedback, found live: navigating away to another panel and back still
@@ -1248,7 +1250,7 @@ function formatVersionJump(from, to, fromReal, toReal) {
 const _PRERELEASE_KEYWORDS = new Set(["alpha", "beta", "rc", "dev", "pre", "preview", "nightly", "test"]);
 function _isPrereleaseVersion(version) {
   if (version == null) return false;
-  const stripped = String(version).replace(/^[vV](?=\d)/, "");
+  const stripped = _stripVersionPrefix(String(version));
   const dashIndex = stripped.indexOf("-");
   if (dashIndex === -1) return false;
   const suffix = stripped.slice(dashIndex + 1);
@@ -1257,6 +1259,12 @@ function _isPrereleaseVersion(version) {
   const match = /^[a-z]+/.exec(identifier);
   return !!match && _PRERELEASE_KEYWORDS.has(match[0]);
 }
+
+// Mirrors websocket_api.py's own _BLOG_ANNOUNCEMENT_FETCHERS dict keys --
+// this side only needs to know which (owner, repo) pairs are worth asking
+// about at all (see _fetchBlogAnnouncement's own comment for why), not how
+// to fetch for them, so a Set of keys is enough.
+const _BLOG_ANNOUNCEMENT_PROJECTS = new Set(["home-assistant/core", "esphome/esphome"]);
 
 function buildReleaseUrlLinkRow(tr, releaseUrl) {
   if (!releaseUrl) return null;
@@ -1360,10 +1368,7 @@ function insertReleaseNotesSection(container, before, tr, notes, releaseUrl, fro
   }
   const linkRow = buildReleaseUrlLinkRow(tr, linkUrl || releaseUrl);
   if (linkRow) container.insertBefore(linkRow, before);
-  // markdown (the created <ha-markdown> element, null when notes was
-  // empty) lets a caller append more content right after it later --
-  // see appendReleaseNotesSection's own issue #24 comment.
-  return { heading, markdown };
+  return heading;
 }
 
 // A download count of exactly 0 is left out (not worth the clutter for a
@@ -2741,6 +2746,67 @@ function _deviceIdentityPromise(hass, entityId) {
   });
 }
 
+// { healthy_count, problematic_count, trusted_vote, trusted_voters_matched,
+// other_jumps, problematic_reasons, my_verdict, my_reason, identifiable:
+// true }, or null (nothing to show/override) -- normalizes
+// update_manager/verdict_for_version's own raw response into exactly the
+// shape applyLiveVerdict (see _openDetailDialog) expects, factored out so
+// that method doesn't repeat this mapping itself. Deliberately NOT cached
+// the way _resolveDeviceIdentity/_resolveMarketplaceInfo above are -- see
+// this._releaseNotesCache's own constructor comment for why community
+// verdicts specifically stay out of that cache: a vote can genuinely
+// change between two dialog opens (another tab, the community-votes
+// GitHub Action finishing), and the backend's own handler is deliberately
+// always-fresh for that exact reason ("the right price for always tell
+// the truth right now", websocket_api.py's own _handle_verdict_for_version
+// docstring) -- caching this on the frontend would silently undo that.
+async function _fetchCommunityVerdict(hass, entityId, version) {
+  let result;
+  try {
+    result = await hass.callWS({ type: "update_manager/verdict_for_version", entity_id: entityId, version });
+  } catch {
+    return null;
+  }
+  if (!result || !result.identifiable) return null;
+  const counts = result.verdict || { healthy_count: 0, problematic_count: 0 };
+  return {
+    healthy_count: counts.healthy_count,
+    problematic_count: counts.problematic_count,
+    trusted_vote: result.trusted_vote,
+    trusted_voters_matched: result.trusted_voters_matched,
+    other_jumps: result.other_jumps || [],
+    problematic_reasons: result.problematic_reasons || [],
+    my_verdict: result.my_verdict,
+    my_reason: result.my_reason,
+    identifiable: true,
+  };
+}
+
+// entity_id::version -> boolean, whether this exact jump has a resolvable
+// community-votes identity at all -- unlike the rest of
+// _fetchCommunityVerdict's own response (vote counts/other_jumps/my_reason,
+// deliberately never cached, see that function's own comment), this one
+// field is a structural fact about release_url/device identity resolution
+// (websocket_api.py's own _resolve_identity_for_version), not about who
+// voted -- it never changes for a fixed (entity_id, version) pair, so
+// caching it carries none of the "could show a stale vote" risk the rest
+// of the response does. Warmed the same way device identity is (see
+// _loadAll's own warming loop), added 2026-12-17, direct user feedback:
+// without this, the timeline's own "Report a known issue" button (gated
+// on this exact fact, see communityIdentifiable's own comment in
+// _openDetailDialog) never exists on the very first render at all -- every
+// other field in that section has some cached fallback to show first and
+// correct in place later, this was the one with nothing to show instead
+// of simply nothing yet, so it visibly popped into existence instead of
+// just updating its own counts.
+const _communityIdentifiableCache = new Map();
+async function _warmCommunityIdentifiable(hass, entityId, version) {
+  const key = `${entityId}::${version}`;
+  if (_communityIdentifiableCache.has(key)) return;
+  const live = await _fetchCommunityVerdict(hass, entityId, version);
+  _communityIdentifiableCache.set(key, !!(live && live.identifiable));
+}
+
 // The dialog header's own manufacturer/model line, between the name and
 // the status badge (_buildDialogHeaderShell's own identityEl), only
 // for a genuine, vendor-issued Zigbee device (identity, from
@@ -2808,15 +2874,6 @@ function _decorateReleaseNotes(notes, releaseUrl, fromVersion) {
   const parsed = _parseGithubReleaseUrl(releaseUrl) || _findSelfReferenceRepo(notes, fromVersion);
   const linkified = parsed ? _linkifyGithubReferences(notes, parsed.owner, parsed.repo) : notes;
   return _stripImageDimensions(_replaceGithubEmojiShortcodes(linkified));
-}
-
-// Mirrors release_notes_decoration.py's own is_supervisor_no_changelog_placeholder
-// exactly -- see that function's own comment for why Supervisor's add-on
-// changelog endpoint returns this exact sentence as an ordinary 200
-// response instead of an empty one, fooling a plain truthiness check.
-const _SUPERVISOR_NO_CHANGELOG_RE = /^No changelog found for .+!$/;
-function _isSupervisorNoChangelogPlaceholder(text) {
-  return !!text && _SUPERVISOR_NO_CHANGELOG_RE.test(text);
 }
 
 // Confirmed live, 2026-11-27, against a real release (frenck/spook
@@ -3033,10 +3090,35 @@ function _findEmbeddedUpstreamRelease(notes, ownOwner, ownRepo, fromVersion) {
 // "v3.17.00". Matterbridge's own "2026.7.5 - 2026-07-31" shape (a space
 // before the dash) is unaffected either way, since the character right
 // after "5" there is a space, not "-".
+//
+// A leading "v"/"V" on `version` is stripped before matching, and made
+// optional in the heading itself too, so a mismatch between the two
+// (entity attribute vs. changelog's own heading convention) still matches
+// -- confirmed live, 2026-12-16, ha_washdata: the entity reports
+// "v0.6.2"/"v0.6.3" (matching its own GitHub tag names), but its
+// CHANGELOG.md headings read "## 0.6.3 - 2026-12-15" with no "v" at all,
+// so the unmatched toVersion used to fall through to this function's own
+// "return notes unchanged" case, making a plain one-version bump read as
+// if it spanned the project's entire history.
+// Mirrors semver.py's own strip_version_prefix -- shared by
+// _findChangelogHeadingIndex and _countVersionHeadingSections below, both
+// of which need to normalize away the exact same "v"/"V" mismatch (see
+// each one's own comment for why).
+// Only a v/V directly before a digit counts as a version-tag prefix (not
+// e.g. a real string that happens to start with a word beginning in v) --
+// mirrors semver.py's own strip_version_prefix exactly, found by
+// /simplify, 2026-12-17: this used to strip any leading v/V unconditionally,
+// a second, subtly looser implementation of the same rule _isPrereleaseVersion
+// already had its own correct, digit-gated copy of -- now the one shared
+// implementation both call.
+function _stripVersionPrefix(version) {
+  return /^[vV](?=\d)/.test(version) ? version.slice(1) : version;
+}
+
 function _findChangelogHeadingIndex(text, version) {
   if (!version) return null;
-  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`^#{1,6}[ \\t].*\\b${escaped}(?![.\\-\\d])`, "m").exec(text);
+  const escaped = _stripVersionPrefix(version).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`^#{1,6}[ \\t].*\\b[vV]?${escaped}(?![.\\-\\d])`, "m").exec(text);
   return match ? match.index : null;
 }
 
@@ -3057,19 +3139,32 @@ function _splitIntoHeadingSections(text) {
   return indices.map((start, i) => text.slice(start, i + 1 < indices.length ? indices[i + 1] : text.length));
 }
 
-// How many of a changelog's own top-level headings actually look like a
-// version number (optional "v" then a digit right after the "#"s), rather
-// than every heading -- used to tell a real multi-version jump apart from
-// a single release's own internal structure (e.g. "## Highlights &
-// Changes", "## Bug Fixes", confirmed live on Versatile Thermostat, GitHub
-// issue #24) wrongly being counted as separate versions by
-// _splitIntoHeadingSections's own "any heading at all" rule. Matches the
-// same real heading shapes _findChangelogHeadingIndex's own comment
-// documents ("v3.22.0", "2026.7.5"), and the "## {tag_name}" shape
-// compile_release_range itself builds for a genuine multi-version jump.
+// How many *distinct* versions a changelog's own top-level headings
+// mention, not how many headings look like one -- used to tell a real
+// multi-version jump apart from a single release's own internal structure
+// (e.g. "## Highlights & Changes", "## Bug Fixes", confirmed live on
+// Versatile Thermostat, GitHub issue #24) wrongly being counted as
+// separate versions by _splitIntoHeadingSections's own "any heading at
+// all" rule. Matches the same real heading shapes
+// _findChangelogHeadingIndex's own comment documents ("v3.22.0",
+// "2026.7.5"), and the "## {tag_name}" shape compile_release_range itself
+// builds for a genuine multi-version jump.
+//
+// Distinct, not a raw count -- confirmed live, 2026-12-16, ha_washdata:
+// HACS's own async_release_notes() wraps a single compiled release as
+// "# v0.6.3\n\n{body}", and that body's own first line already restates
+// its own version as its own heading ("## 0.6.3 - 2026-12-15"), so a raw
+// count saw 2 version-shaped headings for what both name the exact same
+// release. A trailing "v"/"V" mismatch between the two is normalized away
+// the same way _findChangelogHeadingIndex's own comment explains.
 function _countVersionHeadingSections(text) {
-  const versionHeadingRe = /^#{1,6}[ \t]+v?\d/;
-  return _splitIntoHeadingSections(text).filter((section) => versionHeadingRe.test(section)).length;
+  const versionHeadingRe = /^#{1,6}[ \t]+([vV]?\d\S*)/;
+  const versions = new Set();
+  for (const section of _splitIntoHeadingSections(text)) {
+    const match = versionHeadingRe.exec(section);
+    if (match) versions.add(_stripVersionPrefix(match[1]));
+  }
+  return versions.size;
 }
 
 // Trims release-notes text down to just the section covering toVersion,
@@ -3213,6 +3308,21 @@ class UpdateManagerPanel extends HTMLElement {
     // Guards against a double-click/racing-callers duplicate fetch -- see
     // _loadOlderHistory's own comment.
     this._installLogLoadingOlder = false;
+    // How many of this._installLog's own entries _buildHistoryList
+    // actually considers at all, newest first -- see
+    // HISTORY_RENDER_PAGE_SIZE's own comment. Reset alongside
+    // this._installLog itself on a fresh _loadAll, grown by
+    // HISTORY_RENDER_PAGE_SIZE at a time by the tab's own "Toon oudere
+    // geschiedenis" button. Complements this._historyEarlierRevealed right
+    // below, direct user feedback, 2026-12-17: a flat cap alone (bounding
+    // every section's combined total) and always hiding "earlier"
+    // specifically each guard a different thing, keep both.
+    this._historyRenderLimit = HISTORY_RENDER_PAGE_SIZE;
+    // Whether the "earlier" bucket (see historySections) has ever been
+    // revealed this session -- starts hidden regardless of whether it
+    // would already fit within this._historyRenderLimit's own current
+    // budget, only the same button that grows that limit also flips this.
+    this._historyEarlierRevealed = false;
     this._settings = null;
     this._defaults = null;
     this._dialogEntityId = null;
@@ -3225,7 +3335,7 @@ class UpdateManagerPanel extends HTMLElement {
     // direct user feedback, 2026-08-01: re-fetching the same content every
     // single time a dialog reopens was unnecessary. Cleared only by a full page reload (no explicit eviction),
     // shared by _fetchGithubReleaseNotesFallback and
-    // _fetchNativeReleaseNotes below (different key prefixes, one Map).
+    // _fetchReleaseNotesForPendingUpdate below (different key prefixes, one Map).
     // Deliberately NOT extended to the community verdict fetch
     // (verdict_for_version) -- that one stays uncached on purpose, votes
     // genuinely can change between two dialog opens, see its own
@@ -3425,6 +3535,60 @@ class UpdateManagerPanel extends HTMLElement {
         this._hass.callWS({ type: "update_manager/get_settings" }),
       ]);
       this._updates = updatesResp.updates;
+      // Warms _resolveDeviceIdentity's own cache for every pending update,
+      // in the background, as soon as the list itself is known -- same
+      // "ready by the time the dialog actually opens" idea as the
+      // backend's own release-notes prefetch (release_notes_prefetch.py),
+      // just done here instead since this cache is purely a frontend
+      // concept with nothing server-side to hook a recompute listener
+      // into. Direct user feedback, 2026-12-17, after noticing the first
+      // ever open of a given entity's dialog in a session can still pop
+      // in a manufacturer/model line and rebuild the whole dialog once
+      // this resolves late -- this warming is why _openDetailDialog's own
+      // open no longer needs a fixed delay to cover for it (see that
+      // method's own comment). No onResolved callback needed: nothing to do with the
+      // result here, only the cache it leaves behind for later. A no-op
+      // for anything without a device at all (the cheap synchronous
+      // pre-filter inside _resolveDeviceIdentity itself, see its own
+      // comment), and for anything already cached from a previous refresh
+      // this same session.
+      //
+      // Staggered, not fired in the same synchronous pass -- found by
+      // code review, 2026-12-17: on a large instance (dozens of pending
+      // updates with a device, none cached yet) this used to queue that
+      // many update_manager/device_identity round-trips over the one
+      // websocket connection at once, the same kind of burst
+      // coordinator.py's own _STARTUP_QUERY_STAGGER and release_notes_
+      // prefetch.py's own _PREFETCH_STAGGER were introduced in this same
+      // session specifically to avoid on the backend side.
+      this._updates.forEach((u, index) => {
+        setTimeout(() => _resolveDeviceIdentity(this._hass, u.entity_id), index * 20);
+        // Same staggered warming, for _communityIdentifiableCache above --
+        // see that cache's own comment for why only this one field is
+        // safe to warm ahead of time.
+        if (u.latest_version && u.installed_version) {
+          setTimeout(() => _warmCommunityIdentifiable(this._hass, u.entity_id, u.latest_version), index * 20);
+        }
+      });
+      // Same warming, for every entity the History tab can open a dialog
+      // for that *isn't* also pending (so the loop above never reaches
+      // it) -- direct user feedback, 2026-12-17: History's own dialog
+      // open looked janky/broken in a way the pending-update one never
+      // did, even with every scroll/animation-timing theory already
+      // ruled out live. Root cause was this exact cold-cache rebuild
+      // above, just for the one set of entities the original fix never
+      // covered: an already-up-to-date entity, visited only via its
+      // History entries, never once passes through this._updates at
+      // all. Continues the stagger from where the loop above left off,
+      // same reasoning. logResp.entries directly, not this._installLog
+      // (not assigned until further down below) -- same data either way.
+      const warmedEntityIds = new Set(this._updates.map((u) => u.entity_id));
+      const historyOnlyEntityIds = [...new Set(logResp.entries.map((e) => e.entity_id))].filter(
+        (id) => !warmedEntityIds.has(id)
+      );
+      historyOnlyEntityIds.forEach((entityId, index) => {
+        setTimeout(() => _resolveDeviceIdentity(this._hass, entityId), (this._updates.length + index) * 20);
+      });
       // Stamped once, right here, not recomputed from Date.now() wherever
       // remaining_seconds is displayed (statusText/timerBadge/
       // projectedAutoInstallTime/projectedAnnouncementTime and the dialog's
@@ -3493,6 +3657,14 @@ class UpdateManagerPanel extends HTMLElement {
       // which have nothing to do with which History entry should be
       // offered here.
       this._installLog = logResp.entries.slice().reverse();
+      // Same "reset on every _loadAll refresh" treatment as
+      // this._installLogOlderLoaded right below -- this replaces
+      // this._installLog wholesale (the default recent page again, not a
+      // merge with whatever _loadOlderHistory had added), so a render cap
+      // sized for the previous, possibly much larger array has nothing
+      // left to usefully apply to either.
+      this._historyRenderLimit = HISTORY_RENDER_PAGE_SIZE;
+      this._historyEarlierRevealed = false;
       const newestInstall = this._installLog[0]?.installed_at;
       if (newestInstall !== _lastKnownNewestInstall) {
         _voteNudgeOutcome = undefined;
@@ -3690,8 +3862,8 @@ class UpdateManagerPanel extends HTMLElement {
   // bad request poisoned this exact cache key for the rest of the panel's
   // lifetime, indistinguishable from a confirmed "this release genuinely
   // has no notes" result. A resolved-but-empty result isn't cached either
-  // (see the guard right below, same reasoning as _fetchNativeReleaseNotes
-  // further down this file) -- a release's own notes can be filled in
+  // (see the guard right below, same reasoning as
+  // _fetchReleaseNotesForPendingUpdate further down this file) -- a release's own notes can be filled in
   // after the fetch already ran once, so only a call that itself threw or
   // genuinely found something deserves to be remembered.
   // Returns { notes, correctedUrl }, not just notes -- found by review,
@@ -3716,7 +3888,7 @@ class UpdateManagerPanel extends HTMLElement {
   // with. See _handle_github_release_notes's own entity_id comment for why
   // passing it is always safe, not just for Core.
   async _fetchGithubReleaseNotesFallback(releaseUrl, fromVersion, toVersion, entityId) {
-    if (!releaseUrl) return { notes: null, correctedUrl: null, sections: [] };
+    if (!releaseUrl) return { notes: null, correctedUrl: null, owner: null, repo: null };
     const cacheKey = `github:${releaseUrl}:${fromVersion || ""}:${toVersion || ""}`;
     if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
     let result;
@@ -3729,170 +3901,101 @@ class UpdateManagerPanel extends HTMLElement {
         ...(entityId ? { entity_id: entityId } : {}),
       });
     } catch {
-      return { notes: null, correctedUrl: null, sections: [] };
+      return { notes: null, correctedUrl: null, owner: null, repo: null };
     }
     const resolved = {
       notes: (result && result.notes) || null,
       correctedUrl: (result && result.corrected_url) || null,
-      // Each compiled release's own "## {version}" text, target/latest
-      // first (async_fetch_github_release_notes's own sections_out
-      // comment) -- issue #24, 2026-12-15: lets a caller that already
-      // rendered native's own notes append just the releases native
-      // didn't cover (every entry here except the first) instead of
-      // replacing already-visible text wholesale.
-      sections: (result && result.sections) || [],
+      // owner/repo: which project this release_url resolved to -- lets a
+      // caller apply its own per-project treatment (e.g. the History
+      // card's own Core/ESPHome announcement-link override below) without
+      // hardcoding entity_id, same reasoning hacs_identity.py's own
+      // _ESPHOME_CHANGELOG_URL_RE comment gives for matching the URL
+      // itself instead.
+      owner: (result && result.owner) || null,
+      repo: (result && result.repo) || null,
     };
     // Only a real result is worth caching, same reasoning and same live
-    // bug class as _fetchNativeReleaseNotes above (found by /code-review,
-    // 2026-12-02): a GitHub release's notes can themselves be filled in
+    // bug class as _fetchReleaseNotesForPendingUpdate below (found by
+    // /code-review, 2026-12-02): a GitHub release's notes can themselves be filled in
     // after the release/tag already exists, so a resolved-but-empty fetch
     // here isn't necessarily a permanent fact either.
     if (resolved.notes) this._releaseNotesCache.set(cacheKey, resolved);
     return resolved;
   }
 
-  // Same cache, a "core" key prefix so it can never collide with this
+  // The pending-update dialog's own release-notes call -- a plain
+  // get_release_notes service call (services.py), not a websocket command:
+  // that service already does everything this dialog used to separately
+  // mirror in JS (GitHub-first, native/zigbee-OTA fallback, trimming, the
+  // upstream-release addendum, the Core-announcement link override), see
+  // this file's own call site above for why that's now preferred outright.
+  // cacheKey shares this._releaseNotesCache with _fetchGithubReleaseNotesFallback
+  // above, just under its own "release_notes:" prefix so it can never
+  // collide with it.
+  async _fetchReleaseNotesForPendingUpdate(entityId, toVersion, cacheKey) {
+    if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
+    let outcome;
+    try {
+      outcome = await this._hass.callService(
+        "update_manager", "get_release_notes", { entity_id: entityId, to_version: toVersion }, undefined, false, true
+      );
+    } catch {
+      return { notes: null, messages: [], releaseUrl: null };
+    }
+    // HA's own call_service response envelope -- verified against this
+    // project's own backend side (services.py registers this with
+    // supports_response=SupportsResponse.ONLY) and this file's own existing
+    // this._hass.callService(...) precedent above, not against the
+    // frontend's own response-unwrapping shape directly (no local access to
+    // that source from here) -- worth confirming live after this ships.
+    const response = (outcome && outcome.response) || outcome || {};
+    const resolved = {
+      notes: response.notes || null,
+      messages: response.messages || [],
+      releaseUrl: response.release_url || null,
+    };
+    // Same "only a real result is worth caching" reasoning as
+    // _fetchGithubReleaseNotesFallback above.
+    if (resolved.notes) this._releaseNotesCache.set(cacheKey, resolved);
+    return resolved;
+  }
+
+  // Same cache, a "blog" key prefix so it can never collide with this
   // method's own "github"/"native" siblings -- see websocket_api.py's own
-  // _async_fetch_core_announcement for what this actually fetches
-  // (home-assistant.io's own release-notes blog, not GitHub). Only ever
-  // called for the one Core update entity (see CORE_UPDATE_ENTITY_ID), used
-  // to override that entity's own "Open release announcement" link -- see
-  // withCoreAnnouncement's own comment. Only `url` is used here; the same
-  // backend function's own `intro` field is used server-side, embedded
-  // straight into a .0 release's own notes section instead (see
-  // websocket_api.py's own _async_core_aware_section), not read here at
-  // all. Cached by latest_version alone, not per-entity: every install of
-  // the same version resolves to the exact same blog post, nothing
+  // _BLOG_ANNOUNCEMENT_FETCHERS for what this actually fetches per project
+  // (home-assistant.io's own release-notes blog for Core, esphome.io's own
+  // for ESPHome -- never GitHub). Used to override that update's own "Open
+  // release announcement" link in History's own per-entry section further
+  // down this file, gated on owner/repo rather than entity_id (see that
+  // section's own comment) -- the pending-update dialog's own link
+  // override now comes from get_release_notes itself, services.py's own
+  // final_release_url. Only `url` is used here; the same backend
+  // function's own `intro` field is used server-side, embedded straight
+  // into a .0 release's own notes section instead (see websocket_api.py's
+  // own _async_blog_aware_section), not read here at all. Cached by
+  // owner/repo/latestVersion, not per-entity: every install of the same
+  // version resolves to the exact same blog post, nothing
   // instance-specific about it.
-  async _fetchCoreAnnouncement(latestVersion) {
-    const cacheKey = `core:${latestVersion}`;
+  //
+  // One project-agnostic method, not a separate one per project (used to
+  // be _fetchCoreAnnouncement/_fetchEsphomeAnnouncement, identical but for
+  // the cache-key prefix and the websocket `type`) -- found by /simplify,
+  // 2026-12-17: the backend's own _BLOG_ANNOUNCEMENT_FETCHERS dict already
+  // makes a third project a one-line addition there; this side needed the
+  // same treatment instead of a third copy-pasted method.
+  async _fetchBlogAnnouncement(owner, repo, latestVersion) {
+    const cacheKey = `blog:${owner}/${repo}:${latestVersion}`;
     if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
     let result;
     try {
-      result = await this._hass.callWS({ type: "update_manager/core_announcement", latest_version: latestVersion });
+      result = await this._hass.callWS({ type: "update_manager/blog_announcement", owner, repo, latest_version: latestVersion });
     } catch {
       result = null;
     }
     const resolved = { url: (result && result.url) || null };
     this._releaseNotesCache.set(cacheKey, resolved);
     return resolved;
-  }
-
-  // Same cache, a "native" key prefix so it can never collide with
-  // _fetchGithubReleaseNotesFallback's own "github" one -- HA's own
-  // update/release_notes websocket command has no from/to params of its
-  // own (it always reflects the entity's current state), so version is
-  // included here explicitly instead, same reasoning as toVersion above:
-  // a newly-available version must never serve a stale, older version's
-  // own cached notes. Same "don't cache a transient failure" reasoning as
-  // _fetchGithubReleaseNotesFallback above too.
-  // Returns {notes, messages}, never the bare result HA Core's own
-  // websocket command replies with directly. Confirmed against the real
-  // merged source (home-assistant/core#178125, home-assistant/frontend#55388,
-  // HA Core 2026.12): update/release_notes used to reply with a plain
-  // string|null, and now replies with {release_notes, messages} instead
-  // (messages: {severity: "info"|"warning"|"error", message}[], e.g. "do
-  // not unplug the device while updating", the same thing more-info-
-  // update.ts itself now renders as its own ha-alert per message, right
-  // above the actual notes). Every caller here used to treat the bare
-  // result as the notes text directly, which would have silently broken
-  // (an object truthy where a null used to mean "nothing to show", object
-  // text rendered as markdown) the moment a user's Core reached 2026.12.
-  // Normalized once, right here, so nothing downstream needs its own
-  // version-shape check. Passes this._hass.language through too, same as
-  // updateReleaseNotes's own real call (confirmed against its source);
-  // without it the messages below would still arrive, just translated
-  // into whatever language this HA instance's own backend defaults to
-  // instead of the viewer's own.
-  async _fetchNativeReleaseNotes(entityId, version) {
-    const cacheKey = `native:${entityId}:${version}`;
-    if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
-    let result;
-    try {
-      result = await this._hass.callWS({
-        type: "update/release_notes",
-        entity_id: entityId,
-        language: this._hass.language,
-      });
-    } catch {
-      // `language` is an optional field, only there so
-      // _async_translate_release_notes_messages can translate each
-      // message's own severity text (see this method's own comment
-      // below) -- found live, 2026-12-02: a real instance rejected this
-      // exact call outright over `language` (confirmed: the identical
-      // call without it succeeded on retry, immediately below), most
-      // likely a Home Assistant Core version whose own websocket schema
-      // for this field doesn't match what this project tested against.
-      // Entities with no releaseUrl at all (every Supervisor add-on) have
-      // nothing to fall back to once this call fails, so retrying once
-      // without the one optional field that could be the cause is worth
-      // it before giving up on real, otherwise-available notes entirely.
-      try {
-        result = await this._hass.callWS({ type: "update/release_notes", entity_id: entityId });
-      } catch {
-        return { notes: null, messages: [] };
-      }
-    }
-    const normalized =
-      result && typeof result === "object"
-        ? { notes: result.release_notes, messages: result.messages || [] }
-        : { notes: result, messages: [] };
-    // Supervisor's own "no changelog" placeholder (see
-    // _isSupervisorNoChangelogPlaceholder's own comment) can come back
-    // through this exact call for a Supervisor add-on -- it does support
-    // RELEASE_NOTES (confirmed live, 2026-12-08, correcting an earlier
-    // assumption elsewhere in this project that it supported neither this
-    // nor release_summary at all), so treated as no notes here too, not
-    // just in the release_summary branch below this method's own caller.
-    if (_isSupervisorNoChangelogPlaceholder(normalized.notes)) normalized.notes = null;
-    // Only a real result is worth caching. A resolved-but-empty one (seen
-    // live, 2026-11-30, a Supervisor add-on whose changelog wasn't ready
-    // yet the first time this dialog was opened) has no releaseUrl to fall
-    // back on for an add-on, so once cached it hid the whole section for
-    // the rest of the session, even once the real notes became available,
-    // confirmed by the service/AI-check path (no cache of its own) getting
-    // them fine on the exact same entity.
-    if (normalized.notes) this._releaseNotesCache.set(cacheKey, normalized);
-    return normalized;
-  }
-
-  // Same cache, a "z2mota" key prefix -- the dialog's own final fallback,
-  // called whenever neither _fetchNativeReleaseNotes nor
-  // _fetchGithubReleaseNotesFallback had anything at all (Zigbee2MQTT never
-  // surfaces its own OTA-check release notes through the generic MQTT
-  // update entity, confirmed against its real source -- see
-  // websocket_api.py's own _handle_zigbee_ota_release_notes docstring for
-  // the full reasoning). Not gated here on entity/integration type at
-  // all, deliberately -- called unconditionally below for every entity
-  // that reaches this point with nothing else to show; the backend's own
-  // exact-match rule (model_id + fileVersion, see
-  // zigbee_ota_release_notes.py) is already the real, cheap no-op for
-  // anything that isn't a genuine match.
-  async _fetchZigbeeOtaReleaseNotesFallback(entityId, fromVersion, toVersion) {
-    const cacheKey = `z2mota:${entityId}:${fromVersion}:${toVersion}`;
-    if (this._releaseNotesCache.has(cacheKey)) return this._releaseNotesCache.get(cacheKey);
-    let result;
-    try {
-      result = await this._hass.callWS({ type: "update_manager/zigbee_ota_release_notes", entity_id: entityId });
-    } catch {
-      return { notes: null, sourceUrl: null };
-    }
-    const resolved = { notes: (result && result.release_notes) || null, sourceUrl: (result && result.source_url) || null };
-    // Same "only a real result is worth caching" guard as
-    // _fetchNativeReleaseNotes/_fetchGithubReleaseNotesFallback above.
-    if (resolved.notes) this._releaseNotesCache.set(cacheKey, resolved);
-    return resolved;
-  }
-
-  // Shared by both release-notes branches below (supportsReleaseNotes and
-  // its own GitHub-only else) -- each repeated this exact "still nothing?
-  // try the Zigbee OTA fallback" block verbatim before this was factored
-  // out (found by /simplify review). A no-op ({ notes, sourceUrl: null })
-  // whenever notes is already non-empty, so a caller can always run this
-  // unconditionally rather than re-checking itself.
-  async _applyZigbeeOtaFallback(notes, entityId, installedVersion, latestVersion) {
-    if (notes) return { notes, sourceUrl: null };
-    return this._fetchZigbeeOtaReleaseNotesFallback(entityId, installedVersion, latestVersion);
   }
 
   // "Also see: OWNER/REPO's own release notes" -- direct user feedback,
@@ -3933,7 +4036,17 @@ class UpdateManagerPanel extends HTMLElement {
     const tag = found.tag || toVersion;
     if (!tag) return;
     const upstreamUrl = `https://github.com/${found.owner}/${found.repo}/releases/tag/${tag}`;
-    const { notes: upstreamNotes } = await this._fetchGithubReleaseNotesFallback(upstreamUrl, null, null);
+    // toVersion passed through as the third argument (not null) -- mirrors
+    // services.py's own _async_with_upstream_addendum fix, same bug: when
+    // found.tag is null (a bare releases-listing link, no specific tag
+    // named), `tag` above is our own toVersion string verbatim, which an
+    // add-on/entity has no reason to format the same way the upstream
+    // project's own real GitHub tag does (e.g. "1.11.0" vs upstream's own
+    // "v1.11.0") -- passing null here went straight to a single-tag exact
+    // match that silently 404s on that mismatch. Passing it as toVersion
+    // instead routes through this same fallback's own from/to-version
+    // listing path, which already strips either side's "v" prefix first.
+    const { notes: upstreamNotes } = await this._fetchGithubReleaseNotesFallback(upstreamUrl, null, tag);
     if (!upstreamNotes) return;
     const label = document.createElement("p");
     const strong = document.createElement("strong");
@@ -4232,8 +4345,8 @@ class UpdateManagerPanel extends HTMLElement {
         bottomSheet.style.removeProperty("--dialog-transform");
         bottomSheet.style.removeProperty("--dialog-transition");
       }
-      // A third restore, on top of _openDetailDialog's own synchronous one
-      // and its 200ms-later one: direct user feedback, 2026-11-04, after
+      // A second restore, on top of _openDetailDialog's own single
+      // synchronous one: direct user feedback, 2026-11-04, after
       // the scroll-sharing bug this project already fixed once (see
       // _saveDialogScrollPosition's own docstring) came back without any
       // change on this file's own side. ha-bottom-sheet's real source has
@@ -4241,12 +4354,68 @@ class UpdateManagerPanel extends HTMLElement {
       // plausible source of some new, not-yet-identified internal reset
       // this project has no visibility into. requestAnimationFrame runs
       // this after that library's own "opened"-triggered layout settles,
-      // not on a guessed fixed delay like the 200ms fallback has to.
-      requestAnimationFrame(() => {
-        const key = this._dialogScrollKey(this._dialogEntityId, this._dialogHistoryEntry);
-        const el = this._dialogScrollContainer();
-        if (el) el.scrollTop = this._dialogScrollPositions.get(key) || 0;
-      });
+      // not on a guessed fixed delay like that other one uses.
+      //
+      // Delegates to _openDetailDialog's own this._dialogApplyScroll (the
+      // exact same decision its own synchronous restore already uses),
+      // not its own separate "always the remembered/default position"
+      // logic -- found live, 2026-12-17, direct user feedback: this second
+      // restore firing its own hardcoded reset straight after the entrance
+      // animation was silently undoing the default-expanded-card
+      // scrollIntoView the other one had just done moments earlier.
+      // Waits for the default-expanded card's own release notes to finish
+      // loading first (see defaultExpandedReadyPromise's own comment) --
+      // direct user feedback, 2026-12-17: scrolling to that card before a
+      // long fetch lands could leave it mispositioned once the real,
+      // different-height content replaces the loader placeholder.
+      const runScrollRestore = () => {
+        const ready = this._dialogDefaultExpandedReady || Promise.resolve();
+        // .catch, not left to reject straight through -- a failed fetch
+        // (network error, rate-limited, ...) still finishes loading in the
+        // sense that matters here (this card's own height has settled, the
+        // loader already removed itself either way), it just has nothing
+        // to show. Letting a rejection silently skip the .then below would
+        // mean the scroll itself never happens at all on that failure.
+        ready.catch(() => {}).then(() => {
+          // Stopped right before applying this real correction, not
+          // after -- see _openDetailDialog's own guardLoop comment for why
+          // it exists at all. Stopping first means it can never fight this
+          // correction's own scrollIntoView (when a default-expanded card
+          // applies) on some later frame.
+          if (this._dialogScrollGuardStop) {
+            this._dialogScrollGuardStop();
+            this._dialogScrollGuardStop = null;
+          }
+          if (this._dialogApplyScroll) this._dialogApplyScroll(this._dialogScrollContainer(), true, true);
+        });
+      };
+      // On the bottom-sheet variant, waits for wa-drawer's own real
+      // "wa-after-show" (its genuine animation-complete event, confirmed
+      // real and bubbling/composed against this exact component tree, see
+      // the repoMenu stopPropagation above) instead of this method's own
+      // "opened" + a bare requestAnimationFrame -- found live, 2026-12-17,
+      // direct user feedback: the smooth scroll-to-default-card above
+      // visibly started while the sheet's own slide-up was still mid-
+      // flight, competing with it, so "opened" alone fires too early here.
+      // Plain ha-dialog (desktop) has no such drawer/animation-complete
+      // event of its own to wait for, so it keeps the immediate timing.
+      if (bottomSheet) {
+        // Timeout fallback alongside the event, not instead of it -- in
+        // case this event turns out not to reach here the way the
+        // repoMenu comment above's own confirmed case assumes, this still
+        // runs once, just later than ideal, instead of the scroll-to-card
+        // silently never happening at all again.
+        let ranScrollRestore = false;
+        const runOnce = () => {
+          if (ranScrollRestore) return;
+          ranScrollRestore = true;
+          runScrollRestore();
+        };
+        bottomSheet.addEventListener("wa-after-show", runOnce, { once: true });
+        setTimeout(runOnce, 1000);
+      } else {
+        requestAnimationFrame(runScrollRestore);
+      }
     });
     dialog.addEventListener("closed", () => {
       // Before dialog.open flips false below -- _saveDialogScrollPosition's
@@ -4260,6 +4429,14 @@ class UpdateManagerPanel extends HTMLElement {
       // harmless today (every read of it is guarded by _dialogEntityId
       // first) but dead state that's an easy trap for a future reader.
       this._dialogHistoryEntry = null;
+      // A real close is one of the two places (besides the next open's
+      // own guardLoop replacing it, see _openDetailDialog's own comment)
+      // this could still be running -- nothing left to correct once
+      // there's no dialog showing at all.
+      if (this._dialogScrollGuardStop) {
+        this._dialogScrollGuardStop();
+        this._dialogScrollGuardStop = null;
+      }
     });
     this.shadowRoot.appendChild(dialog);
     this._dialogEl = dialog;
@@ -6073,20 +6250,49 @@ class UpdateManagerPanel extends HTMLElement {
       // buildEmptyStateCard matches ha-config-section-updates.ts's real
       // source exactly -- direct user feedback, 2026-07-27: a bare,
       // cardless line of text here read as inconsistent with every other
-      // History entry on this same tab, which is always its own ha-card.
+      // section on this same tab, which is always its own ha-card.
       return buildEmptyStateCard(tr.history_empty);
     }
 
     const outer = document.createElement("div");
     outer.className = "history-sections";
-    historySections(tr, this._installLog).forEach((section) => {
+    // One shared ha-card/ha-list-base per section, not one of each per
+    // entry (same grouped shape _buildUpdatesList's own per-group list
+    // already uses) -- found live, 2026-12-17, direct user feedback: a
+    // History tab with many entries (so many separate ha-card/ha-list-base
+    // custom elements, each with their own shadow root/ripple/focus
+    // machinery) left enough ambient main-thread weight sitting on this
+    // page that the detail dialog's own entrance animation, right after
+    // tapping a row, consistently never got a frame of its own to play at
+    // all on mobile Safari -- confirmed by temporarily capping this tab to
+    // 3 rendered entries total, which made the animation reappear.
+    // Two complementary caps, direct user feedback, 2026-12-17, each
+    // guarding a different thing: this._historyRenderLimit bounds every
+    // section's combined total (today/yesterday/this week/this month are
+    // all naturally date-bounded already in practice, but nothing stops
+    // one of them from being huge too, e.g. a single mass-upgrade day);
+    // this._historyEarlierRevealed additionally hides "earlier"
+    // specifically on top of that, since it's the one bucket that just
+    // keeps growing for as long as the instance has existed, regardless of
+    // whether it would already fit within the flat budget above.
+    const cappedLog = this._installLog.slice(0, this._historyRenderLimit);
+    const allSections = historySections(tr, cappedLog);
+    const earlierPresent = allSections.some((section) => section.key === "earlier");
+    const moreAvailableLocally =
+      this._historyRenderLimit < this._installLog.length || (earlierPresent && !this._historyEarlierRevealed);
+    const sectionsToRender = allSections.filter(
+      (section) => section.key !== "earlier" || this._historyEarlierRevealed
+    );
+    sectionsToRender.forEach((section) => {
       const heading = document.createElement("h2");
       heading.className = "history-section-heading";
       heading.textContent = section.label;
       outer.appendChild(heading);
 
-      const items = document.createElement("div");
-      items.className = "history-section-items";
+      const card = document.createElement("ha-card");
+      card.outlined = true;
+      card.className = "history-section-card";
+      const list = document.createElement("ha-list-base");
       section.items.forEach((entry) => {
         // Only "Today" spells out a relative time in the subtitle itself
         // (still useful there: "3 hours ago" vs. "just now" is real
@@ -6109,23 +6315,36 @@ class UpdateManagerPanel extends HTMLElement {
           () => this._openDetailDialog(entry.entity_id, entry),
           badge
         );
-        const card = document.createElement("ha-card");
-        card.outlined = true;
-        const list = document.createElement("ha-list-base");
         list.appendChild(row);
-        card.appendChild(list);
-        items.appendChild(card);
       });
-      outer.appendChild(items);
+      card.appendChild(list);
+      outer.appendChild(card);
     });
-    if (!this._installLogOlderLoaded) {
+    // Same button/label either way -- found live, 2026-12-17: from here,
+    // "show more" and "show older" are the same request (see
+    // moreAvailableLocally's own comment), no reason to make the user
+    // care which one this happens to be this time.
+    if (moreAvailableLocally || !this._installLogOlderLoaded) {
       const loadOlderWrap = document.createElement("div");
       loadOlderWrap.className = "history-load-older";
       const loadOlderBtn = document.createElement("ha-button");
       loadOlderBtn.appearance = "filled";
       loadOlderBtn.size = "s";
       loadOlderBtn.textContent = tr.history_load_older;
-      loadOlderBtn.addEventListener("click", () => this._loadOlderHistory());
+      loadOlderBtn.addEventListener("click", () => {
+        this._historyRenderLimit += HISTORY_RENDER_PAGE_SIZE;
+        this._historyEarlierRevealed = true;
+        // Already-loaded entries just need a re-render (cheap, no
+        // network); once those run out, bumping the limit ahead of time
+        // means _loadOlderHistory's own _renderContent call (at its own
+        // completion) already picks up the new limit, instead of this
+        // needing a second, redundant render of its own right after.
+        if (moreAvailableLocally) {
+          this._renderContent();
+        } else {
+          this._loadOlderHistory();
+        }
+      });
       loadOlderWrap.appendChild(loadOlderBtn);
       outer.appendChild(loadOlderWrap);
     }
@@ -6311,8 +6530,8 @@ class UpdateManagerPanel extends HTMLElement {
     // The step's own shared action row -- every button belonging to this
     // step (its own primary action, plus the report/update-report toggle,
     // see addReportControls) lands in this one row together, main action
-    // first -- direct user feedback, 2026-08-19: a top-right title-row
-    // placement (tried first) "gaat helemaal niet goed", reverted in favor
+    // first -- confirmed live, 2026-08-19: a top-right title-row
+    // placement (tried first) didn't work at all, reverted in favor
     // of this, closer to how it looked before the community content moved
     // in. Created lazily, on first use, so a step with only one action (or
     // none at all) never gets an empty row.
@@ -7019,6 +7238,15 @@ class UpdateManagerPanel extends HTMLElement {
   // identityEl (optional, only the real-entity branch below ever builds
   // one): sits between the name and the status badge, see
   // _buildDeviceIdentityLine's own top comment for what it shows and why.
+  // Returns the info column itself, not void -- a device-identity line
+  // that only resolves after this header is already built (see
+  // _openDetailDialog's own deviceIdentity call site) needs somewhere to
+  // insert itself in place later, found live, 2026-12-17: reopening the
+  // whole dialog for that instead, as this used to, fired a visible
+  // *second* full open whenever _resolveDeviceIdentity's cache was still
+  // cold for the clicked entity, confirmed via a live Safari Web Inspector
+  // trace on an iPhone 15 Pro (a stack trace straight into that resolver's
+  // own settle() callback).
   _buildDialogHeaderShell(body, stateBadgeEl, nameText, statusBadgeEl, identityEl = null) {
     const header = document.createElement("div");
     header.className = "dialog-header";
@@ -7033,9 +7261,20 @@ class UpdateManagerPanel extends HTMLElement {
     info.appendChild(statusBadgeEl);
     header.appendChild(info);
     body.appendChild(header);
+    return info;
   }
 
-  _openDetailDialog(entityId, historyEntry = null, communityOverride = null) {
+  // skipScrollSave: only the older-history backfill's own reopen (further
+  // down) passes true -- that reopen fires moments after the dialog's
+  // first-ever render this session, often before the scroll-to-default-
+  // card logic below has even run yet (see defaultExpandedCardEl's own
+  // comment), so saving "whatever's currently scrolled" right now would
+  // capture a stale near-top position and make this reopen wrongly treat
+  // that as a real remembered position to restore, instead of letting the
+  // same scroll-to-card decision run again cleanly. Found live, 2026-12-17,
+  // direct user feedback: the dialog sometimes landed back at the top
+  // instead of on the right History item, exactly this reopen's doing.
+  _openDetailDialog(entityId, historyEntry = null, communityOverride = null, skipScrollSave = false) {
     // While an update is actually installing, HA's own more-info dialog
     // already has the real thing (a live progress bar, a real percentage)
     // -- direct user feedback, 2026-08-01: "als hij installing is wil ik
@@ -7066,15 +7305,9 @@ class UpdateManagerPanel extends HTMLElement {
     // change) and switching straight to a different entity/entry without
     // closing first (the "closed" listener, _ensureShell's own, never
     // fires for that, only a real close does).
-    this._saveDialogScrollPosition();
+    if (!skipScrollSave) this._saveDialogScrollPosition();
     const dialogScrollKey = this._dialogScrollKey(entityId, historyEntry);
-    const hasRememberedScroll = this._dialogScrollPositions.has(dialogScrollKey);
     const restoreScrollTop = this._dialogScrollPositions.get(dialogScrollKey) || 0;
-    // Set below, inside the entries.forEach loop that builds the embedded
-    // History section, to whichever card defaultExpandIndex actually
-    // matched, used at this method's own scroll-restore point further
-    // down, see that comment for why.
-    let defaultExpandedCardEl = null;
     // Tracks which entity the dialog is currently showing -- lets an
     // in-flight release-notes fetch (see below) recognize itself as stale
     // if the dialog closes or gets reopened for a different entity before
@@ -7233,12 +7466,24 @@ class UpdateManagerPanel extends HTMLElement {
         repoLinks.automationsIcon = "mdi:palette-swatch";
       }
     }
-    // Same reopen-on-resolve reasoning as spookInfo above: the dialog
-    // header is already fully built by the time this would otherwise
-    // resolve, nothing in it to patch a brand-new line into afterwards.
-    const deviceIdentity = _resolveDeviceIdentity(this._hass, entityId, () => {
-      if (isDialogStale()) return;
-      this._openDetailDialog(entityId, historyEntry, communityOverride);
+    // Patches the header's own identity line in place once this resolves
+    // late, rather than reopening (rebuilding) the whole dialog the way
+    // this used to -- found live, 2026-12-17, same fix already applied to
+    // the header's own logo check right below (see applyResolvedLogo's
+    // own comment): a History open (which, unlike the Updates tab, has no
+    // guarantee this was warmed ahead of time for every single entity
+    // involved, only a staggered best-effort -- see _loadAll's own
+    // comment) visibly flickered, the entire dialog wiped and rebuilt,
+    // just to patch in one line of text. onDeviceIdentityResolved itself
+    // is only assigned below, once headerInfo/headerName/stateValue exist
+    // (the real-entity branch further down) -- this resolver can settle
+    // at any point after this call, including before that assignment
+    // ever runs, so it reads through this indirection rather than closing
+    // over variables that don't exist yet.
+    let onDeviceIdentityResolved = null;
+    const deviceIdentity = _resolveDeviceIdentity(this._hass, entityId, (resolvedIdentity) => {
+      if (isDialogStale() || !onDeviceIdentityResolved) return;
+      onDeviceIdentityResolved(resolvedIdentity);
     });
     let marketplaceInfo = null;
     // Both assigned later, once the menu/release-notes section below is
@@ -7386,13 +7631,23 @@ class UpdateManagerPanel extends HTMLElement {
     // moved there from the old standalone Community section, 2026-08-19.
     const communityProblematicReasons = communityOverride ? communityOverride.problematic_reasons || [] : [];
     const communityMyReason = communityOverride ? communityOverride.my_reason : undefined;
-    // Gates the timeline's own report-controls form (addReportControls):
-    // false until the live fetch below actually confirms this exact jump
-    // is identifiable (has a resolvable community-votes identity) -- same
-    // "never offer a report action that would always fail" gate the old
-    // _buildReportButton widget used, just no longer tied to a visible
-    // widget of its own.
-    const communityIdentifiable = communityOverride ? !!communityOverride.identifiable : false;
+    // Gates the timeline's own report-controls form (addReportControls) --
+    // same "never offer a report action that would always fail" gate the
+    // old _buildReportButton widget used, just no longer tied to a
+    // visible widget of its own. Seeded from _communityIdentifiableCache
+    // when already warm (see that cache's own comment for why this one
+    // fact, unlike the rest of communityOverride, is safe to reuse across
+    // opens) -- direct user feedback, 2026-12-17: without this, the
+    // report button never existed on the very first render at all (every
+    // other field below has a cached fallback to show first and correct
+    // in place later; this one had nothing, so it visibly popped into
+    // existence once the live fetch further down resolved, instead of
+    // just updating in place like the rest). Still re-confirmed by that
+    // same live fetch regardless -- this is only ever a head start on the
+    // first render, never a replacement for it.
+    const communityIdentifiable = communityOverride
+      ? !!communityOverride.identifiable
+      : !!(showPendingUpdate && u.latest_version && _communityIdentifiableCache.get(`${entityId}::${u.latest_version}`));
     const heldBackByCommunity =
       showPendingUpdate &&
       // effectiveTrustedVote/communityProblematicCount, not u's own plain
@@ -7449,19 +7704,29 @@ class UpdateManagerPanel extends HTMLElement {
       // own, wider, non-cropping treatment instead.
       const picture = state.attributes && state.attributes.entity_picture;
       let logoUrl = null;
+      // Patches stateBadge directly once a check below resolves late,
+      // rather than reopening (rebuilding) the whole dialog the way this
+      // used to -- found live, 2026-12-17, direct user feedback: a
+      // History open (which, unlike the Updates tab, never has anything
+      // else warming this exact check ahead of time) visibly flickered,
+      // the entire dialog wiped and rebuilt from scratch, just to patch
+      // in a logo check this minor. The resolved URL only ever changes
+      // this one element; there was never a need to rebuild anything
+      // around it.
+      const applyResolvedLogo = (resolvedUrl) => {
+        if (isDialogStale()) return;
+        stateBadge.classList.add("has-logo");
+        stateBadge.stateObj = { ...state, attributes: { ...state.attributes, entity_picture: resolvedUrl } };
+      };
       if (typeof picture === "string" && picture.includes("/api/brands/")) {
         // _resolveBrandApiLogo's own comment: this route's own request
         // always succeeds whether or not a domain really has a logo of its
         // own, so a real dimension check, not just an existence one, is
         // what actually decides whether this card uses it.
-        logoUrl = _resolveBrandApiLogo(this._hass, picture, () => {
-          if (!isDialogStale()) this._openDetailDialog(entityId, historyEntry, communityOverride);
-        });
+        logoUrl = _resolveBrandApiLogo(this._hass, picture, applyResolvedLogo);
       } else if (typeof picture === "string" && /\/api\/hassio\/addons\/[^/]+\/icon$/.test(picture)) {
         // A Supervisor add-on ("Apps"), see _resolveAddonLogo's own comment.
-        logoUrl = _resolveAddonLogo(picture, () => {
-          if (!isDialogStale()) this._openDetailDialog(entityId, historyEntry, communityOverride);
-        });
+        logoUrl = _resolveAddonLogo(picture, applyResolvedLogo);
       } else {
         // Our own github-raw fallback (entity_picture missing entirely, a
         // plugin/card repo, see _fallbackBrandIconUrl's own comment) has
@@ -7469,17 +7734,9 @@ class UpdateManagerPanel extends HTMLElement {
         // its own existence check first.
         const parsedRepo = _parseGithubReleaseUrl(state.attributes && state.attributes.release_url);
         const dark = Boolean(this._hass && this._hass.themes && this._hass.themes.darkMode);
-        const onLogoResolved = () => {
-          // Re-renders this same dialog once the check resolves, see
-          // _fallbackBrandLogoUrl's own comment for why that's needed.
-          // isDialogStale(), not a raw rebuild: the user may have long
-          // since closed this dialog, or opened a different entity's, by
-          // the time a real network round-trip finishes.
-          if (!isDialogStale()) this._openDetailDialog(entityId, historyEntry, communityOverride);
-        };
         logoUrl = parsedRepo
-          ? (dark && _fallbackBrandLogoUrl(parsedRepo.owner, parsedRepo.repo, true, onLogoResolved)) ||
-            _fallbackBrandLogoUrl(parsedRepo.owner, parsedRepo.repo, false, onLogoResolved)
+          ? (dark && _fallbackBrandLogoUrl(parsedRepo.owner, parsedRepo.repo, true, applyResolvedLogo)) ||
+            _fallbackBrandLogoUrl(parsedRepo.owner, parsedRepo.repo, false, applyResolvedLogo)
           : null;
       }
       stateBadge.classList.toggle("has-logo", !!logoUrl);
@@ -7536,7 +7793,14 @@ class UpdateManagerPanel extends HTMLElement {
       // by the time it gets here (see entityState's own comment), not a
       // second, redundant friendlyEntityName(this._hass, entityId) call.
       const headerName = (state.attributes && state.attributes.friendly_name) || entityId;
-      this._buildDialogHeaderShell(body, stateBadge, headerName, stateValue, _buildDeviceIdentityLine(headerName, deviceIdentity));
+      const headerInfo = this._buildDialogHeaderShell(
+        body, stateBadge, headerName, stateValue, _buildDeviceIdentityLine(headerName, deviceIdentity)
+      );
+      onDeviceIdentityResolved = (resolvedIdentity) => {
+        if (isDialogStale()) return;
+        const identityEl = _buildDeviceIdentityLine(headerName, resolvedIdentity);
+        if (identityEl) headerInfo.insertBefore(identityEl, stateValue);
+      };
     } else {
       // A purely historical entry for an entity that no longer exists at
       // all: opening History for a long-removed entity used to have no
@@ -7605,6 +7869,14 @@ class UpdateManagerPanel extends HTMLElement {
       // no cached fallback at all (see communityOtherJumps's own comment
       // above), so any change in those always counts as a disagreement
       // worth rebuilding for, not just a changed count.
+      // Holds the timeline's own current DOM element, reassigned every
+      // time applyLiveVerdict below patches it in place -- declared here
+      // (not just inside _buildTimeline's own call further down) since
+      // applyLiveVerdict's closure needs to reference whichever element is
+      // currently live, including a second, later correction (e.g. a vote
+      // cast in the timeline's own report-controls form, after an earlier
+      // verdict_for_version correction already replaced the original one).
+      let timelineEl = null;
       const applyLiveVerdict = (live) => {
         if (isDialogStale()) return;
         const changed =
@@ -7623,7 +7895,45 @@ class UpdateManagerPanel extends HTMLElement {
           JSON.stringify(live.my_reason || null) !== JSON.stringify(communityMyReason || null) ||
           !!live.identifiable !== communityIdentifiable;
         if (!changed) return;
-        this._openDetailDialog(entityId, historyEntry, live);
+        // Patches just the timeline (and, if it exists, the Open-update
+        // button's own accent -- see heldBackByCommunity's own comment on
+        // that button below) in place, instead of the full
+        // _openDetailDialog rebuild this used to do -- found live,
+        // 2026-12-17: a visible pop-in shortly after opening the dialog.
+        // A disagreement here is actually common, not a rare edge case:
+        // other_jumps/problematic_reasons/my_reason have no cached
+        // fallback at all (see communityOtherJumps's own comment above),
+        // so any entity that genuinely has one of those disagreed on
+        // every single open, and the full rebuild this replaces visibly
+        // snapped the timeline/button right after the dialog had just
+        // finished opening -- same class of jump already fixed for
+        // marketplaceInfo's own resolve callback above, same fix applied
+        // here.
+        const newHeldBackByCommunity =
+          communityBlocksAutoInstall(live.trusted_vote, live.problematic_count, u.auto_install_whitelisted) &&
+          !u.auto_install_excluded &&
+          u.status !== "skipped";
+        if (timelineEl) {
+          const newTimelineEl = this._buildTimeline(u, tr, entityId, {
+            isQueuedInRollout,
+            isTierWaiting,
+            rolloutStatus,
+            heldBackByCommunity: newHeldBackByCommunity,
+            communityHealthyCount: live.healthy_count,
+            communityProblematicCount: live.problematic_count,
+            communityMyVerdict: live.my_verdict,
+            communityMyReason: live.my_reason,
+            communityOtherJumps: live.other_jumps || [],
+            communityProblematicReasons: live.problematic_reasons || [],
+            communityIdentifiable: !!live.identifiable,
+            effectiveTrustedVote: live.trusted_vote,
+            effectiveTrustedVotersMatched: live.trusted_voters_matched,
+            applyLiveVerdict,
+          });
+          timelineEl.replaceWith(newTimelineEl);
+          timelineEl = newTimelineEl;
+        }
+        if (canOpenUpdate) openBtn.appearance = u.status === "ready" && !newHeldBackByCommunity ? "accent" : "plain";
       };
       // Experiment: the timeline now has its own styled box (see
       // .timeline's own comment), so the Release notes section's usual
@@ -7633,24 +7943,23 @@ class UpdateManagerPanel extends HTMLElement {
       // stuckInfo below), and that alert still needs its own normal
       // separators on both sides.
       let timelineImmediatelyAboveReleaseNotes = true;
-      body.appendChild(
-        this._buildTimeline(u, tr, entityId, {
-          isQueuedInRollout,
-          isTierWaiting,
-          rolloutStatus,
-          heldBackByCommunity,
-          communityHealthyCount,
-          communityProblematicCount,
-          communityMyVerdict,
-          communityMyReason,
-          communityOtherJumps,
-          communityProblematicReasons,
-          communityIdentifiable,
-          effectiveTrustedVote,
-          effectiveTrustedVotersMatched,
-          applyLiveVerdict,
-        })
-      );
+      timelineEl = this._buildTimeline(u, tr, entityId, {
+        isQueuedInRollout,
+        isTierWaiting,
+        rolloutStatus,
+        heldBackByCommunity,
+        communityHealthyCount,
+        communityProblematicCount,
+        communityMyVerdict,
+        communityMyReason,
+        communityOtherJumps,
+        communityProblematicReasons,
+        communityIdentifiable,
+        effectiveTrustedVote,
+        effectiveTrustedVotersMatched,
+        applyLiveVerdict,
+      });
+      body.appendChild(timelineEl);
       // Community verdict data for this exact pending jump: other_jumps,
       // problematic_reasons and my_reason have no cached fallback at all
       // (only this live fetch ever knows them), so the timeline above
@@ -7663,44 +7972,28 @@ class UpdateManagerPanel extends HTMLElement {
       // feedback, rather than split across two separate spots in the
       // dialog.
       //
-      // Only on the very first render (communityOverride still null),
-      // found by review, 2026-08-19: applyLiveVerdict's own rebuild
-      // (this._openDetailDialog(entityId, historyEntry, live)) re-enters
-      // this exact method, and without this guard, the very rebuild it
-      // triggers would kick off *another* one of these live fetches every
-      // single time, each one racing to correct a dialog that's already
-      // correct -- wasted, piling-up network calls on every single
-      // dialog-open, worse yet after every Skip/Unskip/Force ready
-      // (_afterDialogAction's own reopen starts this whole chain over from
-      // a fresh communityOverride=null). A rebuild already carries the
-      // live answer it needs in communityOverride; it never needs to ask
-      // again.
+      // Only on the very first render (communityOverride still null) --
+      // found by review, 2026-08-19: a dialog reopened with a fresh,
+      // already-known communityOverride (Skip/Unskip/Force ready,
+      // _afterDialogAction's own reopen) never needs to ask again, it
+      // already carries the live answer it needs.
+      //
+      // Deliberately an uncached fetch every single time this guard lets
+      // it through (_fetchCommunityVerdict, see that function's own
+      // comment for why: a vote can genuinely change between two dialog
+      // opens) -- applyLiveVerdict itself used to always follow this with
+      // a full _openDetailDialog rebuild whenever the answer disagreed,
+      // which (see that method's own comment, 2026-12-17) turned out to
+      // be the common case, not rare, and visibly snapped the timeline/
+      // Open-update button right after the dialog had just opened.
+      // applyLiveVerdict now patches just those two spots in place
+      // instead -- this fetch itself is unchanged, only what happens once
+      // it resolves.
       if (!communityOverride && u.latest_version && u.installed_version) {
-        (async () => {
-          let result;
-          try {
-            result = await this._hass.callWS({
-              type: "update_manager/verdict_for_version",
-              entity_id: entityId,
-              version: u.latest_version,
-            });
-          } catch {
-            return;
-          }
-          if (isDialogStale() || !result.identifiable) return;
-          const counts = result.verdict || { healthy_count: 0, problematic_count: 0 };
-          applyLiveVerdict({
-            healthy_count: counts.healthy_count,
-            problematic_count: counts.problematic_count,
-            trusted_vote: result.trusted_vote,
-            trusted_voters_matched: result.trusted_voters_matched,
-            other_jumps: result.other_jumps || [],
-            problematic_reasons: result.problematic_reasons || [],
-            my_verdict: result.my_verdict,
-            my_reason: result.my_reason,
-            identifiable: true,
-          });
-        })();
+        _fetchCommunityVerdict(this._hass, entityId, u.latest_version).then((live) => {
+          if (isDialogStale() || !live) return;
+          applyLiveVerdict(live);
+        });
       }
 
       // Shown once this entity has crossed rollout_manager.py's own
@@ -7761,32 +8054,12 @@ class UpdateManagerPanel extends HTMLElement {
       // of re-reading (and getting wrong) the raw attribute itself.
       const releaseUrl = u.release_url;
 
-      // Release notes. UpdateEntityFeature.RELEASE_NOTES = 16
-      // (homeassistant/components/update/const.py): entities that support
-      // it generate notes on demand (e.g. fetched from a changelog API),
-      // fetched the same real way HA's own more-info dialog does --
-      // update/release_notes, a core websocket command (verified against
-      // frontend's data/update.ts's updateReleaseNotes, not guessed), not
-      // something we compute ourselves. Entities without that feature just
-      // expose a plain release_summary attribute instead -- more-info-
-      // update.ts falls back to exactly that same attribute when the
-      // feature isn't supported, so we do too. Neither of those is
-      // guaranteed to actually have anything, though (confirmed live,
-      // 2026-08-01, and not just for HACS: HACS's own async_release_notes() returns None whenever
-      // pending_restart is still true or the installed version isn't in its
-      // own published_tags; a Supervisor add-on's own update entity does
-      // support RELEASE_NOTES -- corrects an earlier claim right here that
-      // it supported neither this nor release_summary at all, no longer
-      // accurate, verified live 2026-12-08 -- but its own fetched notes can
-      // themselves be Supervisor's own "no changelog" placeholder sentence,
-      // see _isSupervisorNoChangelogPlaceholder's own comment), so both paths below
-      // fall back to fetching GitHub's own release body directly
-      // (_fetchGithubReleaseNotesFallback) whenever they'd otherwise show
-      // nothing but the release_url link above. The `<hr>` + markdown block
-      // is only ever appended once real content is in hand, from whichever
-      // of the three sources actually had it -- not upfront, unlike the old
-      // version, which could leave a bare `<hr>` with nothing under it
-      // whenever update/release_notes resolved empty.
+      // Release notes -- get_release_notes (services.py), see this
+      // section's own call site further down for why this dialog defers to
+      // that one real pipeline entirely now, instead of fetching/choosing
+      // a source itself. The `<hr>` + markdown block is only ever appended
+      // once real content is in hand -- not upfront, so a reply with
+      // nothing to show never leaves a bare `<hr>` with nothing under it.
       // An anchor, placed right here synchronously, so appendReleaseNotes
       // below can always insert *before* the History section further down
       // (also appended synchronously, right after this whole block) no
@@ -7794,27 +8067,19 @@ class UpdateManagerPanel extends HTMLElement {
       // 2026-08-01, seen on a real browser_mod pending update: a plain
       // trailing body.appendChild landed release notes after History
       // instead, since History's own synchronous append always finished
-      // first whenever the notes took a moment longer to resolve (e.g. the
-      // GitHub fallback fetch above).
-      // A separate, earlier anchor than releaseNotesAnchor below -- issue
-      // #24, 2026-12-15: native's own release-notes fetch is the only
-      // source of `messages` (more-info-update.ts's own per-install
-      // warnings), and the supportsReleaseNotes branch further down can
-      // now show the notes *content* from whichever of two sources settles
-      // first, independently of when native itself resolves. Inserting a
-      // message alert via releaseNotesAnchor alone would land it after
-      // whatever content already got inserted before that anchor, once
-      // content rendered first -- this earlier anchor keeps messages above
-      // the content always, regardless of which one settles first.
+      // first whenever the notes took a moment longer to resolve.
+      // A separate, earlier anchor than releaseNotesAnchor below, so a
+      // message alert always lands above the notes content, regardless of
+      // where in the DOM each one happens to get inserted.
       const releaseNotesMessagesAnchor = document.createComment("release-notes-messages");
       body.appendChild(releaseNotesMessagesAnchor);
       const insertReleaseNotesMessages = (messages) => {
         // Own alert per message, right above the actual notes, same shape
-        // more-info-update.ts itself now renders these in (see
-        // _fetchNativeReleaseNotes's own comment), e.g. "do not unplug
-        // the device while updating". Independent of where the notes
-        // content itself ended up coming from: these describe the install
-        // itself, not the text shown under it.
+        // more-info-update.ts itself renders these in (get_release_notes's
+        // own messages field, services.py), e.g. "do not unplug the device
+        // while updating". Independent of where the notes content itself
+        // ended up coming from: these describe the install itself, not the
+        // text shown under it.
         for (const message of messages || []) {
           const messageAlert = document.createElement("ha-alert");
           messageAlert.alertType = message.severity;
@@ -7824,244 +8089,84 @@ class UpdateManagerPanel extends HTMLElement {
       };
       const releaseNotesAnchor = document.createComment("release-notes");
       body.appendChild(releaseNotesAnchor);
-      const supportsReleaseNotes = state && (state.attributes.supported_features || 0) & 16;
       // notes may be null/empty here -- releaseUrl alone is still reason
       // enough to show the section, just with only the link in it. Never
       // called at all when both are empty, same "no empty section"
       // treatment as before -- unrelated to the timeline's own report
       // controls now (see addReportControls), which no longer depend on
       // this section existing at all. messages are no longer handled here
-      // (see insertReleaseNotesMessages above) -- the two callers that
-      // don't go through the supportsReleaseNotes branch below never had
-      // any to begin with.
+      // (see insertReleaseNotesMessages above) -- the one caller below
+      // reads them off the same service response notes itself came from.
       const appendReleaseNotesSection = (notes, linkUrl) => {
         // Captured into the outer liveReleaseNotesHeading (see this
         // method's own marketplaceInfo comment) so a downloads count that
         // resolves after this heading already exists can still reach it.
         // toVersionIsPrerelease gates both this initial pass and that
         // later one identically (see _isPrereleaseVersion's own comment).
-        const { heading, markdown } = insertReleaseNotesSection(
+        liveReleaseNotesHeading = insertReleaseNotesSection(
           body,
           releaseNotesAnchor,
           tr,
           notes,
           releaseUrl,
-          u.installed_version,
-          u.latest_version,
+          // _display, not the raw installed_version/latest_version --
+          // found live, 2026-12-17 (Scrypted): a known add-on's own raw
+          // version still carries its Docker-image-tag suffix ("v0.150.0-
+          // noble-full"), which this section's own heading showed
+          // verbatim even though every other version-jump display
+          // already uses the stripped _display pair (coordinator.py's own
+          // _addon_display_versions) -- always a safe, real pair here too
+          // (unchanged from raw for anything not a known add-on), and
+          // also what the compiled GitHub notes' own headings actually
+          // look like, so this fixes trimming/matching for this section
+          // the same way, not just the heading text.
+          u.installed_version_display,
+          u.latest_version_display,
           linkUrl,
           !toVersionIsPrerelease && marketplaceInfo && marketplaceInfo.downloads,
           timelineImmediatelyAboveReleaseNotes
         );
-        liveReleaseNotesHeading = heading;
-        if (notes) this._appendUpstreamReleaseNotes(body, releaseNotesAnchor, tr, notes, releaseUrl, u.installed_version, u.latest_version);
-        // Returned so a caller (the supportsReleaseNotes branch below) can
-        // append more content right after it later -- see that branch's
-        // own issue #24 comment.
-        return markdown;
       };
-      // entityId === CORE_UPDATE_ENTITY_ID only: also resolve the blog
-      // announcement's own link (_fetchCoreAnnouncement's own comment),
-      // overriding just the *link*. The intro for a .0 release is no
-      // longer added here -- websocket_api.py's own _async_core_aware_section
-      // now embeds it directly into `notes` itself, under that .0 release's
-      // own "## {version}" heading, for every .0 release in a compiled
-      // multi-version range, not just the newest one (direct user feedback,
-      // 2026-08-08: a jump like 2026.7.0 -> 2026.8.4 must show *every*
-      // skipped version, each headed on its own, patches with GitHub's raw
-      // PR list, .0 releases with just that short intro -- adding a second,
-      // separate top-of-section intro here on top of that would have shown
-      // the same text twice for a single-version .0 jump). A no-op
-      // passthrough for every other entity, so both branches below can call
-      // this unconditionally.
-      const withCoreAnnouncement = async (correctedUrl) => {
-        if (entityId !== CORE_UPDATE_ENTITY_ID) return { linkUrl: correctedUrl };
-        const { url } = await this._fetchCoreAnnouncement(u.latest_version);
-        return { linkUrl: url || correctedUrl };
-      };
-      if (supportsReleaseNotes) {
-        // Cache key format duplicated from _fetchNativeReleaseNotes's own
-        // (must stay in sync with it) -- checked here, synchronously,
-        // before ever touching the loader at all: found live, 2026-10-10,
-        // direct user feedback ("ik sluit de dialoog en open 'm weer, dan
-        // laadt hij de release notes opnieuw"). They weren't actually
-        // re-fetched (the cache below already prevented that, since
-        // 2026-08-01) -- the loader was unconditionally inserted before
-        // ever checking it, so even a cache hit still flashed the spinner
-        // for a frame or two before being removed, reading as a fresh
-        // reload even though nothing was refetched over the network.
-        const nativeCacheKey = `native:${entityId}:${u.latest_version}`;
-        const loader = this._releaseNotesCache.has(nativeCacheKey) ? null : buildReleaseNotesLoader();
-        if (loader) body.insertBefore(loader, releaseNotesAnchor);
-        // Issue #24, 2026-12-15: HACS's own native notes only ever cover
-        // the single latest release once the installed version has fallen
-        // out of its own published_tags, silently dropping every skipped
-        // release's own notes in between even though a real multi-release
-        // jump happened. Started unconditionally, in parallel with native
-        // below (not only once native turns out empty), so whichever
-        // settles first can be shown immediately -- in the exact scenario
-        // this fixes, HACS's own native fetch does a live GitHub call of
-        // its own (confirmed against its real source), so it's no faster
-        // than this one. Only ever *appended* to native's own content, not
-        // swapped in wholesale, once it's known richer (see render()'s own
-        // comment below) -- GitHub's own compiled text carries its own
-        // "## {version}" heading for the latest release too, which would
-        // otherwise show up above text a reader may already be looking at.
-        const fromVersion = u.installed_version_display;
-        const githubPromise =
-          releaseUrl && fromVersion
-            ? this._fetchGithubReleaseNotesFallback(releaseUrl, fromVersion, u.latest_version_display, entityId)
-            : Promise.resolve({ notes: null, correctedUrl: null, sections: [] });
+      // One single call for everything this section needs (content,
+      // messages, and the correct link -- Core's own announcement override
+      // included, see services.py's own final_release_url), not three
+      // separately-maintained fetch/priority/fallback paths of our own:
+      // get_release_notes (services.py) already does GitHub-first-then-
+      // native-fallback, trimming, the embedded-upstream-release addendum,
+      // and the Core-announcement link override, all server-side -- the
+      // exact same pipeline automations and the AI safety check already
+      // use, so "what this dialog shows" and "what that service returns"
+      // can never drift apart again (services.py's own module docstring
+      // requires exactly this). release_notes_cache.py/
+      // release_notes_prefetch.py already ran this exact call in the
+      // background the moment this update first became pending, so this is
+      // very often an instant, in-memory hit, not a live fetch at all --
+      // added 2026-12-16 so opening the dialog never has to wait on it.
+      // Includes installed_version, not just latest_version -- found by
+      // code review: get_release_notes (services.py) compiles its range
+      // from the entity's *current* installed_version, read server-side,
+      // not a value this cache key otherwise pins down. Without it, a
+      // second dialog open later in the same session, after
+      // installed_version has since changed while latest_version stayed
+      // the same, would wrongly serve back notes compiled for the old
+      // range. Every sibling key in this file already includes its own
+      // from-version component for the exact same reason.
+      const primaryCacheKey = `release_notes:${entityId}:${u.installed_version}:${u.latest_version}`;
+      const loader = !this._releaseNotesCache.has(primaryCacheKey) ? buildReleaseNotesLoader() : null;
+      if (loader) body.insertBefore(loader, releaseNotesAnchor);
 
-        let shownMarkdown = null;
-        // Whether the one real render ended up using githubPromise's own
-        // content (either it won the primary-content race outright, or
-        // native resolved empty and fell back to it) -- that's always this
-        // entity's own full compiled range already, so the second
-        // githubPromise.then() below must never append anything more on
-        // top of it, see its own comment.
-        let shownFromGithub = false;
-        // The exact text actually rendered (post zigbee-fallback), so the
-        // second githubPromise.then() below can check which of its own
-        // sections native already covered, rather than assuming it only
-        // ever covers the single latest one -- found live, 2026-12-15:
-        // some integrations' own native notes already compile more than
-        // one release, and blindly appending every section past the first
-        // duplicated those.
-        let shownNotesText = null;
-
-        const render = async (notes, correctedUrl, fromGithub) => {
-          // Last resort, see _applyZigbeeOtaFallback's own comment --
-          // harmless no-op for anything that isn't a genuine match.
-          let finalNotes = notes;
-          let sourceUrl;
-          ({ notes: finalNotes, sourceUrl } = await this._applyZigbeeOtaFallback(
-            finalNotes, entityId, u.installed_version, u.latest_version
-          ));
-          const { linkUrl } = await withCoreAnnouncement(correctedUrl);
+      (async () => {
+        const result = await this._fetchReleaseNotesForPendingUpdate(entityId, u.latest_version, primaryCacheKey);
+        if (isDialogStale()) {
           if (loader) loader.remove();
-          shownFromGithub = !!fromGithub;
-          shownNotesText = finalNotes;
-          if (!isDialogStale() && (finalNotes || releaseUrl || sourceUrl)) {
-            shownMarkdown = appendReleaseNotesSection(finalNotes, linkUrl || sourceUrl);
-          }
-        };
-
-        // Native and the GitHub compile can both resolve with real content
-        // at nearly the same time and render() is async, so a plain "if not
-        // shown yet" check let both render their own section underneath
-        // each other (found live, 2026-12-15). Only one render() call ever
-        // starts; every other caller just awaits that same promise.
-        let primaryRenderPromise = null;
-        const claimPrimaryRender = (notes, correctedUrl, fromGithub) => {
-          if (!primaryRenderPromise) primaryRenderPromise = render(notes, correctedUrl, fromGithub);
-          return primaryRenderPromise;
-        };
-
-        // messages (more-info-update.ts's own per-install warnings) only
-        // ever come from native, independently of which source ends up
-        // providing the notes *content* below -- applied through its own
-        // earlier anchor (insertReleaseNotesMessages) the moment native
-        // resolves, regardless of whether it also wins the content race.
-        // _fetchNativeReleaseNotes already folds a rejection into a null
-        // resolution (see its own comment) -- a rejected update/release_notes
-        // call and a resolved-but-empty one both need exactly the same
-        // fallback treatment, so this .then() covers both (the empty case
-        // falling through to whatever the (already in-flight) GitHub
-        // compile above found, same as before, just no longer a fresh
-        // request of its own).
-        this._fetchNativeReleaseNotes(entityId, u.latest_version).then(async ({ notes, messages }) => {
-          if (isDialogStale()) {
-            if (loader) loader.remove();
-            return;
-          }
-          insertReleaseNotesMessages(messages);
-          if (notes) {
-            await claimPrimaryRender(notes, null, false);
-          } else {
-            const g = await githubPromise;
-            if (isDialogStale()) {
-              if (loader) loader.remove();
-              return;
-            }
-            await claimPrimaryRender(g.notes, g.correctedUrl, true);
-          }
-        });
-
-        githubPromise.then(async (g) => {
-          if (isDialogStale()) return;
-          if (g.notes) {
-            // Only preempts native when it genuinely found something -- a
-            // bare "nothing here" result (no releaseUrl, no from_version, a
-            // 404, ...) resolves near-instantly and must never win the race
-            // against native's own real fetch just because it's faster to
-            // report having nothing.
-            await claimPrimaryRender(g.notes, g.correctedUrl, true);
-          } else if (!primaryRenderPromise) {
-            // Nothing real here, and native hasn't claimed the primary
-            // render yet either -- native's own branch above is the one
-            // that'll decide, once it resolves (either with its own real
-            // notes, or by awaiting this same, already-settled promise
-            // again and finding it just as empty).
-            return;
-          } else {
-            await primaryRenderPromise;
-          }
-          if (isDialogStale()) return;
-          // Already showing this exact compiled range (whichever path got
-          // there), nothing left for this one to add on top of itself.
-          if (shownFromGithub) return;
-          // Native ended up being the one shown: only ever append sections
-          // it didn't already cover itself (checked by tag, "## {tag}" is
-          // this section's own first line, see
-          // async_fetch_github_release_notes's own sections_out comment),
-          // never touch what's already on screen, and never re-add a
-          // release native's own text already included. Every section gets
-          // this same check, including the target/latest one: assuming
-          // native always covers at least that one and skipping it
-          // unconditionally isn't actually safe, found live, 2026-12-15 --
-          // native can show something that doesn't include it too.
-          if (!shownMarkdown || !g.sections || !g.sections.length) return;
-          const olderSections = g.sections.filter((section) => {
-            const tag = (section.split("\n", 1)[0] || "").replace(/^##\s*/, "").trim();
-            return tag && (!shownNotesText || _findChangelogHeadingIndex(shownNotesText, tag) == null);
-          });
-          if (!olderSections.length) return;
-          const olderNotes = olderSections.join("\n\n");
-          const older = document.createElement("ha-markdown");
-          older.content = _decorateReleaseNotes(olderNotes, releaseUrl, u.installed_version);
-          body.insertBefore(older, shownMarkdown.nextSibling);
-        });
-      } else {
-        const releaseSummary = state && state.attributes && state.attributes.release_summary;
-        if (releaseSummary && !_isSupervisorNoChangelogPlaceholder(releaseSummary)) {
-          appendReleaseNotesSection(releaseSummary);
-        } else {
-          // Same "skip the loader on a cache hit" fix as the
-          // supportsReleaseNotes branch above, same cache key format
-          // duplicated from _fetchGithubReleaseNotesFallback's own.
-          const githubCacheKey = `github:${releaseUrl}:${u.installed_version || ""}:${u.latest_version || ""}`;
-          const loader = this._releaseNotesCache.has(githubCacheKey) ? null : buildReleaseNotesLoader();
-          if (loader) body.insertBefore(loader, releaseNotesAnchor);
-          // Same fromVersion/toVersion range for Core as for any other
-          // entity -- websocket_api.py's own compiled multi-version range
-          // (and, for Core specifically, its per-release .0 intro
-          // substitution, see _async_core_aware_section's own comment) now
-          // handles Core's release cadence correctly on its own, so this no
-          // longer needs to special-case Core down to a single version.
-          this._fetchGithubReleaseNotesFallback(
-            releaseUrl, u.installed_version_display, u.latest_version_display, entityId
-          ).then(async ({ notes, correctedUrl }) => {
-            // Last resort, see _applyZigbeeOtaFallback's own comment --
-            // harmless no-op for anything that isn't a genuine match.
-            const { notes: finalNotes, sourceUrl } = await this._applyZigbeeOtaFallback(
-              notes, entityId, u.installed_version, u.latest_version
-            );
-            const { linkUrl } = await withCoreAnnouncement(correctedUrl);
-            if (loader) loader.remove();
-            if (!isDialogStale() && (finalNotes || releaseUrl || sourceUrl)) appendReleaseNotesSection(finalNotes, linkUrl || sourceUrl);
-          });
+          return;
         }
-      }
+        if (loader) loader.remove();
+        insertReleaseNotesMessages(result.messages);
+        if (result.notes || releaseUrl || result.releaseUrl) {
+          appendReleaseNotesSection(result.notes, result.releaseUrl || releaseUrl);
+        }
+      })();
 
     }
 
@@ -8093,7 +8198,7 @@ class UpdateManagerPanel extends HTMLElement {
     // "best-effort" contract already promises) instead of an infinite retry.
     if (!this._installLogOlderLoaded) {
       this._loadOlderHistory().then(() => {
-        if (!isDialogStale() && this._installLogOlderLoaded) this._openDetailDialog(entityId, historyEntry, communityOverride);
+        if (!isDialogStale() && this._installLogOlderLoaded) this._openDetailDialog(entityId, historyEntry, communityOverride, true);
       });
     }
 
@@ -8233,6 +8338,19 @@ class UpdateManagerPanel extends HTMLElement {
         dialog.appendChild(repoMenu);
       }
     }
+    // Declared out here, not inside the `if` below -- applyDialogScroll
+    // further down (outside that block) needs to read it regardless of
+    // whether this dialog actually has any history entries at all.
+    let defaultExpandedCardEl = null;
+    // Resolves once the default-expanded card's own release notes have
+    // actually finished loading (see ensureReleaseNotesSection's own
+    // comment on the promise it returns) -- starts pre-resolved since most
+    // opens have nothing async to wait for at all (no entries, or the
+    // matched entry's own notes were already in hand). Direct user
+    // feedback, 2026-12-17: a long release-notes fetch changes this card's
+    // own height once it lands, so scrolling to it before that fetch
+    // settles can leave it mispositioned by the time it does.
+    let defaultExpandedReadyPromise = Promise.resolve();
     if (entries.length) {
       // Missing entirely before this fix, direct user feedback, 2026-07-30:
       // whatever renders above (Community section, or the changelog block
@@ -8293,6 +8411,16 @@ class UpdateManagerPanel extends HTMLElement {
 
       const list = document.createElement("div");
       list.className = "dialog-history";
+      // Set below, once the matching entry's own card is actually built --
+      // used by applyDialogScroll further down (defaultExpandedCardEl
+      // itself declared above this `if`, see that declaration's own
+      // comment) to scroll straight to it, brought back (simply, just
+      // scrollIntoView, no MutationObserver) direct user feedback,
+      // 2026-12-17, now that the real cause of this dialog's own jank
+      // (the History tab's per-entry ha-card count, see
+      // _buildHistoryList's own comment) is fixed, not the earlier, far
+      // more involved version of this that was removed for fighting the
+      // entrance animation for the main thread.
       entries.forEach((entry, index) => {
         const card = document.createElement("ha-card");
         card.outlined = true;
@@ -8452,29 +8580,13 @@ class UpdateManagerPanel extends HTMLElement {
         // bare repo owner name as release_notes instead of the real
         // changelog). That backend sweep only runs on a manual refresh/the
         // new hourly cycle; this lets opening this one entry repair itself
-        // immediately too, instead of waiting for either. See
-        // TODO-CLAUDE.md for removing this alongside that backend sweep.
+        // immediately too, instead of waiting for either. Remove this once
+        // that backend sweep has had long enough to repair every affected
+        // entry on its own.
         const releaseNotesLooksLikeBrokenOwner =
           !!entry.release_notes &&
           !!_parseGithubReleaseUrl(entry.release_url) &&
           entry.release_notes === _parseGithubReleaseUrl(entry.release_url).owner;
-        if (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) {
-          // Same heading the pending-update dialog's own Release notes
-          // section now has (2026-08-01, direct user feedback: "dit
-          // consistent doorvoeren binnen een history item" -- History's
-          // per-entry changelog was the one place left without it). Appended
-          // eagerly, unlike the release_url-only branch below -- this is
-          // already-available data (install_log.py's own frozen snapshot),
-          // no fetch involved, same as every other synchronously-built part
-          // of this card.
-          // No downloads count here, unlike the pending-update section's
-          // own call below: marketplaceInfo.downloads is the repository's
-          // all-time total, not a per-version figure, and this card is
-          // about whichever past version entry.to_version names, almost
-          // never the repo's current latest.
-          insertReleaseNotesSection(expandWrap, null, tr, entry.release_notes, entry.release_url, entry.from_version, entry.to_version, null, undefined);
-          this._appendUpstreamReleaseNotes(expandWrap, null, tr, entry.release_notes, entry.release_url, entry.from_version, entry.to_version);
-        }
         // Same last-resort GitHub fallback as the pending-update section
         // above (_fetchGithubReleaseNotesFallback) -- entry.release_notes is
         // only ever install_log.py's own snapshot of whatever the entity's
@@ -8489,22 +8601,65 @@ class UpdateManagerPanel extends HTMLElement {
         // lacking entry.release_notes, directly contradicting the reasoning
         // ensureCommunitySection's own comment already gives for why that's
         // wasteful (N live outbound requests per dialog-open, most for
-        // entries nobody ever expands). Shows the section (with at least
-        // the link) even when the fetch itself finds no notes -- the link
-        // must never end up orphaned outside "Release notes", whether or
-        // not there turned out to be real notes to put above it. Never
-        // re-fetched on a later re-expand, same "built once" rule as
-        // ensureCommunitySection.
-        let releaseNotesFetchStarted = false;
+        // entries nobody ever expands).
+        //
+        // The already-available-text branch below (entry.release_notes
+        // already good, no fetch needed) used to build eagerly right here,
+        // for every entry regardless of expansion state, on the reasoning
+        // that "no fetch involved" meant no real cost to defer. Direct user
+        // feedback, 2026-12-17, confirmed live with real timing numbers (a
+        // History open measured at 275ms of synchronous work, for an entry
+        // whose own stored release_notes/upstream-addendum text had grown
+        // long -- not something a fixed 4-13 entries alone would explain):
+        // insertReleaseNotesSection/_appendUpstreamReleaseNotes decorate
+        // that text with real, text-length-proportional work (trimming,
+        // heading-matching, markdown rendering), same cost whether or not a
+        // network call is involved, and it was happening for every single
+        // collapsed card nobody had even looked at yet. Folded into this
+        // same lazy closure instead -- one "built once, only once actually
+        // expanded" rule for both the free (already-available-text) and the
+        // fetched case, not two different cost models depending on which
+        // this entry happens to need.
+        // Returns a promise that resolves once this card's own release-
+        // notes section has actually finished building, including the
+        // async GitHub-fallback fetch below when that's the path taken --
+        // read by the default-expanded card's own scroll-to-card timing
+        // (see defaultExpandedReadyPromise's own comment), so a long fetch
+        // that changes this card's height doesn't shift it out from under
+        // an already-finished scroll. Cached (not just releaseNotesSectionBuilt
+        // itself) so a second call (the row's own manual expand-toggle
+        // click, further down) returns the exact same promise instead of a
+        // fresh `undefined`.
+        let releaseNotesSectionPromise = null;
         const ensureReleaseNotesSection = () => {
-          if (
-            (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) ||
-            releaseNotesFetchStarted ||
-            !entry.release_url
-          ) {
-            return;
+          if (releaseNotesSectionPromise) return releaseNotesSectionPromise;
+          if (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) {
+            // No downloads count here, unlike the pending-update section's
+            // own call below: marketplaceInfo.downloads is the repository's
+            // all-time total, not a per-version figure, and this card is
+            // about whichever past version entry.to_version names, almost
+            // never the repo's current latest.
+            // _display with a raw fallback, same pattern formatVersionJump's
+            // own callers already use everywhere else -- see
+            // insertReleaseNotesSection's own pending-update call above for
+            // why the raw from_version/to_version alone isn't enough for a
+            // known add-on (Scrypted's own Docker-tag suffix).
+            insertReleaseNotesSection(
+              expandWrap, null, tr, entry.release_notes, entry.release_url,
+              entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version,
+              null, undefined
+            );
+            this._appendUpstreamReleaseNotes(
+              expandWrap, null, tr, entry.release_notes, entry.release_url,
+              entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version
+            );
+            releaseNotesSectionPromise = Promise.resolve();
+            return releaseNotesSectionPromise;
           }
-          releaseNotesFetchStarted = true;
+          if (!entry.release_url) {
+            releaseNotesSectionPromise = Promise.resolve();
+            return releaseNotesSectionPromise;
+          }
           // Same "reserve the space instead of leaving a sudden gap"
           // treatment as the pending-update section's own release notes
           // (see buildReleaseNotesLoader's own comment) -- relevant here
@@ -8513,27 +8668,41 @@ class UpdateManagerPanel extends HTMLElement {
           // fetch itself can still take a moment after that click.
           const loader = buildReleaseNotesLoader();
           expandWrap.insertBefore(loader, changelogAnchor.nextSibling);
-          const isCore = entry.entity_id === CORE_UPDATE_ENTITY_ID;
           // Same fromVersion/toVersion range for Core as for any other
           // entity -- see the pending-update section's own comment above
           // this same call.
-          this._fetchGithubReleaseNotesFallback(
+          releaseNotesSectionPromise = this._fetchGithubReleaseNotesFallback(
             entry.release_url,
             entry.from_version_display || entry.from_version,
             entry.to_version_display || entry.to_version,
             entry.entity_id
-          ).then(async ({ notes, correctedUrl }) => {
-            // Core-only link override -- see _fetchCoreAnnouncement's own
-            // comment. entry.to_version (the version this History entry
-            // actually installed), not entry.from_version: the announcement
-            // link describes what was *installed*, same as entry.release_url
-            // itself already does. No intro override here anymore -- a .0
-            // release anywhere in `notes` already carries its own intro,
-            // embedded server-side under its own heading (see
-            // websocket_api.py's own _async_core_aware_section).
+          ).then(async ({ notes, correctedUrl, owner, repo }) => {
+            // Known-blog-project-only link override -- see
+            // _fetchBlogAnnouncement's own comment. Gated on owner/repo
+            // (this release_url's own resolved GitHub identity), not
+            // entity_id: there's no fixed, finite set of ESPHome device
+            // entity_ids to check against, same reasoning
+            // hacs_identity.py's own _ESPHOME_CHANGELOG_URL_RE comment
+            // gives. entry.to_version (the version this History entry
+            // actually installed), not entry.from_version: the
+            // announcement link describes what was *installed*, same as
+            // entry.release_url itself already does. No intro override
+            // here anymore -- a .0 release anywhere in `notes` already
+            // carries its own intro, embedded server-side under its own
+            // heading (see websocket_api.py's own _async_blog_aware_section).
+            //
+            // Checked here, client-side, before ever calling
+            // _fetchBlogAnnouncement at all -- that method's own backend
+            // handler already returns the same graceful "nothing to
+            // override" shape for any owner/repo it doesn't recognize
+            // either, but skipping the round trip entirely for the
+            // overwhelming majority of entries (anything that isn't one
+            // of these two projects) is free and avoids firing an
+            // unconditional, almost-always-useless websocket call on
+            // every single History-entry expand.
             let linkUrl = correctedUrl;
-            if (isCore) {
-              const announcement = await this._fetchCoreAnnouncement(entry.to_version);
+            if (_BLOG_ANNOUNCEMENT_PROJECTS.has(`${owner}/${repo}`)) {
+              const announcement = await this._fetchBlogAnnouncement(owner, repo, entry.to_version);
               linkUrl = announcement.url || correctedUrl;
             }
             // Temporary, same repair this closure's own
@@ -8569,9 +8738,22 @@ class UpdateManagerPanel extends HTMLElement {
             const insertionPoint = changelogAnchor.nextSibling;
             // No downloads count here either, same reasoning as this
             // card's other insertReleaseNotesSection call above.
-            insertReleaseNotesSection(expandWrap, insertionPoint, tr, notes, entry.release_url, entry.from_version, entry.to_version, linkUrl, undefined);
-            if (notes) this._appendUpstreamReleaseNotes(expandWrap, insertionPoint, tr, notes, entry.release_url, entry.from_version, entry.to_version);
+            // _display with a raw fallback -- same reasoning as this
+            // card's other insertReleaseNotesSection/_appendUpstreamReleaseNotes
+            // call above.
+            insertReleaseNotesSection(
+              expandWrap, insertionPoint, tr, notes, entry.release_url,
+              entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version,
+              linkUrl, undefined
+            );
+            if (notes) {
+              this._appendUpstreamReleaseNotes(
+                expandWrap, insertionPoint, tr, notes, entry.release_url,
+                entry.from_version_display || entry.from_version, entry.to_version_display || entry.to_version
+              );
+            }
           });
+          return releaseNotesSectionPromise;
         };
 
         // Built lazily, once, the first time this entry's card is expanded
@@ -8619,7 +8801,7 @@ class UpdateManagerPanel extends HTMLElement {
         };
         if (isDefaultExpanded) {
           ensureCommunitySection();
-          ensureReleaseNotesSection();
+          defaultExpandedReadyPromise = ensureReleaseNotesSection();
         }
 
         content.appendChild(expandWrap);
@@ -8760,16 +8942,15 @@ class UpdateManagerPanel extends HTMLElement {
       openBtn.appearance = "plain";
       openBtn.label = tr.dialog_more_info;
     }
-    // Always opens HA's own more-info dialog -- direct user feedback,
-    // 2026-08-19: "hij moet gewoon altijd de more info openen. Altijd."
-    // This used to have one exception (a Zigbee rollout-group member not
-    // yet queued installed via update_manager/install directly instead, to
-    // preserve rollout_manager.py's own mesh-instability-preventing
-    // pacing, which HA's own dialog has no awareness of at all -- found by
-    // code review, 2026-07-29). Confirmed, deliberate tradeoff: that one
-    // narrow case now bypasses rollout pacing the same way every other
-    // path through HA's own dialog always has, in exchange for one single,
-    // predictable button behavior everywhere.
+    // Always opens HA's own more-info dialog -- confirmed live,
+    // 2026-08-19. This used to have one exception (a Zigbee rollout-group
+    // member not yet queued installed via update_manager/install directly
+    // instead, to preserve rollout_manager.py's own mesh-instability-
+    // preventing pacing, which HA's own dialog has no awareness of at all
+    // -- found by code review, 2026-07-29). Confirmed, deliberate
+    // tradeoff: that one narrow case now bypasses rollout pacing the same
+    // way every other path through HA's own dialog always has, in
+    // exchange for one single, predictable button behavior everywhere.
     openBtn.addEventListener("click", () => {
       this._openMoreInfo(entityId);
     });
@@ -8777,127 +8958,104 @@ class UpdateManagerPanel extends HTMLElement {
 
     dialog.appendChild(actions);
 
-    // Restored right after the synchronous content lands, not inside the
-    // setTimeout below -- an already-open dialog being rebuilt (or switched
-    // straight to a different entity) has nothing to wait for (that delay
-    // is only there to avoid pop-in on a genuinely fresh open). Queried
-    // fresh here, not reused from before this method's own content-building
-    // above (dialog.innerHTML = "" only wipes the slotted light-DOM content,
-    // not this shadow-DOM-internal element, so it's still the same node
-    // either way, this is just not holding a reference across all that work
-    // for no reason). Sections that fetch their own data asynchronously
-    // (release notes, community verdict) can still append more content
-    // after this and shift things slightly -- same accepted trade-off the
-    // 200ms delay below already makes for those, not worth chasing further.
-    // Jumps straight to the matched card itself for a first-ever open of
-    // this specific historyEntry (hasRememberedScroll false, nothing
-    // remembered yet for this exact key), rather than defaulting to 0.
-    // Found live, 2026-11-25: this used to work by accident, the live
-    // pending section (see showPendingUpdate above) was hidden entirely
-    // for a historyEntry open, so the expanded card always sat right at
-    // the top anyway, with nothing above it to scroll past. Now that
-    // section always shows when there's a pending update, the expanded
-    // card can sit well below the fold with nothing bringing it into
-    // view on its own. Never overrides an actually-remembered position
-    // (a real scroll position from a genuine prior open of this same
-    // key, e.g. _afterDialogAction's own self-refresh).
-    const applyDialogScroll = (el) => {
+    // A remembered position (an actual previous scroll in this exact
+    // dialog) always wins over scrolling to the default-expanded card --
+    // only a genuinely fresh open (no remembered position at all yet)
+    // jumps straight to it.
+    const hasRememberedScroll = this._dialogScrollPositions.has(dialogScrollKey);
+    // scrollToCard: only the "opened" listener's own call (see that
+    // listener's own comment) passes true -- found live, 2026-12-17,
+    // direct user feedback: the one synchronous call below (right after
+    // dialog.open=true, nothing async happens before then so there is
+    // nothing earlier worth also resetting) exists specifically to stamp
+    // out the reused dialog element's own stale scroll position (left
+    // over from whatever entity it last showed) before any paint can show
+    // it, a plain, reliable el.scrollTop assignment that works regardless
+    // of whether the dialog is even visible yet. scrollIntoView, unlike
+    // that, depends on real, already-committed layout to compute anything
+    // at all -- calling it this early silently did nothing, so the stale
+    // position stayed visible until the much-later "opened" correction
+    // finally landed, reintroducing the exact scroll-sharing flash this
+    // synchronous call is already here to prevent.
+    const applyDialogScroll = (el, scrollToCard, smooth) => {
       if (!el) return;
-      if (historyEntry && defaultExpandedCardEl && !hasRememberedScroll) {
-        defaultExpandedCardEl.scrollIntoView({ block: "start" });
+      if (scrollToCard && defaultExpandedCardEl && !hasRememberedScroll) {
+        defaultExpandedCardEl.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "instant" });
       } else {
         el.scrollTop = restoreScrollTop;
       }
     };
-    const dialogScrollEl = this._dialogScrollContainer();
-    applyDialogScroll(dialogScrollEl);
-    // Found live, 2026-11-25: the two fixed-timing calls alone (this one,
-    // and the 200ms-delayed one below) weren't enough specifically when
-    // showPendingUpdate is also true. That section's own release-notes/
-    // community-verdict fetches (the exact "can still append more content
-    // after this and shift things slightly" ones the comment above
-    // already calls out) sit *above* the History section in the DOM, so
-    // landing late pushes the already-scrolled-to card down out of view
-    // again, consistently, not just as rare drift. A short-lived observer
-    // re-applies the same scroll every time anything in the dialog
-    // actually changes, instead of guessing a longer fixed delay that
-    // would still just be a bigger version of the same bet. Bounded
-    // (_HISTORY_SCROLL_OBSERVER_TIMEOUT_MS), not forever: once every
-    // relevant fetch has had a generous chance to land, further changes
-    // (e.g. a live hass push unrelated to any of this) shouldn't keep
-    // fighting a scroll position the user may have since moved away from
-    // on purpose.
-    if (historyEntry && defaultExpandedCardEl && !hasRememberedScroll) {
-      // Stops correcting the instant the user scrolls on their own, found
-      // by code review: without this, any further mutation in this same
-      // window (e.g. an unrelated hass push) yanked the view back down
-      // against a scroll the user had just made on purpose. A plain
-      // "scroll" listener alone can't tell the two apart, since
-      // scrollIntoView below fires one too, so a scroll seen shortly after
-      // our own (same instant, non-smooth scrollIntoView) is attributed to
-      // that call instead of the user.
-      let userScrolledAway = false;
-      let lastProgrammaticScrollAt = 0;
-      const onUserScroll = () => {
-        if (Date.now() - lastProgrammaticScrollAt > 150) userScrolledAway = true;
-      };
-      dialogScrollEl?.addEventListener("scroll", onUserScroll, { passive: true });
-      const stopObserving = () => {
-        scrollObserver.disconnect();
-        dialogScrollEl?.removeEventListener("scroll", onUserScroll);
-      };
-      const scrollObserver = new MutationObserver(() => {
-        if (isDialogStale() || userScrolledAway) {
-          stopObserving();
-          return;
-        }
-        lastProgrammaticScrollAt = Date.now();
-        defaultExpandedCardEl.scrollIntoView({ block: "start" });
-      });
-      scrollObserver.observe(dialog, { childList: true, subtree: true });
-      setTimeout(stopObserving, HISTORY_SCROLL_OBSERVER_TIMEOUT_MS);
-    }
+    // Read back by _ensureShell's own "opened" listener, its own second
+    // restore -- see that listener's own comment for why it defers to
+    // this instead of carrying its own copy of the same decision.
+    this._dialogApplyScroll = applyDialogScroll;
+    // Read back the same way, by the same listener, before it actually
+    // calls _dialogApplyScroll -- see defaultExpandedReadyPromise's own
+    // comment.
+    this._dialogDefaultExpandedReady = defaultExpandedReadyPromise;
 
-    // A short, fixed delay before actually showing the dialog -- direct
-    // user feedback, 2026-08-01: every dialog visibly shifted layout right
-    // after opening, since the
-    // Community section and Release notes above are both still-pending
-    // fetches at this exact point, each popping in and shifting layout
-    // once they land. Deliberately NOT tied to those actual fetches
-    // finishing (awaiting them would be the more correct fix, but a
-    // slower one to land) -- explicit tradeoff: a fixed delay covering
-    // most cases is good enough, and just as important, it must stay
-    // unnoticeable -- the dialog still has to feel like it opens
-    // instantly. 200ms (bumped up from 150ms, 2026-08-19, since a
-    // bottom-sheet dialog visibly grows taller when late content pops in
-    // after opening, more noticeable than the same pop-in was on the
-    // fullscreen dialog this delay was originally tuned for) is still
-    // short enough to stay under the generally-cited "feels instant"
-    // perception threshold, long enough to let most of these fetches (a
-    // single small JSON file/websocket round-trip each) land before
-    // anything is actually shown -- won't catch every slow one, that's the
-    // accepted trade-off, and Release notes specifically no longer needs
-    // to rely on this delay alone anymore either way (see
-    // buildReleaseNotesLoader's own comment: that section now reserves its
-    // own stable space instead of popping in, the same technique HA core's
-    // own native dialog uses for this exact problem). isDialogStale guards
-    // the rare case this entity's dialog was closed or reopened for
-    // someone else before the delay elapsed.
-    setTimeout(() => {
-      if (isDialogStale()) return;
+    // No deferred setTimeout/rAF before this point (tried, then removed,
+    // 2026-12-17): once the real cause of a skipped entrance animation
+    // from History was found (too many separate ha-card/ha-list-base
+    // elements on that tab itself, see _buildHistoryList's own comment)
+    // and fixed there, nothing about this open itself ever needed its own
+    // artificial delay -- same as the Updates tab's own open (this exact
+    // method, no separate code path) never needed one either.
+    if (!isDialogStale()) {
+      // Cleared here too, not just in the "opened" listener below (see
+      // that listener's own comment -- it already explains the real bug,
+      // a swipe-to-dismiss on ha-bottom-sheet leaving a stray
+      // --dialog-transform/--dialog-transition inline style behind, and
+      // already claims to clear it "right before every open", but the
+      // actual code only ever did that *after* opening, once this
+      // reused element's own entrance transition had already played
+      // through whatever leftover value was still sitting on it from
+      // last time). Direct user feedback, 2026-12-17: a History open,
+      // closed by swiping it away (a mobile-only gesture -- ha-bottom-
+      // sheet, the component this residue lives on, isn't even used on
+      // desktop at all, confirmed against that same comment, which is
+      // exactly why this never reproduced there), carried that residue
+      // straight into the next entrance, looking exactly like a skipped
+      // animation regardless of anything else this dialog did or didn't
+      // do differently. No-op (bottomSheet is null) outside the mobile
+      // breakpoint, same guard the "opened" listener already uses.
+      const bottomSheet = dialog.shadowRoot && dialog.shadowRoot.querySelector("ha-bottom-sheet");
+      if (bottomSheet) {
+        bottomSheet.style.removeProperty("--dialog-transform");
+        bottomSheet.style.removeProperty("--dialog-transition");
+      }
       dialog.open = true;
-      // Re-asserted here too, not just synchronously above -- for a
-      // genuinely fresh open (the dialog was fully closed a moment ago,
-      // dialog.open was false at this method's own top), this._dialog
-      // ScrollContainer() back then has no guarantee of resolving the real
-      // element at all, so the single synchronous reset further up isn't
-      // reliable for this specific case. Queried fresh here instead, once
-      // the dialog is actually open and its real scrollable element is
-      // guaranteed to exist, a no-op for anything the synchronous call
-      // above already correctly handled.
-      const freshScrollEl = this._dialogScrollContainer();
-      applyDialogScroll(freshScrollEl);
-    }, 200);
+      applyDialogScroll(this._dialogScrollContainer());
+      // Found live, 2026-12-17, by instrumenting every read/write of this
+      // container's own scrollTop: the synchronous reset right above
+      // *does* land correctly (confirmed: still correct right as "opened"
+      // fires), but ha-bottom-sheet's own internal library (wa-drawer,
+      // see the --dialog-transform residue comment above for its other
+      // known quirk) then overwrites it back to this reused element's
+      // previous scrollTop itself, within a single frame -- confirmed by
+      // logging one rAF later. That happens well before wa-after-show (or
+      // even "opened" in some runs), long before the "opened" listener's
+      // own late correction below ever gets a chance to run, so the stale
+      // value still painted for real frames in between. Rather than
+      // guessing yet another fixed delay to race against an internal
+      // reset this project has no visibility into (the same mistake
+      // the first two attempts at this both made), this keeps stamping
+      // the correct value back in on every single frame until that late
+      // correction actually takes over, so nothing in between ever gets
+      // a chance to paint.
+      if (this._dialogScrollGuardStop) this._dialogScrollGuardStop();
+      let scrollGuardActive = true;
+      this._dialogScrollGuardStop = () => {
+        scrollGuardActive = false;
+      };
+      const guardLoop = () => {
+        if (!scrollGuardActive) return;
+        const el = this._dialogScrollContainer();
+        if (el && el.scrollTop !== restoreScrollTop) el.scrollTop = restoreScrollTop;
+        requestAnimationFrame(guardLoop);
+      };
+      requestAnimationFrame(guardLoop);
+    }
   }
 
   // Debounced, not fired on every single value-changed event -- ha-form's
@@ -9260,8 +9418,8 @@ class UpdateManagerPanel extends HTMLElement {
   // only in a card of its own further down. A plain <ul> bullet list for
   // the size explanations themselves was tried once (cloud-companion-
   // pref.ts's own real shape for similar enumerable content) and reverted
-  // the same day (direct user feedback: "ziet er niet uit", read as
-  // inconsistent with every other card's own settings-row rows) --
+  // the same day, confirmed live: it read as inconsistent with every
+  // other card's own settings-row rows --
   // .size-examples below reintroduces bullets, but only for the short,
   // concrete version-jump examples themselves (custom-marked, not a bare
   // <ul>'s own default styling, the specific thing that read as
@@ -10332,10 +10490,6 @@ class UpdateManagerPanel extends HTMLElement {
 
     dialog.appendChild(body);
     dialog.appendChild(footer);
-    // No 200ms pop-in delay the way _openDetailDialog's own open uses --
-    // that exists to cover async fetches (release notes, community
-    // verdict) landing right after open and shifting layout; this view
-    // has none, everything above renders synchronously.
     dialog.open = true;
   }
 
@@ -10378,7 +10532,7 @@ class UpdateManagerPanel extends HTMLElement {
     // hiding a single field) for free -- these rows were never expandable
     // to begin with. What each size actually means lives in General's own
     // intro paragraph, not a per-row tooltip (tried, reverted the same
-    // day, direct user feedback: "die tooltips vind ik niks").
+    // day: confirmed live they weren't worth keeping).
     // A real heading over this group of rows, not just settings_hint's own
     // paragraph above -- direct user feedback, 2026-08-11: within-card
     // hierarchy needed the same treatment the page's own card-level
@@ -10940,7 +11094,7 @@ class UpdateManagerPanel extends HTMLElement {
          container deliberately has 0 bottom padding of its own (see below)
          and instead relies on its last child for the trailing gap before
          the page ends. .update-groups' own cards each already carry a
-         bottom margin, and .history-section-items does the same for its
+         bottom margin, and .history-section-card does the same for its
          last section, but .settings-cards had nothing of its own, so
          Settings was the one tab that ended flush with no space at all
          below its last card. */
@@ -11005,8 +11159,8 @@ class UpdateManagerPanel extends HTMLElement {
          shrunk 2026-08-12, direct user feedback: the earlier stacked
          label/lead/bullet-list version took up too much height. A plain
          <ul> was tried even before that (reverted the same day it was
-         first built, direct user feedback: "ziet er niet uit", read as
-         inconsistent with every other card's own settings-row rows) -- a
+         first built, confirmed live it read as inconsistent with every
+         other card's own settings-row rows) -- a
          tight 4px gap now, not that version's own generous 16px: two short
          lines per size read as one compact fact each, not three separate
          informational blocks worth deliberate breathing room. */
@@ -11204,7 +11358,7 @@ class UpdateManagerPanel extends HTMLElement {
       /* .content--form's own bottom padding, not a trailing margin on
          .settings-cards. Updates/History both get their own trailing
          space from a margin on their actual last card/section (a plain
-         block context there, see .update-groups/.history-section-items),
+         block context there, see .update-groups/.history-section-card),
          but .settings-cards is itself a flex column with no border/padding
          of its own separating it from .content--form, so a margin-bottom
          on it was liable to collapse straight through and not reliably
@@ -11231,7 +11385,7 @@ class UpdateManagerPanel extends HTMLElement {
          early return) is appended directly to .content--list, a sibling
          level this list didn't cover either, so it rendered at the full
          page width instead of matching every other card on that same tab
-         (.history-section-items > ha-card, further below). Missed again
+         (.history-section-card, further below). Missed again
          (found live, 2026-08-11, direct user feedback "houdt geen rekening
          met het grid"): the load-error alert (_renderContent's own
          this._loadError branch) is appended directly to .content--groups/
@@ -11269,7 +11423,6 @@ class UpdateManagerPanel extends HTMLElement {
         padding: var(--ha-space-4, 16px) var(--ha-space-2, 8px) 0 var(--ha-space-4, 16px);
       }
       .update-groups-outer .title { font-size: var(--ha-font-size-l, 18px); }
-      .update-groups-outer ha-list-base { margin-bottom: var(--ha-space-2, 8px); }
       /* Not scoped to .update-groups: the History tab's own empty state
          (see _buildHistoryList) reuses this same class/markup shape, not
          just the Updates tab's. */
@@ -11371,20 +11524,20 @@ class UpdateManagerPanel extends HTMLElement {
         padding: 0 var(--ha-space-4, 16px) var(--ha-space-4, 16px);
       }
 
-      /* History tab: one outlined ha-card per entry (see _buildHistoryList),
-         same 600px width as the Updates/Settings cards above, grouped under
-         plain-text date headings (historySections). Card spacing (gap) and
-         heading margins both use the same --ha-space-2/-6 tokens the rest
-         of this file already leans on. */
-      .history-section-items {
-        display: flex; flex-direction: column; gap: var(--ha-space-2, 8px);
-        margin-bottom: var(--ha-space-6, 24px);
-      }
-      /* Explicit width: 100% before margin: 0 auto, same reasoning as
-         .settings-cards ha-card above: a flex item's auto margins alone
-         would shrink it to content width instead of stretching to fill. */
-      .history-section-items > ha-card { width: 100%; max-width: 600px; margin: 0 auto; }
-      .history-section-items .card-content { padding: 0; display: block; }
+      /* History tab: one shared outlined ha-card/ha-list-base per date
+         section (see _buildHistoryList), same 600px width as the Updates/
+         Settings cards above, grouped under plain-text date headings
+         (historySections). Used to be one separate ha-card per entry
+         instead -- changed live, 2026-12-17, direct user feedback: a long
+         History tab built so many individual ha-card/ha-list-base custom
+         elements that the detail dialog's own entrance animation, right
+         after tapping a row, consistently never got a frame of its own to
+         play at all on mobile Safari (confirmed by temporarily capping
+         the tab to 3 rendered entries, which made the animation come
+         back). Same grouped shape _buildUpdatesList's own per-group list
+         already uses, not a new pattern. */
+      .history-section-card { max-width: 600px; margin: 0 auto var(--ha-space-6, 24px); }
+      .history-section-card .card-content { padding: 0; display: block; }
       /* Two earlier attempts at feeding ha-list-item-button's own hover/
          focus/active background a matching border-radius (via ::part(base),
          then via its own --ha-list-item-focus-radius custom property) were
@@ -11398,12 +11551,12 @@ class UpdateManagerPanel extends HTMLElement {
          cards below: the card's own boundary clips everything inside it
          uniformly, a middle row's own square corners were never touching
          that boundary to begin with. */
-      .history-section-items > ha-card,
+      .history-section-card,
       .update-groups-outer ha-card,
       .dialog-history ha-card { overflow: hidden; }
       /* No top margin: the gap above a section (including the very first
          one) already comes from the page's own top padding, or from the
-         previous section's .history-section-items margin-bottom. */
+         previous section's own .history-section-card margin-bottom. */
       .history-section-heading {
         font-size: var(--ha-font-size-l, 18px); font-weight: var(--ha-font-weight-medium, 500);
         max-width: 600px; margin: 0 auto var(--ha-space-2, 8px);
@@ -11411,7 +11564,7 @@ class UpdateManagerPanel extends HTMLElement {
       /* "Toon oudere geschiedenis" -- same 600px centered column as the
          cards/headings above it. It's the last element on this tab when
          shown, so it needs its own margin-bottom (History's trailing page
-         space normally comes from the last .history-section-items' own
+         space normally comes from the last .history-section-card's own
          margin-bottom, see the shared page-grid comment further below --
          without this, that space landed above the button instead of below
          it, the button then sitting flush against the bottom edge). */

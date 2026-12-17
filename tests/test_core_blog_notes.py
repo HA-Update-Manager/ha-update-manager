@@ -2,15 +2,32 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
+import types
 from pathlib import Path
 
-_MODULE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "custom_components" / "update_manager" / "core_blog_notes.py"
-)
-_spec = importlib.util.spec_from_file_location("update_manager_core_blog_notes", _MODULE_PATH)
-core_blog_notes = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(core_blog_notes)
+# core_blog_notes.py does `from .frontmatter_description import extract_description`
+# (both pure, HA-independent modules, see each one's own docstring), so this
+# needs the same minimal parent package registered in sys.modules as
+# test_github_release_notes.py's own workaround, for that relative import to
+# resolve.
+_PKG_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "update_manager"
+_PKG_NAME = "update_manager_test_pkg_core_blog_notes"
+if _PKG_NAME not in sys.modules:
+    _pkg = types.ModuleType(_PKG_NAME)
+    _pkg.__path__ = [str(_PKG_DIR)]
+    sys.modules[_PKG_NAME] = _pkg
+
+
+def _load(module_name):
+    spec = importlib.util.spec_from_file_location(f"{_PKG_NAME}.{module_name}", _PKG_DIR / f"{module_name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+core_blog_notes = _load("core_blog_notes")
 
 # Real excerpts (2026-08-07), from home-assistant/home-assistant.io's own
 # source/changelogs/core-2026.7.markdown and source/_posts/

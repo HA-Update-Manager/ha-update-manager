@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-from .semver import strip_version_prefix
+from .semver import is_calendar_version, strip_version_prefix
 
 _RELEASE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/releases/(?:tag/)?(.+)$")
 
@@ -78,26 +78,62 @@ _HOME_ASSISTANT_COMPONENT_BY_ENTITY_ID = {
     "update.home_assistant_operating_system_update": "os",
 }
 
+# ESPHome's own native release_url (both its "ESPHome Device Builder" app
+# entity and every individual device's own update entity, confirmed live,
+# 2026-12-17) is always "https://esphome.io/changelog/" -- with or without
+# a version/.html suffix depending on which entity it's read off, but
+# never a real github.com URL, and never actually tied to *this* jump's own
+# to_version: confirmed live against a real device's own History entry,
+# installed days before ESPHome's own next release even existed, already
+# showing that next release's changelog link instead of its own -- the
+# exact same "always current, not frozen to the version this call is
+# about" bug Core's own release_url has (see corrected_release_url's own
+# docstring below), just a different fixed shape. Matched by the URL
+# itself, not by entity_id (unlike Core/Supervisor/OS below): there's no
+# fixed, finite set of ESPHome device entity_ids to hardcode, every
+# instance has a different number of them with unpredictable names.
+_ESPHOME_CHANGELOG_URL_RE = re.compile(r"^https?://esphome\.io/changelog/")
+
+# ESPHome's own calendar versioning (confirmed live, 2026-12-17, against
+# esphome/esphome's real GitHub releases: tags are plain "2026.12.0",
+# "2026.11.3", a beta build adds a plain "bN" suffix like "2026.12.0b5",
+# never a "v" prefix or anything else). A version that doesn't look like
+# this (some exotic custom/dev build) is left alone rather than risking a
+# constructed github.com URL for a tag that doesn't exist.
+_ESPHOME_BETA_SUFFIX_RE = re.compile(r"b\d+$")
+
+
+def _is_esphome_calendar_version(version: str) -> bool:
+    """Same calendar-version shape semver.py's own is_calendar_version
+    already checks (year/month range included), plus the optional beta
+    suffix above -- found by code review, 2026-12-17: this used to be an
+    independent, hand-rolled regex with looser validation (any 4-digit
+    year, any 1-2 digit month) than the canonical definition, free to
+    silently drift from it if that one's own rules ever changed. Strips
+    the suffix, if any, then defers entirely to that shared check."""
+    return is_calendar_version(_ESPHOME_BETA_SUFFIX_RE.sub("", version))
+
 
 def corrected_release_url(entity_id: str, native_release_url: str | None, latest_version: str) -> str | None:
-    """The release_url a Core update entity's own dialog/History entry
-    should actually use -- corrects for a real bug in Core's own update
-    entity (SupervisorCoreUpdateEntity.release_url, hassio/update.py): it's
-    a fixed "https://www.home-assistant.io/latest-release-notes/" (or
-    "rc." for a beta build), always the *current* latest notes regardless
-    of which version this call is actually about (verified directly
-    against home-assistant/core's own source, 2026-07-31) -- fine, by
-    coincidence, for a pending update (that genuinely is the latest), but
-    actively wrong for a History entry of an older install, and not a real
-    github.com URL at all so nothing that expects one (e.g. the GitHub
-    release-notes fallback fetch) can do anything useful with it either.
+    """The release_url a Core/ESPHome update entity's own dialog/History
+    entry should actually use -- corrects for a real bug shared by Core's
+    own update entity (SupervisorCoreUpdateEntity.release_url, hassio/
+    update.py) and every ESPHome update entity (see
+    _ESPHOME_CHANGELOG_URL_RE's own comment): both are a fixed, always-
+    *current* URL regardless of which version this call is actually about
+    -- fine, by coincidence, for a pending update (that genuinely is the
+    latest), but actively wrong for a History entry of an older install,
+    and (Core's own case specifically) not a real github.com URL at all so
+    nothing that expects one (e.g. the GitHub release-notes fallback
+    fetch) can do anything useful with it either.
 
-    Built ourselves instead, from home-assistant/core's own GitHub
-    releases: every tagged release (stable and beta alike) uses the
+    Built ourselves instead, from each project's own real GitHub releases:
+    every tagged release (stable and beta alike, both projects) uses the
     version string verbatim as its tag, no "v" prefix, no reformatting
-    (confirmed live against 4 real releases spanning 2024.1.0 through
-    2026.8.0b3, 2026-07-31, not assumed from a single lucky example). Dev
-    builds ("2026.8.0.dev...") are never tagged there at all (confirmed: a
+    (Core: confirmed live against 4 real releases spanning 2024.1.0 through
+    2026.8.0b3, 2026-07-31; ESPHome: confirmed live against esphome/
+    esphome's own releases, 2026-12-17). Dev builds ("2026.8.0.dev...") are
+    never tagged on GitHub at all for either project (Core confirmed: a
     404), so those fall through to native_release_url unchanged rather
     than linking to a release that doesn't exist.
 
@@ -105,10 +141,11 @@ def corrected_release_url(entity_id: str, native_release_url: str | None, latest
     SupervisorOS/SupervisorSupervisorUpdateEntity) is already a real,
     version-specific github.com/home-assistant/{operating-system,
     supervisor}/releases/tag/{version} URL, so those (and every entity_id
-    that isn't one of HA's own three fixed ones at all) pass
-    native_release_url straight through unchanged -- only Core is
-    actually broken."""
+    that isn't one of HA's own three fixed ones, and isn't ESPHome-shaped)
+    pass native_release_url straight through unchanged."""
     to_version = strip_version_prefix(latest_version)
+    if native_release_url and _ESPHOME_CHANGELOG_URL_RE.match(native_release_url) and _is_esphome_calendar_version(to_version):
+        return f"https://github.com/esphome/esphome/releases/tag/{to_version}"
     if _HOME_ASSISTANT_COMPONENT_BY_ENTITY_ID.get(entity_id) != "core" or ".dev" in to_version:
         return native_release_url
     return f"https://github.com/home-assistant/core/releases/tag/{to_version}"

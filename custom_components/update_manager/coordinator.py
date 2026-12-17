@@ -530,6 +530,18 @@ class UpdateManagerCoordinator:
         # to run only from the panel's own manual refresh button, with
         # nothing else ever re-running it automatically.
         self._backfill_real_versions: Callable[[FirmwareVersionManager], Awaitable[None]] | None = None
+        # Same reasoning again, for install_log.py's own
+        # async_backfill_addon_display -- found live, 2026-12-17 (Scrypted):
+        # that one used to run only from the panel's own manual refresh
+        # button too, so an already-logged History entry stayed stuck
+        # showing its raw Docker-image-tag version (e.g. "v0.150.0-noble-
+        # full") in its own release-notes heading until someone happened to
+        # click it, even though a brand-new install already gets the
+        # stripped display version at log time (see __init__.py's own
+        # _async_log_install). Even cheaper than _backfill_real_versions
+        # above (registry-only, no firmware-version-manager dependency at
+        # all), so no reason not to run it unconditionally alongside it.
+        self._backfill_addon_display: Callable[[], Awaitable[None]] | None = None
         # Serializes every firmware-version submission this instance ever
         # attempts (see async_check_firmware_version_submission's own
         # comment for the cross-key, same-remote-file race this closes) --
@@ -1259,6 +1271,8 @@ class UpdateManagerCoordinator:
         # enough to just always run here, unlike the hourly sweep below.
         if self._backfill_real_versions is not None and self._firmware_version_manager is not None:
             await self._backfill_real_versions(self._firmware_version_manager)
+        if self._backfill_addon_display is not None:
+            await self._backfill_addon_display()
 
     def set_retry_failed_ai_checks(self, callback: Callable[[], None]) -> None:
         """See self._retry_failed_ai_checks's own comment for why this is a
@@ -1269,6 +1283,11 @@ class UpdateManagerCoordinator:
         """See self._backfill_real_versions's own comment for why this is a
         post-construction setter rather than a constructor argument."""
         self._backfill_real_versions = callback
+
+    def set_backfill_addon_display(self, callback: Callable[[], Awaitable[None]]) -> None:
+        """See self._backfill_addon_display's own comment for why this is a
+        post-construction setter rather than a constructor argument."""
+        self._backfill_addon_display = callback
 
     async def _async_hourly_refresh(self, now: datetime) -> None:
         """Same two force-refreshes the panel's own manual refresh button
@@ -1757,7 +1776,7 @@ class UpdateManagerCoordinator:
         latest: str,
         size: Size,
         available_since: datetime,
-        version_since: datetime,
+        min_ready_at: datetime | None,
         now: datetime,
         rules: StagingRules,
     ) -> StagingResult:
@@ -1766,10 +1785,16 @@ class UpdateManagerCoordinator:
         entity/version pair -- shared by _staged_result's own two callers
         (_recompute_all and _async_cache_active) via that method, found by
         code review, 2026-08-10 (both used to inline the exact same
-        three-line branch independently)."""
+        three-line branch independently).
+
+        min_ready_at is _min_ready_at(version_since, rules), computed once
+        by the caller and threaded through here and _resolve_ready_since
+        alike -- found by code review, 2026-12-16: each of this method,
+        _staged_result, and _resolve_ready_since used to recompute it fresh
+        from the same (version_since, rules) pair every single call."""
         if self._is_force_ready(entity_id, latest):
             return StagingResult("ready", None)
-        return evaluate_staging(size, available_since, now, rules, min_ready_at=_min_ready_at(version_since, rules))
+        return evaluate_staging(size, available_since, now, rules, min_ready_at=min_ready_at)
 
     def _staged_result(
         self,
@@ -1777,7 +1802,7 @@ class UpdateManagerCoordinator:
         latest: str,
         size: Size,
         available_since: datetime,
-        version_since: datetime,
+        min_ready_at: datetime | None,
         now: datetime,
         rules: StagingRules,
     ) -> StagingResult:
@@ -1790,8 +1815,12 @@ class UpdateManagerCoordinator:
         exact three-line block had drifted back into being duplicated at
         both call sites once _apply_schedule_gate's own signature grew a
         `wait_deadline` parameter -- the same shape of duplication
-        _staging_result was already extracted once to fix."""
-        result = self._staging_result(entity_id, latest, size, available_since, version_since, now, rules)
+        _staging_result was already extracted once to fix.
+
+        min_ready_at, see _staging_result's own docstring -- passed straight
+        through to it and to this method's own wait_deadline_for_size call
+        below unchanged."""
+        result = self._staging_result(entity_id, latest, size, available_since, min_ready_at, now, rules)
         if result.status not in ("ready", "waiting"):
             # "blocked" needs a manual decision regardless of any schedule;
             # "skipped" never reaches here at all (see _recompute_all's own
@@ -1819,7 +1848,7 @@ class UpdateManagerCoordinator:
         # already filtered down to, when its own, identically-sourced
         # wait_deadline_for_size(size, ...) call came back non-None (None
         # means "blocked" instead, see evaluate_staging's own body).
-        wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=_min_ready_at(version_since, rules))
+        wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=min_ready_at)
         assert wait_deadline is not None
         return self._apply_schedule_gate(result, wait_deadline, now)
 
@@ -1885,7 +1914,7 @@ class UpdateManagerCoordinator:
         latest: str,
         size: Size,
         available_since: datetime,
-        version_since: datetime,
+        min_ready_at: datetime | None,
         rules: StagingRules,
         status: str,
     ) -> str | None:
@@ -1905,6 +1934,11 @@ class UpdateManagerCoordinator:
         separate reimplementation) because it has to reach the exact same
         verdict that produced `status` in the first place.
 
+        min_ready_at, see _staging_result's own docstring -- the caller
+        already computed the same value for this exact (version_since,
+        rules) pair to call _staged_result right before this, so it's
+        passed straight through instead of being rederived here too.
+
         None only when genuinely nothing to show: still "waiting" (hasn't
         happened yet), this size's own wait is configured to permanently
         block (no wait period to resolve at all, see evaluate_staging's own
@@ -1916,7 +1950,7 @@ class UpdateManagerCoordinator:
         if self._is_force_ready(entity_id, latest):
             record = self._force_ready.get(self._stable_key(entity_id)) or {}
             return record.get("at")
-        wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=_min_ready_at(version_since, rules))
+        wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=min_ready_at)
         if wait_deadline is None:
             return None
         if self._schedule_active:
@@ -1975,15 +2009,16 @@ class UpdateManagerCoordinator:
         been stored."""
         available_since = dt_util.parse_datetime(cached["available_since"])
         version_since = dt_util.parse_datetime(cached.get("version_available_since", "")) or available_since
+        min_ready_at = _min_ready_at(version_since, self.rules)
         result = self._staged_result(
-            entity_id, cached["latest_version"], cached["version_size"], available_since, version_since, now, self.rules
+            entity_id, cached["latest_version"], cached["version_size"], available_since, min_ready_at, now, self.rules
         )
         ready_since = self._resolve_ready_since(
             entity_id,
             cached["latest_version"],
             cached["version_size"],
             available_since,
-            version_since,
+            min_ready_at,
             self.rules,
             result.status,
         )
@@ -2065,10 +2100,9 @@ class UpdateManagerCoordinator:
         # available_since is still computed normally above either way, it's
         # a real fact used elsewhere (History); only the derived status/
         # remaining is overridden, see _staging_result's own comment.
-        result = self._staged_result(entity_id, latest, size, available_since, version_available_since, now, rules)
-        ready_since = self._resolve_ready_since(
-            entity_id, latest, size, available_since, version_available_since, rules, result.status
-        )
+        min_ready_at = _min_ready_at(version_available_since, rules)
+        result = self._staged_result(entity_id, latest, size, available_since, min_ready_at, now, rules)
+        ready_since = self._resolve_ready_since(entity_id, latest, size, available_since, min_ready_at, rules, result.status)
         # Some update entities (e.g. firmware that must be flashed manually)
         # only ever report that a newer version exists, with no install
         # action at all -- ready/waiting/blocked is still meaningful for

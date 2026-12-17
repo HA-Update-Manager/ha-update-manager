@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, Awaitable, Callable, cast
 from urllib.parse import urlsplit
 
 import voluptuous as vol
@@ -72,13 +72,21 @@ from .core_blog_notes import (
     post_source_path,
     slugify_heading,
 )
+from .esphome_blog_notes import (
+    blog_source_path as esphome_blog_source_path,
+    extract_blog_path as extract_esphome_blog_path,
+    extract_description as extract_esphome_description,
+)
 from .device_identity import async_spook_blueprint_info, resolve_device_manufacturer_model, resolve_full_identity
-from .github_release_notes import find_release_by_version, parse_release_url, select_release_range
+from .github_release_notes import (
+    calendar_dot_zero_versions_between,
+    find_release_by_version,
+    parse_release_url,
+    select_release_range,
+)
 from .hacs_identity import ResolvedIdentity, corrected_release_url
 from .install_log_retention import DEFAULT_PAGE_POLICY, entries_to_keep_full_notes
 from .zigbee import device_for_entity, zigbee2mqtt_device_url
-from .zigbee_ota_index import async_get_zigbee_ota_index
-from .zigbee_ota_release_notes import find_zigbee_ota_release_notes, parse_zigbee_ota_version
 from .install_manager import auto_install_rules_from_options, failure_reason_for, install_service_data
 from .my_votes import Verdict
 from .runtime_data import UpdateManagerData, get_data as _get_data, get_entry as _get_entry
@@ -392,10 +400,8 @@ async def async_fetch_github_release_notes(
     access_token: str | None,
     from_version: str | None = None,
     to_version: str | None = None,
-    *,
-    sections_out: list[str] | None = None,
-) -> tuple[str, str, str | None, str | None] | None:
-    """(owner, repo, notes, corrected_url) straight from GitHub's own
+) -> tuple[str, str, str | None, str | None, bool] | None:
+    """(owner, repo, notes, corrected_url, degraded) straight from GitHub's own
     release(s) at this exact release_url -- a last-resort fallback for the
     panel's changelog/release-notes section when neither the entity's own
     UpdateEntityFeature.RELEASE_NOTES fetch nor its release_summary
@@ -450,6 +456,20 @@ async def async_fetch_github_release_notes(
     (heavier) list endpoint never loses the notes the single-release
     endpoint would have found on its own.
 
+    degraded is True whenever from_version was given (a real range was
+    genuinely expected) but this call still ended up returning only a
+    single release's own body, or nothing at all -- found live, 2026-12-17
+    (ESPHome, a GitHub rate-limit/network hiccup on the listing endpoint
+    specifically): release_notes_prefetch.py's own background cache has no
+    other way to tell "the best, complete answer" apart from "a best-effort
+    fallback for right now, worth trying again shortly" -- without it, a
+    single transient hiccup at the exact moment an update first became
+    pending got cached as if it were final, silently missing every
+    in-between release until the next version bump, with nothing left to
+    ever retry it. False whenever from_version was never given at all (no
+    range was ever expected, a single release's own body already is the
+    complete, correct answer) or the full range compiled successfully.
+
     For home-assistant/core specifically, every .0 release's own body in the
     result (compiled range or single release alike) is replaced outright
     with that release's own blog announcement intro (_async_fetch_core_
@@ -471,19 +491,12 @@ async def async_fetch_github_release_notes(
     voting, which genuinely needs an identity). None whenever release_url
     doesn't parse as a real GitHub release URL, or the lookup fails/404s for
     any reason -- same graceful "nothing to add" treatment used throughout
-    this module.
-
-    sections_out, when given a list, gets each release's own "## {tag}\n\n
-    {body}" text appended to it in the same order compiled into `notes`
-    -- lets the panel show native notes immediately and append only the
-    releases native didn't already cover once this resolves, instead of
-    replacing already-visible text wholesale."""
+    this module."""
     parsed = parse_release_url(release_url)
     if parsed is None:
         _LOGGER.debug("Release notes: %r doesn't look like a GitHub release URL", release_url)
         return None
     owner, repo, tag = parsed
-    is_core = owner == "home-assistant" and repo == "core"
     headers = {"Accept": "application/vnd.github+json"}
     if access_token:
         headers["Authorization"] = f"Bearer {access_token}"
@@ -501,9 +514,22 @@ async def async_fetch_github_release_notes(
                     )
                 if response.status == 200:
                     releases = await response.json()
-                    releases = await _async_ensure_releases_present(
-                        hass, headers, owner, repo, releases, [v for v in (from_version, to_version) if v]
-                    )
+                    # calendar_dot_zero_versions_between only ever returns
+                    # anything for two calendar-shaped versions -- found
+                    # live, 2026-12-17 (ESPHome, 2026.11.3 -> 2026.12.1):
+                    # without this, 2026.12.0 (neither this jump's own
+                    # from_version nor to_version, the only two versions
+                    # _async_ensure_releases_present otherwise defends) was
+                    # simply missing from GitHub's own /releases listing,
+                    # so its own blog-substituted summary never showed at
+                    # all, only 2026.12.1's. See that function's own
+                    # docstring for why this is the same already-known
+                    # listing quirk, just hitting an intermediate release
+                    # this time.
+                    ensure_present = [v for v in (from_version, to_version) if v]
+                    if from_version and to_version:
+                        ensure_present.extend(calendar_dot_zero_versions_between(from_version, to_version))
+                    releases = await _async_ensure_releases_present(hass, headers, owner, repo, releases, ensure_present)
                     # Opportunistic, free side effect of this listing fetch
                     # we're already making for release notes: every release
                     # here carries GitHub's own real "prerelease" flag,
@@ -531,25 +557,24 @@ async def async_fetch_github_release_notes(
                         if selected:
                             sections = await asyncio.gather(
                                 *(
-                                    _async_core_aware_section(hass, is_core, release.get("tag_name", ""), release.get("body"))
+                                    _async_blog_aware_section(hass, owner, repo, release.get("tag_name", ""), release.get("body"))
                                     for release in selected
                                 )
                             )
                             sections = [s for s in sections if s]
                             compiled = "\n\n".join(sections)
                             if compiled:
-                                if sections_out is not None:
-                                    sections_out.extend(sections)
-                                return (owner, repo, compiled, corrected_url)
+                                return (owner, repo, compiled, corrected_url, False)
                     # matched already carries this exact release's own body --
                     # found by review, 2026-08-01: falling through to the
                     # single-tag fetch below used to re-request the very same
                     # release a second time whenever from_version was absent,
                     # or its own compile attempt above found nothing usable.
                     if matched is not None:
-                        return await _async_single_release_result_with_sections(
-                            hass, is_core, owner, repo, matched, tag, corrected_url, sections_out
+                        owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(
+                            hass, owner, repo, matched, tag, corrected_url
                         )
+                        return (owner_, repo_, notes_, corrected_url_, bool(from_version))
         except Exception:
             _LOGGER.debug("Release notes: listing %s/%s releases raised", owner, repo, exc_info=True)
 
@@ -562,46 +587,30 @@ async def async_fetch_github_release_notes(
                     "Release notes: single-tag fetch for %s/%s@%s returned %s (auth: %s)",
                     owner, repo, tag, response.status, bool(access_token),
                 )
-                return (owner, repo, None, None)
+                return (owner, repo, None, None, True)
             data = await response.json()
     except Exception:
         _LOGGER.debug("Release notes: single-tag fetch for %s/%s@%s raised", owner, repo, tag, exc_info=True)
-        return (owner, repo, None, None)
+        return (owner, repo, None, None, True)
     # Same "## {tag_name}" heading (and Core .0 intro-substitution) treatment
     # as the matched-release path above, for the same reason -- this is
     # reached whenever from_version/to_version were both absent, or the
     # listing fetch above failed.
-    return await _async_single_release_result_with_sections(hass, is_core, owner, repo, data, tag, None, sections_out)
+    owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(hass, owner, repo, data, tag, None)
+    return (owner_, repo_, notes_, corrected_url_, bool(from_version))
 
 
 async def _async_single_release_result(
-    hass: HomeAssistant, is_core: bool, owner: str, repo: str, release: dict[str, Any], tag: str, corrected_url: str | None
+    hass: HomeAssistant, owner: str, repo: str, release: dict[str, Any], tag: str, corrected_url: str | None
 ) -> tuple[str, str, str | None, str | None]:
     """(owner, repo, notes, corrected_url) for a single already-fetched release dict -- shared by
     async_fetch_github_release_notes's own matched-release path and its single-tag fallback, which
-    both used to build this same tuple independently."""
-    notes = await _async_core_aware_section(hass, is_core, release.get("tag_name", tag), release.get("body"))
+    both used to build this same tuple independently. Stays a 4-tuple, unlike its own caller's 5-tuple
+    (see that function's own degraded comment) -- whether a single release is a degraded answer or
+    the genuinely correct one depends on whether from_version was ever given at all, something this
+    narrower helper has no reason to know about."""
+    notes = await _async_blog_aware_section(hass, owner, repo, release.get("tag_name", tag), release.get("body"))
     return (owner, repo, notes, corrected_url)
-
-
-async def _async_single_release_result_with_sections(
-    hass: HomeAssistant,
-    is_core: bool,
-    owner: str,
-    repo: str,
-    release: dict[str, Any],
-    tag: str,
-    corrected_url: str | None,
-    sections_out: list[str] | None,
-) -> tuple[str, str, str | None, str | None]:
-    """_async_single_release_result, plus appending its own notes to
-    sections_out when given one -- shared by async_fetch_github_release_
-    notes's own matched-release and single-tag fallback paths, which both
-    used to repeat that same bookkeeping independently."""
-    result = await _async_single_release_result(hass, is_core, owner, repo, release, tag, corrected_url)
-    if sections_out is not None and result[2]:
-        sections_out.append(result[2])
-    return result
 
 
 async def _async_ensure_releases_present(
@@ -621,10 +630,9 @@ async def _async_ensure_releases_present(
     "doesn't exist", which (for the from_version case specifically) fell
     through to its own documented "walk to the end of the fetched page"
     recovery -- meant for a genuinely too-old installed version, not a
-    same-page release GitHub's list just happened to skip -- direct user
-    feedback: "Ik zie nu voor 2026.8.0 naar 2026.8.1 alle notes terug tot
-    2026.5.3", a multi-month wall of notes for what should have been a
-    single-version jump.
+    same-page release GitHub's list just happened to skip -- confirmed
+    live: a single-version jump (2026.8.0 -> 2026.8.1) showed a multi-month
+    wall of notes going all the way back to 2026.5.3 instead.
 
     Splices by published_at (newest-first, same ordering compile_release_
     range already assumes throughout) rather than appending at the end --
@@ -643,15 +651,28 @@ async def _async_ensure_releases_present(
     if not missing:
         return releases
     session = async_get_clientsession(hass)
+    # Capped, not a bare asyncio.gather over every missing tag at once --
+    # found by code review, 2026-12-17: calendar_dot_zero_versions_between
+    # can now feed in one entry per calendar month a jump spans, which for
+    # an installed_version years out of date is dozens of entries, each its
+    # own concurrent GitHub request, in a single release-notes fetch. Same
+    # "stay gentle" reasoning as coordinator.py's own _STARTUP_QUERY_STAGGER
+    # and release_notes_prefetch.py's own _PREFETCH_STAGGER, just a
+    # concurrency cap here instead of a start-time stagger: these requests
+    # have no natural one-at-a-time loop to space out (they're already
+    # gathered together), so bounding how many run at once is the direct
+    # equivalent.
+    semaphore = asyncio.Semaphore(5)
 
     async def _fetch(tag: str) -> dict[str, Any] | None:
-        try:
-            async with session.get(
-                f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}", headers=headers, timeout=10
-            ) as response:
-                return await response.json() if response.status == 200 else None
-        except Exception:
-            return None
+        async with semaphore:
+            try:
+                async with session.get(
+                    f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}", headers=headers, timeout=10
+                ) as response:
+                    return await response.json() if response.status == 200 else None
+            except Exception:
+                return None
 
     fetched = await asyncio.gather(*(_fetch(version) for version in missing))
     result = list(releases)
@@ -664,21 +685,32 @@ async def _async_ensure_releases_present(
     return result
 
 
-async def _async_core_aware_section(hass: HomeAssistant, is_core: bool, tag_name: str, body: str | None) -> str | None:
-    """"## {tag_name}\n\n{body}", except for home-assistant/core's own .0
-    releases (is_core and tag_name strips down to an "X.Y.0" version), where
-    body is replaced outright by that release's own blog announcement intro
-    (async_fetch_core_announcement's own short frontmatter description) --
-    never GitHub's raw PR-list body for a .0 release, direct user feedback,
-    2026-08-08 ("bij core .0 enkel dat intro zinnetje"). Falls back to the
-    raw GitHub body when the announcement fetch itself finds nothing (a
-    changelog/blog-post parsing miss, or a network error) -- same graceful
-    "show what's real" treatment as the rest of this module, better an
-    unexpected PR list than an empty section. None (no heading either)
-    whenever there ends up nothing at all to show, so an empty section never
-    contributes a bare heading to the eventual join."""
-    if is_core and strip_version_prefix(tag_name).endswith(".0"):
-        announcement = await async_fetch_core_announcement(hass, tag_name)
+async def _async_blog_aware_section(hass: HomeAssistant, owner: str, repo: str, tag_name: str, body: str | None) -> str | None:
+    """"## {tag_name}\n\n{body}", except for a project whose own monthly .0
+    releases are better explained by its own release-announcement blog than
+    by GitHub's raw PR-list body -- home-assistant/core (async_fetch_core_
+    announcement) and esphome/esphome (async_fetch_esphome_announcement,
+    added 2026-12-17, same reasoning, direct user feedback after noticing
+    ESPHome's own release-notes link never showed anything but a bare,
+    always-current changelog URL, see hacs_identity.py's own
+    _ESPHOME_CHANGELOG_URL_RE comment), looked up by (owner, repo) in
+    _BLOG_ANNOUNCEMENT_FETCHERS rather than a per-project bool -- a third
+    project needing the same treatment is then one dict entry, not a new
+    parameter threaded through every caller. Confirmed live, 2026-08-08,
+    that only the short intro sentence belongs here for Core's own .0
+    releases too, not the blog post's full body -- the same rule, already
+    settled then, simply generalized here rather than re-litigated for
+    ESPHome.
+
+    Falls back to the raw GitHub body when the announcement fetch itself
+    finds nothing (a changelog/blog-post parsing miss, or a network error)
+    -- same graceful "show what's real" treatment as the rest of this
+    module, better an unexpected PR list than an empty section. None (no
+    heading either) whenever there ends up nothing at all to show, so an
+    empty section never contributes a bare heading to the eventual join."""
+    fetch_announcement = _BLOG_ANNOUNCEMENT_FETCHERS.get((owner, repo))
+    if fetch_announcement is not None and strip_version_prefix(tag_name).endswith(".0"):
+        announcement = await fetch_announcement(hass, tag_name)
         if announcement and announcement.get("intro"):
             body = announcement["intro"]
     return f"## {tag_name}\n\n{body}" if body else None
@@ -716,35 +748,54 @@ async def _handle_github_release_notes(hass: HomeAssistant, connection: websocke
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
-    access_token = await data.github_auth_manager.async_get_valid_access_token()
     release_url = msg["release_url"]
+    from_version = msg.get("from_version")
     to_version = msg.get("to_version")
     entity_id = msg.get("entity_id")
     if entity_id and to_version:
         release_url = corrected_release_url(entity_id, release_url, to_version) or release_url
-    sections: list[str] = []
-    result = await async_fetch_github_release_notes(
-        hass, release_url, access_token, msg.get("from_version"), to_version, sections_out=sections
-    )
+    # Fast path: install_log.py's own async_log_install already ran this
+    # exact fetch, the moment this entity's install actually happened (see
+    # release_notes_cache.py's own `history` floor) -- a hit here is the
+    # same text a fresh fetch would return anyway (nothing about a GitHub
+    # release's own content changes once it's already installed), just
+    # without the live round-trip. entity_id is required for this: `history`
+    # is keyed by it, and this handler's own caller only ever passes it for
+    # a real History entry (see update-manager-panel.js's own
+    # _fetchGithubReleaseNotesFallback callers), never for the pending-
+    # update dialog (which goes through get_release_notes instead).
+    if entity_id:
+        cached_result = data.release_notes_cache.get_from_history(entity_id, from_version, to_version)
+        if cached_result is not None:
+            connection.send_result(
+                msg["id"],
+                {
+                    "notes": cached_result.get("notes"),
+                    "owner": cached_result.get("owner"),
+                    "repo": cached_result.get("repo"),
+                    "corrected_url": cached_result.get("release_url"),
+                },
+            )
+            return
+    access_token = await data.github_auth_manager.async_get_valid_access_token()
+    result = await async_fetch_github_release_notes(hass, release_url, access_token, from_version, to_version)
     if result is None:
-        connection.send_result(
-            msg["id"], {"notes": None, "owner": None, "repo": None, "corrected_url": None, "sections": []}
-        )
+        connection.send_result(msg["id"], {"notes": None, "owner": None, "repo": None, "corrected_url": None})
         return
-    owner, repo, notes, corrected_url = result
+    owner, repo, notes, corrected_url, _degraded = result
     connection.send_result(
-        msg["id"],
-        {"notes": notes, "owner": owner, "repo": repo, "corrected_url": corrected_url, "sections": sections},
+        msg["id"], {"notes": notes, "owner": owner, "repo": repo, "corrected_url": corrected_url}
     )
 
 
 async def _async_fetch_text(hass: HomeAssistant, url: str) -> str | None:
     """Plain GET, text body, None on anything but a clean 200 -- shared by
-    both fetches async_fetch_core_announcement below needs. No
-    authentication: both files this is ever called with live in a public
-    repo (home-assistant/home-assistant.io), no rate-limit-sensitive volume
+    both fetches async_fetch_core_announcement and async_fetch_esphome_
+    announcement below each need. No authentication: every file this is
+    ever called with lives in a public repo (home-assistant/home-
+    assistant.io, esphome/esphome.io), no rate-limit-sensitive volume
     expected here (the frontend caches every result, per exact version, in
-    its own existing _releaseNotesCache -- see _fetchCoreAnnouncement's own
+    its own existing _releaseNotesCache -- see _fetchBlogAnnouncement's own
     comment)."""
     try:
         async with async_get_clientsession(hass).get(url, timeout=10) as response:
@@ -804,20 +855,80 @@ async def async_fetch_core_announcement(hass: HomeAssistant, latest_version: str
     return {"url": url, "intro": intro}
 
 
+async def async_fetch_esphome_announcement(hass: HomeAssistant, latest_version: str) -> dict[str, str | None] | None:
+    """{"url": ..., "intro": ...} for an ESPHome update's own "Open release
+    announcement" link override -- see esphome_blog_notes.py's own module
+    docstring for the two-file fetch this does (esphome/esphome.io's own
+    changelog file, then the blog post it links to). Only ever meaningful
+    for a genuine monthly ".0" release: a patch release's own changelog
+    file links no blog post at all (extract_blog_path returns None, unlike
+    Core's own changelog file, which is shared by a whole month's patches
+    and always has the link) -- None for those, same as any other fetch
+    failure, callers fall back to the plain GitHub releases tag link
+    (hacs_identity.py's own corrected_release_url) instead.
+
+    No patch-anchor concept here (unlike async_fetch_core_announcement's
+    own anchor handling): ESPHome has its own separate changelog file per
+    patch release, so there's never a reason to link into the *middle* of
+    a monthly blog post the way a Core patch does -- every ESPHome version
+    this function is ever called for is itself the exact ".0" the matched
+    blog post is entirely about.
+
+    None on any failure (network error, unexpected status, expected
+    content not found in either file) -- callers fall back to the plain
+    GitHub releases tag link instead, never show a broken/guessed URL."""
+    version = strip_version_prefix(latest_version)
+    changelog_url = (
+        "https://raw.githubusercontent.com/esphome/esphome.io/current/"
+        f"src/content/docs/changelog/{version}.mdx"
+    )
+    changelog_markdown = await _async_fetch_text(hass, changelog_url)
+    if changelog_markdown is None:
+        return None
+    blog_path = extract_esphome_blog_path(changelog_markdown)
+    if blog_path is None:
+        return None
+    post_url = f"https://raw.githubusercontent.com/esphome/esphome.io/current/{esphome_blog_source_path(blog_path)}"
+    post_markdown = await _async_fetch_text(hass, post_url)
+    intro = extract_esphome_description(post_markdown) if post_markdown is not None else None
+    return {"url": f"https://esphome.io{blog_path}", "intro": intro}
+
+
+# Looked up by (owner, repo) from both _async_blog_aware_section and
+# _handle_blog_announcement below -- see that first function's own
+# docstring for why this is a dict, not a bool threaded through every
+# caller. A third project needing this same treatment is then one entry
+# here, not a new websocket handler/JS method pair too -- found by
+# /simplify, 2026-12-17: the Core/ESPHome announcement link override used
+# to have its own separate handler+JS method each, duplicating everything
+# but the one line that actually mattered (which fetcher to call), even
+# though this exact dict already existed to avoid precisely that.
+_BLOG_ANNOUNCEMENT_FETCHERS: dict[tuple[str, str], Callable[[HomeAssistant, str], Awaitable[dict[str, str | None] | None]]] = {
+    ("home-assistant", "core"): async_fetch_core_announcement,
+    ("esphome", "esphome"): async_fetch_esphome_announcement,
+}
+
+
 @websocket_api.require_admin
 @websocket_api.async_response
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): "update_manager/core_announcement",
+        vol.Required("type"): "update_manager/blog_announcement",
+        vol.Required("owner"): str,
+        vol.Required("repo"): str,
         vol.Required("latest_version"): str,
     }
 )
-async def _handle_core_announcement(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    result = await async_fetch_core_announcement(hass, msg["latest_version"])
-    if result is None:
-        connection.send_result(msg["id"], {"url": None, "intro": None})
-        return
-    connection.send_result(msg["id"], result)
+async def _handle_blog_announcement(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """The one project-agnostic replacement for the former
+    _handle_core_announcement/_handle_esphome_announcement pair -- see
+    _BLOG_ANNOUNCEMENT_FETCHERS' own comment. None's own "nothing to show"
+    shape returned both when (owner, repo) isn't a known project at all,
+    and when its own fetcher ran but found nothing -- same graceful
+    treatment either way, the frontend never needs to tell the two apart."""
+    fetch_announcement = _BLOG_ANNOUNCEMENT_FETCHERS.get((msg["owner"], msg["repo"]))
+    result = await fetch_announcement(hass, msg["latest_version"]) if fetch_announcement is not None else None
+    connection.send_result(msg["id"], result if result is not None else {"url": None, "intro": None})
 
 
 @websocket_api.require_admin
@@ -867,54 +978,6 @@ def _handle_device_identity(hass: HomeAssistant, connection: websocket_api.Activ
             "manufacturer": manufacturer_model[0] if manufacturer_model else None,
             "model": manufacturer_model[1] if manufacturer_model else None,
             "zigbee2mqtt_url": zigbee2mqtt_device_url(hass, device) if device else None,
-        },
-    )
-
-
-@websocket_api.require_admin
-@websocket_api.async_response
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "update_manager/zigbee_ota_release_notes",
-        vol.Required("entity_id"): str,
-    }
-)
-async def _handle_zigbee_ota_release_notes(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
-) -> None:
-    """Last-resort fallback for the update-detail dialog's release-notes
-    section, when neither the entity's own notes nor the GitHub fallback
-    had anything (Zigbee2MQTT in particular never surfaces its own
-    OTA-check release notes through the generic MQTT update entity at all
-    -- see zigbee_ota_release_notes.py's own module docstring for the full
-    reasoning and the exact-match-only rule this never deviates from).
-
-    Deliberately not gated on "is this a Zigbee2MQTT device" (or Zigbee at
-    all) -- find_zigbee_ota_release_notes' own exact-match rule is already
-    the real safety net, and it's a cheap no-op by construction for any
-    entity that doesn't carry a matching model_id/latest_version pair:
-    ZHA's own device registry entries never set model_id at all (confirmed
-    against the real zha library, only plain model), and anything whose
-    latest_version isn't a bare integer string (every non-Zigbee-OTA
-    entity: Shelly's/HACS's/Core's own version strings are never that)
-    fails the int() parse below before the index is even fetched. The
-    panel calls this unconditionally as its own final fallback, regardless
-    of entity type, relying on exactly that."""
-    entity_id = msg["entity_id"]
-    device = device_for_entity(hass, entity_id)
-    if device is None:
-        connection.send_result(msg["id"], {"release_notes": None, "source_url": None})
-        return
-    state = hass.states.get(entity_id)
-    from_version = parse_zigbee_ota_version(state.attributes.get("installed_version")) if state else None
-    to_version = parse_zigbee_ota_version(state.attributes.get("latest_version")) if state else None
-    index = await async_get_zigbee_ota_index(hass)
-    match = find_zigbee_ota_release_notes(index, device.manufacturer, device.model_id, from_version, to_version)
-    connection.send_result(
-        msg["id"],
-        {
-            "release_notes": match.release_notes if match else None,
-            "source_url": match.source_url if match else None,
         },
     )
 
@@ -1860,10 +1923,9 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_updates)
     websocket_api.async_register_command(hass, _handle_refresh_community_verdicts)
     websocket_api.async_register_command(hass, _handle_github_release_notes)
-    websocket_api.async_register_command(hass, _handle_core_announcement)
+    websocket_api.async_register_command(hass, _handle_blog_announcement)
     websocket_api.async_register_command(hass, _handle_spook_blueprint_source)
     websocket_api.async_register_command(hass, _handle_device_identity)
-    websocket_api.async_register_command(hass, _handle_zigbee_ota_release_notes)
     websocket_api.async_register_command(hass, _handle_install_log)
     websocket_api.async_register_command(hass, _handle_patch_history_release_notes)
     websocket_api.async_register_command(hass, _handle_cancel_pending_install)

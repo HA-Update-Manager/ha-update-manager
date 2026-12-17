@@ -27,9 +27,10 @@ from __future__ import annotations
 
 import re
 
+from .frontmatter_description import extract_description as _extract_frontmatter_description
+
 _BLOG_URL_RE = re.compile(r"\((/blog/\d{4}/\d{2}/\d{2}/release-[a-z0-9]+/)\)")
 _BLOG_PATH_RE = re.compile(r"^/blog/(\d{4})/(\d{2})/(\d{2})/([a-z0-9-]+)/$")
-_DESCRIPTION_RE = re.compile(r'^description:\s*"((?:[^"\\]|\\.)*)"\s*$', re.MULTILINE)
 
 
 def major_minor(version: str) -> str:
@@ -85,9 +86,11 @@ def extract_description(post_markdown: str) -> str | None:
     wildly in tone by author, and regularly includes unrelated asides
     (livestream announcements, conference plugs) that have nothing to do
     with what changed in the release -- confirmed live against both the
-    2026.7 and 2026.8 posts, not assumed."""
-    match = _DESCRIPTION_RE.search(post_markdown)
-    return match.group(1) if match else None
+    2026.7 and 2026.8 posts, not assumed. The actual parsing is shared with
+    esphome_blog_notes.py's own identical need (frontmatter_description.py),
+    this wrapper stays so callers keep importing it from the project this
+    docstring's own evidence is about."""
+    return _extract_frontmatter_description(post_markdown)
 
 
 def find_patch_heading(post_markdown: str, version: str) -> str | None:

@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from .hacs_identity import _RELEASE_URL_RE
-from .semver import strip_version_prefix
+from .semver import is_calendar_version, strip_version_prefix
 
 
 def parse_release_url(url: str | None) -> tuple[str, str, str] | None:
@@ -50,6 +50,46 @@ def _find_release_index(releases: list[dict[str, Any]], version: str) -> int | N
         (i for i, release in enumerate(releases) if strip_version_prefix(release.get("tag_name", "")) == normalized),
         None,
     )
+
+
+def calendar_dot_zero_versions_between(from_version: str, to_version: str) -> list[str]:
+    """Every "{year}.{month}.0" version for every calendar month from
+    from_version's own month through to_version's own month, inclusive --
+    found live, 2026-12-17 (ESPHome, 2026.11.3 -> 2026.12.1): only 2026.12.1's
+    own notes showed, not also 2026.12.0's own blog-substituted summary,
+    because 2026.12.0 was simply missing from GitHub's own /releases listing
+    for esphome/esphome -- the exact same "a genuine, published release can
+    be completely absent from that listing endpoint" quirk already found and
+    worked around for Home Assistant Core (see _async_ensure_releases_present's
+    own docstring in websocket_api.py), just hitting an *intermediate*
+    release this time (neither this jump's own from_version nor to_version,
+    the only two versions that function already defends). select_release_range
+    would otherwise silently skip straight over a release it never even
+    receives, the same way it would for any other release genuinely missing
+    from the fetched page.
+
+    Deliberately over-inclusive rather than trying to compute exactly which
+    months matter (from_version/to_version's own months included, even
+    though those two are already covered some other way) -- callers already
+    treat "ensure this version is present" as a no-op for a version that's
+    either already there or doesn't exist as a real tag at all (see that
+    same docstring), so a handful of extra, mostly-unneeded single-tag
+    fetches is a fine trade for not having to special-case which end(s) of
+    the range actually need it. Empty whenever either side isn't
+    calendar-versioned at all (is_calendar_version), or (callers' own
+    concern, not this function's) the jump doesn't actually span a month
+    boundary worth checking."""
+    if not is_calendar_version(from_version) or not is_calendar_version(to_version):
+        return []
+    from_year, from_month, _ = (int(part) for part in strip_version_prefix(from_version).split("."))
+    to_year, to_month, _ = (int(part) for part in strip_version_prefix(to_version).split("."))
+    from_ordinal = from_year * 12 + (from_month - 1)
+    to_ordinal = to_year * 12 + (to_month - 1)
+    versions = []
+    for ordinal in range(from_ordinal, to_ordinal + 1):
+        year, month = divmod(ordinal, 12)
+        versions.append(f"{year}.{month + 1}.0")
+    return versions
 
 
 def select_release_range(

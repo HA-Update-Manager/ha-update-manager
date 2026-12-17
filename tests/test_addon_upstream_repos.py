@@ -30,6 +30,9 @@ class TestRepoForFullSlug:
     def test_bare_slug_without_any_prefix_still_matches(self):
         assert addon_upstream_repos._repo_for_full_slug("scrypted") == ("koush", "scrypted")
 
+    def test_strips_custom_repository_hash_prefix_for_go2rtc(self):
+        assert addon_upstream_repos._repo_for_full_slug("a0d7b954_go2rtc") == ("AlexxIT", "go2rtc")
+
     def test_none_slug_returns_none(self):
         assert addon_upstream_repos._repo_for_full_slug(None) is None
 

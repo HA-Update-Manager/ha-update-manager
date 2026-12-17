@@ -1,0 +1,149 @@
+"""Keeps release_notes_cache.py's own `pending` slots warm in the
+background, so opening the pending-update dialog for an update that's been
+sitting on the Updates tab for more than a moment never has to wait on a
+live fetch at all.
+
+Hooks coordinator.py's own async_add_listener (fired after every recompute),
+same mechanism install_manager.py's own AI safety check already uses for the
+identical "react to an entity's pending state just changing" need. Diffing
+against coordinator.cache itself, rather than coordinator.py growing its own
+"newly available" event: that cache is already the authoritative, debounced
+answer to "is this entity currently pending, and for which version" (see its
+own _CACHE_UNAVAILABLE_GRACE/incomplete-reading guards), so reusing it here
+means never having to separately reason about an entity flapping in and out
+on a transient blip.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Callable
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.util import dt as dt_util
+
+from .const import ATTR_TO_VERSION, DOMAIN, SERVICE_GET_RELEASE_NOTES
+from .release_notes_cache import ReleaseNotesCache
+
+if TYPE_CHECKING:
+    from .coordinator import UpdateManagerCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+# A failed prefetch (GitHub rate-limited, a transient network error, ...)
+# must not be retried again on the very next recompute -- found by
+# /simplify's own efficiency review: _on_recompute's only guard against a
+# repeat attempt was is_fetching, which a failed fetch's own `finally`
+# clears right away, so a persistently-failing entity would otherwise be
+# retried on every single recompute (a periodic tick, any relevant
+# state_changed event, a settings save), hammering the same failing request.
+# Same fixed-cooldown idea as install_manager.py's own _CHECK_INTERVAL, not
+# that module's escalating _FAILURE_BACKOFF_SCHEDULE -- this is a best-effort
+# UX optimization (a cache miss just means one live fetch instead of an
+# instant one), not a consequential action worth an escalating retry policy.
+_RETRY_COOLDOWN = timedelta(minutes=5)
+
+# Same "stay gentle on a large instance" reasoning as coordinator.py's own
+# _STARTUP_QUERY_STAGGER -- found by /simplify's own efficiency review,
+# 2026-12-17: _on_recompute used to fire every qualifying entity's own
+# GitHub fetch in the same synchronous pass with no spacing at all, so the
+# very first post-startup recompute (which can find every pending update at
+# once) fired a burst of N concurrent outbound GitHub requests. _on_recompute
+# itself stays a synchronous @callback (it can't itself await a real-time
+# sleep), so each entity's own _async_prefetch task is handed an increasing
+# delay instead, staggering when its own fetch actually starts rather than
+# when its task is merely created (free and instant either way).
+_PREFETCH_STAGGER = 0.05
+
+# Caps how many prefetches actually run at once, not just when each one
+# starts -- found by code review, 2026-12-17: _PREFETCH_STAGGER only
+# delays a task's own start time, but a real fetch (get_release_notes's
+# own full GitHub-compile pipeline) easily outlasts the 0.05s gap between
+# two consecutive starts, so a large batch still ends up mostly running
+# concurrently despite the stagger. This is the actual guarantee; the
+# stagger above still helps smooth out the very first instant.
+_MAX_CONCURRENT_PREFETCHES = 5
+
+
+class ReleaseNotesPrefetcher:
+    def __init__(self, hass: HomeAssistant, coordinator: "UpdateManagerCoordinator", cache: ReleaseNotesCache) -> None:
+        self.hass = hass
+        self._coordinator = coordinator
+        self._cache = cache
+        self._unsub: Callable[[], None] | None = None
+        # entity_id -> when a failed prefetch may be retried again, see
+        # _RETRY_COOLDOWN's own comment. Never persisted, same "lost on
+        # restart, harmless" reasoning as the cache itself.
+        self._retry_not_before: dict[str, datetime] = {}
+        # See _MAX_CONCURRENT_PREFETCHES's own comment.
+        self._semaphore = asyncio.Semaphore(_MAX_CONCURRENT_PREFETCHES)
+
+    def async_start(self) -> None:
+        self._unsub = self._coordinator.async_add_listener(self._on_recompute)
+
+    def async_stop(self) -> None:
+        if self._unsub is not None:
+            self._unsub()
+            self._unsub = None
+
+    @callback
+    def _on_recompute(self) -> None:
+        live_entity_ids = self._coordinator.cache.keys()
+        for entity_id in self._cache.pending_entity_ids():
+            if entity_id not in live_entity_ids:
+                self._cache.evict_pending(entity_id)
+                self._retry_not_before.pop(entity_id, None)
+        now = dt_util.utcnow()
+        stagger_index = 0
+        for entity_id, cached in self._coordinator.cache.items():
+            from_version = cached.get("installed_version")
+            to_version = cached.get("latest_version")
+            pending_result = self._cache.get_pending(entity_id, from_version, to_version)
+            # A degraded result (services.py's own get_release_notes,
+            # see its own comment) only ever won this slot as a best-
+            # effort stand-in for right now -- found live, 2026-12-17
+            # (ESPHome, a GitHub listing hiccup): without this check, a
+            # single transient hiccup at the exact moment an update first
+            # became pending got cached here as if it were the final,
+            # complete answer, with nothing left to ever retry it. A
+            # non-degraded hit still skips entirely, same as before this
+            # existed.
+            if pending_result is not None and not pending_result.get("degraded"):
+                continue
+            if self._cache.is_fetching(entity_id):
+                continue
+            retry_not_before = self._retry_not_before.get(entity_id)
+            if retry_not_before is not None and now < retry_not_before:
+                continue
+            self._cache.mark_fetching(entity_id)
+            self.hass.async_create_task(self._async_prefetch(entity_id, to_version, stagger_index * _PREFETCH_STAGGER))
+            stagger_index += 1
+
+    async def _async_prefetch(self, entity_id: str, to_version: str | None, delay: float) -> None:
+        try:
+            if delay:
+                await asyncio.sleep(delay)
+            async with self._semaphore:
+                result = await self.hass.services.async_call(
+                    DOMAIN,
+                    SERVICE_GET_RELEASE_NOTES,
+                    {"entity_id": entity_id, ATTR_TO_VERSION: to_version},
+                    blocking=True,
+                    return_response=True,
+                )
+            if result is not None:
+                self._cache.set_pending(entity_id, result)
+                # Still shown right away either way (better a best-effort
+                # answer now than an empty loader) -- only whether this
+                # slot stays eligible for a background retry differs, see
+                # _on_recompute's own degraded check above.
+                if result.get("degraded"):
+                    self._retry_not_before[entity_id] = dt_util.utcnow() + _RETRY_COOLDOWN
+                else:
+                    self._retry_not_before.pop(entity_id, None)
+        except Exception:
+            _LOGGER.debug("Release notes prefetch failed for %s", entity_id, exc_info=True)
+            self._retry_not_before[entity_id] = dt_util.utcnow() + _RETRY_COOLDOWN
+        finally:
+            self._cache.clear_fetching(entity_id)

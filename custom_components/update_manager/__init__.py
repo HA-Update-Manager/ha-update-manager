@@ -36,6 +36,8 @@ from .install_log import InstallLog
 from .install_manager import InstallManager, auto_install_rules_from_options
 from .my_votes import MyVotesManager
 from .panel import async_register_update_manager_panel
+from .release_notes_cache import ReleaseNotesCache
+from .release_notes_prefetch import ReleaseNotesPrefetcher
 from .rollout_manager import RolloutManager
 from .runtime_data import UpdateManagerConfigEntry, UpdateManagerData
 from .semver import classify_version_size
@@ -211,7 +213,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # for a firmware-version submission needs a way to ask "which entities
     # installed something recently", and install_log.py's own
     # entity_ids_installed_since is the only place that fact lives at all.
-    install_log = InstallLog(hass)
+    # Needs nothing but its own constructor (plain in-memory dicts, no
+    # Store, see its own module docstring) -- constructed before InstallLog
+    # below, which takes a reference to it (reuses whatever this already
+    # holds for an entity's current pending update, right as that update
+    # gets installed, instead of re-fetching identical content a second
+    # time).
+    release_notes_cache = ReleaseNotesCache()
+    install_log = InstallLog(hass, release_notes_cache)
     coordinator = UpdateManagerCoordinator(
         hass,
         rules,
@@ -230,6 +239,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # install dispatch, and staging_skip.py hides a queued entry the same
     # way it already hides a plain "waiting" one).
     rollout_manager = RolloutManager(hass, coordinator, entry.entry_id)
+    release_notes_prefetcher = ReleaseNotesPrefetcher(hass, coordinator, release_notes_cache)
     install_manager = InstallManager(
         hass, coordinator, auto_install_rules_from_options(options), rollout_manager, github_auth_manager
     )
@@ -249,6 +259,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # version is now also backfilled on every periodic recheck, not just a
     # manual refresh click.
     coordinator.set_backfill_real_versions(install_log.async_backfill_real_versions)
+    # Same reasoning again, see coordinator.py's own set_backfill_addon_display
+    # docstring: a known app's own already-logged History entries now also
+    # get their display versions backfilled on every periodic recheck, not
+    # just a manual refresh click.
+    coordinator.set_backfill_addon_display(install_log.async_backfill_addon_display)
     # Same reasoning, see rollout_manager.py's own set_failure_handler
     # docstring: a queued entry's install can fail too, once this module is
     # the one dispatching it, and it needs the exact same cleanup/
@@ -460,6 +475,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         # installed, if its real string happened to already be known).
         from_version_real = cached.get("installed_version_real") if cached else None
         to_version_real = cached.get("latest_version_real") if cached else None
+        # Same "read it synchronously, right here" reasoning as
+        # available_since_from_cache above, for release_notes_cache.py's own
+        # `pending` slot: that slot is evicted the moment this entity leaves
+        # coordinator.cache (release_notes_prefetch.py's own _on_recompute,
+        # fired by the very same recompute this install-listener fires
+        # strictly before, see this function's own opening comment) -- a
+        # read inside install_log.py's own scheduled _async_log_install task
+        # below would arrive after that eviction has already happened,
+        # finding nothing, every time. pop_pending doubles as this entity's
+        # own eviction from `pending` regardless of whether the match below
+        # succeeds (it just stopped being pending either way), so no second,
+        # separate eviction is needed for this exact entity on top of it.
+        prefetched_release_notes = release_notes_cache.pop_pending(entity_id, old_version, new_version)
         # Same reasoning, for a known add-on's own display versions
         # (addon_upstream_repos.py's own table) -- always present on a cache
         # entry that has one (coordinator.py's own _addon_display_versions
@@ -521,6 +549,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
                 to_version_real=to_version_real,
                 from_version_display=from_version_display,
                 to_version_display=to_version_display,
+                prefetched_release_notes=prefetched_release_notes,
             )
 
         hass.async_create_task(_async_log_install())
@@ -705,6 +734,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     install_manager.async_start()
     staging_skip_manager.async_start(bool(options.get(CONF_HIDE_POSTPONED, True)))
     rollout_manager.async_start()
+    release_notes_prefetcher.async_start()
 
     entry.runtime_data = UpdateManagerData(
         coordinator=coordinator,
@@ -713,6 +743,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         staging_skip_manager=staging_skip_manager,
         rollout_manager=rollout_manager,
         community_verdict_manager=community_verdict_manager,
+        release_notes_cache=release_notes_cache,
         github_auth_manager=github_auth_manager,
         my_votes_manager=my_votes_manager,
         firmware_version_manager=firmware_version_manager,
@@ -751,6 +782,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     entry.async_on_unload(install_manager.async_stop)
     entry.async_on_unload(staging_skip_manager.async_stop)
     entry.async_on_unload(rollout_manager.async_stop)
+    entry.async_on_unload(release_notes_prefetcher.async_stop)
     return True
 
 

@@ -41,8 +41,19 @@ _HASSIO_DEVICE_DOMAIN = "hassio"
 # Docker-image-tag ("v0.147.0-noble-full"), not the plain tag its upstream
 # project actually uses on GitHub ("v0.147.0") -- see normalize_addon_version
 # below for the generic fix.
+#
+# go2rtc added 2026-12-17, direct user feedback: its own native notes are
+# just a static "See https://github.com/AlexxIT/go2rtc/releases" pointer,
+# with no release_url set at all (confirmed live against AlexxIT/hassio-
+# addons' own config.yaml: slug "go2rtc", version plain "1.11.0", no Docker-
+# variant suffix to strip unlike Scrypted's own entry above). Upstream's
+# real tags are "v"-prefixed ("v1.11.0") -- already handled generically by
+# strip_version_prefix on both sides wherever this table's result is
+# compared against a version string, no normalize_addon_version call needed
+# for this one.
 _ADDON_UPSTREAM_REPOS: dict[str, tuple[str, str]] = {
     "scrypted": ("koush", "scrypted"),
+    "go2rtc": ("AlexxIT", "go2rtc"),
 }
 
 

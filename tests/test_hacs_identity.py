@@ -362,3 +362,41 @@ class TestCorrectedReleaseUrl:
 
     def test_none_native_release_url_for_non_core_stays_none(self):
         assert hacs_identity.corrected_release_url("update.some_integration", None, "1.2.3") is None
+
+    def test_esphome_device_builder_app_gets_a_real_version_specific_github_url(self):
+        assert hacs_identity.corrected_release_url(
+            "update.esphome_update",
+            "https://esphome.io/changelog/2026.12.0",
+            "2026.12.0",
+        ) == "https://github.com/esphome/esphome/releases/tag/2026.12.0"
+
+    def test_esphome_device_gets_a_real_version_specific_github_url(self):
+        # Matched by the release_url shape alone, not entity_id -- an
+        # arbitrary device's own update entity, unpredictable entity_id.
+        assert hacs_identity.corrected_release_url(
+            "update.voorzolder_bluetooth_proxy",
+            "https://esphome.io/changelog/2026.12.0/",
+            "2026.12.0",
+        ) == "https://github.com/esphome/esphome/releases/tag/2026.12.0"
+
+    def test_esphome_bare_changelog_url_with_no_version_still_corrected(self):
+        # ESPHomeDashboardUpdateEntity's own hardcoded native release_url,
+        # confirmed against home-assistant/core's real source: no version
+        # suffix at all, not even in a broken/stale way.
+        assert hacs_identity.corrected_release_url(
+            "update.some_esphome_device", "https://esphome.io/changelog/", "2026.12.0"
+        ) == "https://github.com/esphome/esphome/releases/tag/2026.12.0"
+
+    def test_esphome_beta_version_gets_a_real_github_url(self):
+        assert hacs_identity.corrected_release_url(
+            "update.some_esphome_device", "https://esphome.io/changelog/2026.12.0b5/", "2026.12.0b5"
+        ) == "https://github.com/esphome/esphome/releases/tag/2026.12.0b5"
+
+    def test_esphome_unrecognized_version_shape_falls_back_to_native(self):
+        # Some exotic custom/dev build whose version doesn't look like
+        # ESPHome's own calendar versioning -- never guess a github.com
+        # tag URL for a tag that might not exist.
+        native = "https://esphome.io/changelog/"
+        assert hacs_identity.corrected_release_url(
+            "update.some_esphome_device", native, "my-custom-build-1"
+        ) == native

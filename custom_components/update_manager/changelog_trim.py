@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import re
 
+from .semver import strip_version_prefix
+
 _HEADING_LINE_RE = re.compile(r"^#{1,6}[ \t].*$", re.MULTILINE)
 _NEXT_HEADING_RE = re.compile(r"^#{1,6}[ \t]", re.MULTILINE)
 
@@ -38,11 +40,23 @@ def _find_changelog_heading_index(text: str, version: str | None) -> int | None:
     later "v3.17.0-1" heading (real example, same add-on): a hyphen is a
     non-word character, same as a real line end, so a plain \\b treats
     both as valid boundaries. None when no heading anywhere mentions this
-    version at all -- nothing confident to find, not an error."""
+    version at all -- nothing confident to find, not an error.
+
+    A leading "v"/"V" on `version` is stripped before matching (same rule
+    as every other shape check in this project, see
+    semver.strip_version_prefix's own docstring), and made optional in the
+    heading itself too, so a mismatch between the two (entity attribute
+    vs. changelog's own heading convention) still matches -- confirmed
+    live, 2026-12-16, ha_washdata: the entity reports "v0.6.2"/"v0.6.3"
+    (matching its own GitHub tag names), but its CHANGELOG.md headings
+    read "## 0.6.3 - 2026-12-15" with no "v" at all, so the unmatched
+    toVersion used to fall through to this function's own "return notes
+    unchanged" case, making a plain one-version bump read as if it
+    spanned the project's entire history."""
     if not version:
         return None
-    escaped = re.escape(version)
-    match = re.search(rf"^#{{1,6}}[ \t].*\b{escaped}(?![.\-\d])", text, re.MULTILINE)
+    escaped = re.escape(strip_version_prefix(version))
+    match = re.search(rf"^#{{1,6}}[ \t].*\b[vV]?{escaped}(?![.\-\d])", text, re.MULTILINE)
     return match.start() if match else None
 
 

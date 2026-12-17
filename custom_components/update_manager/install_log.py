@@ -25,6 +25,7 @@ from .firmware_version_discovery import backfill_real_versions_for_entry
 from .firmware_version_registry import FirmwareVersionManager
 from .github_release_notes import parse_release_url
 from .install_log_retention import DEFAULT_POLICY, apply_release_notes_retention, enforce_byte_backstop
+from .release_notes_cache import ReleaseNotesCache
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ MAX_ENTRIES = 1000
 _MAX_STORE_BYTES = 8 * 1024 * 1024
 
 
-async def _async_release_notes(hass: HomeAssistant, entity_id: str, to_version: str) -> str | None:
+async def _async_release_notes(hass: HomeAssistant, entity_id: str, to_version: str) -> dict[str, Any] | None:
     """Best-effort: the same full release notes the live dialog and the
     get_release_notes service action already show, not just the native
     update entity's own async_release_notes() in isolation. Confirmed
@@ -56,7 +57,15 @@ async def _async_release_notes(hass: HomeAssistant, entity_id: str, to_version: 
     (hass.services.async_call), same reasoning ai_safety_check.py already
     uses this exact service for: services.py's own handler is a closure,
     not a separately importable function, and this way both callers of
-    that one real pipeline can never quietly drift apart again."""
+    that one real pipeline can never quietly drift apart again.
+
+    Returns the full response dict (notes/owner/repo), not just notes, so
+    a caller can apply the same GitHub-vs-native persist decision
+    async_log_install's own prefetch-cache-hit path already applies --
+    found by /simplify's own altitude review: this retroactive-install
+    path (this cache is always empty right after a restart, so this is
+    the common path then, not a rare corner case) used to always persist
+    full text regardless of source, reverting that decision silently."""
     try:
         result = await hass.services.async_call(
             DOMAIN,
@@ -68,12 +77,13 @@ async def _async_release_notes(hass: HomeAssistant, entity_id: str, to_version: 
     except Exception:
         _LOGGER.debug("Couldn't fetch release notes for %s", entity_id, exc_info=True)
         return None
-    return (result or {}).get("notes")
+    return result or None
 
 
 class InstallLog:
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, release_notes_cache: ReleaseNotesCache) -> None:
         self._hass = hass
+        self._release_notes_cache = release_notes_cache
         self._store: Store[list[dict[str, Any]]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._entries: list[dict[str, Any]] = []
 
@@ -125,6 +135,7 @@ class InstallLog:
         to_version_real: str | None = None,
         from_version_display: str | None = None,
         to_version_display: str | None = None,
+        prefetched_release_notes: dict[str, Any] | None = None,
     ) -> None:
         # "auto_installed" kept as its own bool key too (derived, not a
         # second independent input) -- existing readers (sensor.py,
@@ -134,7 +145,57 @@ class InstallLog:
         # source of truth callers pass in -- see __init__.py's own
         # _on_install for how "auto"/"manual"/"external" gets decided.
         auto_installed = install_method == "auto"
-        release_notes = await _async_release_notes(self._hass, entity_id, to_version)
+        # prefetched_release_notes: whatever release_notes_cache.py's own
+        # `pending` slot already held for this exact (from_version,
+        # to_version) jump, captured synchronously by __init__.py's own
+        # _on_install at the moment this install was first detected -- see
+        # that function's own comment for why it must be read there, not
+        # here (by the time this runs, as its own scheduled task, the
+        # pending slot may already be gone). None (a cache miss: the
+        # background prefetch hadn't finished yet, or this install was
+        # detected retroactively after a restart, when this cache is
+        # always empty) falls back to the exact same fetch this always
+        # used to do, fetching the same owner/repo/notes shape so the
+        # decision right below applies identically either way.
+        release_notes_result = prefetched_release_notes
+        if release_notes_result is None:
+            release_notes_result = await _async_release_notes(self._hass, entity_id, to_version)
+        # A GitHub-sourced result (owner/repo both set) is never persisted
+        # as release_notes at all -- release_url alone is always enough to
+        # re-fetch it later (see async_fetch_github_release_notes, called
+        # on demand instead), so it only joins the in-memory `history`
+        # floor here, for an instant re-open of one of this entity's most
+        # recent installs without either a disk write or a second live
+        # fetch. A native-sourced result (GitHub had nothing) is persisted
+        # as release_notes exactly like a fresh fetch would have been --
+        # there's nowhere else to recover that text from later.
+        if release_notes_result is not None and release_notes_result.get("owner") and release_notes_result.get("repo"):
+            # Stored keyed by whichever version a reopen will actually ask
+            # for, not always the raw from_version/to_version this result
+            # itself came tagged with -- found by code review, 2026-12-17:
+            # a known add-on's own History reopen (update-manager-panel.js's
+            # own _fetchGithubReleaseNotesFallback call) sends
+            # from_version_display/to_version_display when they exist
+            # (same fallback idiom as entry.from_version_display ||
+            # entry.from_version below), which get_from_history's own
+            # _matches then compared against this entry's raw versions --
+            # never equal for exactly the add-ons (Scrypted and friends)
+            # whose display strips a Docker-image-tag suffix the real tag
+            # never had, so the "instant reopen" floor silently missed
+            # every single time for those. `or` falls back to the plain
+            # version when no display override exists (every non-add-on
+            # entity), identical either way.
+            self._release_notes_cache.add_to_history(
+                entity_id,
+                {
+                    **release_notes_result,
+                    "from_version": from_version_display or from_version,
+                    "to_version": to_version_display or to_version,
+                },
+            )
+            release_notes = None
+        else:
+            release_notes = (release_notes_result or {}).get("notes")
         self._entries.append(
             {
                 "entity_id": entity_id,
@@ -389,7 +450,7 @@ class InstallLog:
             )
             if result is None:
                 return False
-            _owner, _repo, notes, _corrected_url = result
+            _owner, _repo, notes, _corrected_url, _degraded = result
             if notes and notes != entry.get("release_notes"):
                 entry["release_notes"] = notes
                 return True

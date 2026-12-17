@@ -6,14 +6,25 @@ the real, confirmed shapes that JS implementation was built against.
 from __future__ import annotations
 
 import importlib.util
+import sys
+import types
 from pathlib import Path
 
-_MODULE_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "custom_components" / "update_manager" / "changelog_trim.py"
-)
-_spec = importlib.util.spec_from_file_location("update_manager_changelog_trim", _MODULE_PATH)
+# changelog_trim.py does `from .semver import strip_version_prefix` (both
+# pure, HA-independent modules, see each one's own docstring), so this needs
+# the same minimal parent package registered in sys.modules as
+# test_hacs_identity.py's own workaround, for that relative import to
+# resolve.
+_PKG_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "update_manager"
+_PKG_NAME = "update_manager_test_pkg_changelog_trim"
+if _PKG_NAME not in sys.modules:
+    _pkg = types.ModuleType(_PKG_NAME)
+    _pkg.__path__ = [str(_PKG_DIR)]
+    sys.modules[_PKG_NAME] = _pkg
+
+_spec = importlib.util.spec_from_file_location(f"{_PKG_NAME}.changelog_trim", _PKG_DIR / "changelog_trim.py")
 changelog_trim = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = changelog_trim
 _spec.loader.exec_module(changelog_trim)
 
 
@@ -77,6 +88,19 @@ class TestTrimChangelogToVersion:
         )
         result = changelog_trim.trim_changelog_to_version(notes, "v3.16.0", "v3.17.0")
         assert result == "## v3.17.0 (2026-05-09)\n\nRelease.\n\n"
+
+    def test_v_prefixed_versions_still_match_headings_without_the_prefix(self):
+        """Real confirmed shape, ha_washdata, 2026-12-16: the entity's own
+        from/to version attributes carry a "v" prefix (matching its GitHub
+        tag names), but its CHANGELOG.md headings don't. An unmatched
+        to_version used to make trim_changelog_to_version return the whole
+        file unchanged, instead of just the one version's own section."""
+        notes = (
+            "## 0.6.3 - 2026-12-15\n\nNewest.\n\n"
+            "## 0.6.2 - 2026-11-27\n\nOlder.\n"
+        )
+        result = changelog_trim.trim_changelog_to_version(notes, "v0.6.2", "v0.6.3")
+        assert result == "## 0.6.3 - 2026-12-15\n\nNewest.\n\n"
 
     def test_downgrade_shows_every_version_given_up_oldest_first(self):
         """A downgrade (from_version newer than to_version) shows every

@@ -13,16 +13,22 @@ of notes), so there's no sensible multi-entity behavior to define.
 
 get_release_notes is built to return exactly what the update-detail
 dialog's own Release notes section shows, not an approximation of it --
-direct user feedback, 2026-09-29 ("het moet exact gelijk zijn aan wat we
-tonen, want daar hebben we veel werk en optimalisaties in zitten"), after
-two earlier passes each still missed a real piece of the dialog's own
-pipeline. Mirrors every step, in the same order:
-  1. Native entity notes if it supports UpdateEntityFeature.RELEASE_NOTES,
-     else its plain release_summary attribute (_fetchNativeReleaseNotes/
-     the dialog's own supportsReleaseNotes branch).
-  2. Falls back to the GitHub-compiled range whenever step 1 has nothing
-     (async_fetch_github_release_notes, already shared with
-     websocket_api.py's own dialog-facing handler).
+that dialog's own pipeline already carries real work and optimizations
+this service must not silently diverge from, confirmed live, 2026-09-29,
+after two earlier passes each still missed a real piece of it. Mirrors
+every step, in the same order:
+  1. The GitHub-compiled range (async_fetch_github_release_notes, already
+     shared with websocket_api.py's own dialog-facing handler) whenever
+     release_url actually points to a real GitHub release -- preferred
+     over native since 2026-12-16: it always covers every release between
+     installed and latest correctly, where a native entity's own notes
+     can be incomplete (issue #24) or have their own third-party quirks
+     (ha_washdata).
+  2. Falls back to native entity notes if it supports
+     UpdateEntityFeature.RELEASE_NOTES, else its plain release_summary
+     attribute (_fetchNativeReleaseNotes/the dialog's own
+     supportsReleaseNotes branch), whenever step 1 has nothing (no
+     release_url, not a GitHub one, a private/deleted repo, rate-limited, ...).
   2b. Still empty after that, one last lookup/range-compile against
       zigpy-ota's own native OTA index (zigbee_ota_release_notes.py, a
       port of the dialog's own final fallback call to
@@ -39,10 +45,10 @@ pipeline. Mirrors every step, in the same order:
   5. Decorates the result (release_notes_decoration.py, a port of
      _decorateReleaseNotes: linkifies #1234/@username references, expands
      :shortcode: emoji), each section decorated against its own repo.
-  6. For Home Assistant Core specifically, resolves the real blog
-     announcement link (async_fetch_core_announcement, already shared with
-     websocket_api.py's own dialog-facing handler) in place of the plain
-     GitHub releases tag link, same as withCoreAnnouncement.
+  6. For whichever project has one (_BLOG_ANNOUNCEMENT_FETCHERS, already
+     shared with websocket_api.py's own dialog-facing handler), resolves
+     the real blog announcement link in place of the plain GitHub
+     releases tag link, same as withCoreAnnouncement.
 An automation gets the identical text (and link) a person would see there,
 not a separately-maintained approximation of it.
 
@@ -76,7 +82,7 @@ from .github_release_notes import parse_release_url
 from .release_notes_decoration import decorate_release_notes, is_supervisor_no_changelog_placeholder
 from .runtime_data import UpdateManagerData
 from .runtime_data import get_data as _get_data
-from .websocket_api import async_fetch_core_announcement, async_fetch_github_release_notes
+from .websocket_api import _BLOG_ANNOUNCEMENT_FETCHERS, async_fetch_github_release_notes
 from .zigbee import device_for_entity
 from .zigbee_ota_index import async_get_zigbee_ota_index
 from .zigbee_ota_release_notes import find_zigbee_ota_release_notes, parse_zigbee_ota_version
@@ -139,13 +145,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
         Neither is guaranteed to actually have anything (confirmed live:
         HACS's own async_release_notes() returns None whenever
         pending_restart is still true, or the installed version isn't in
-        its own published_tags), so the caller falls back to the
-        GitHub-compiled range whenever this comes back empty either way.
-        Found live, 2026-09-27: skipping the RELEASE_NOTES branch entirely
-        returned nothing at all for a Supervisor add-on, which (like every
-        add-on) never sets release_url either, so the GitHub-only fallback
-        had nothing to work with even though the entity's own real release
-        notes were right there.
+        its own published_tags) -- this is now only ever the caller's own
+        fallback, tried once the GitHub-compiled range has nothing (no
+        release_url, not a GitHub one, or that attempt itself came back
+        empty), not the first thing tried. Found live, 2026-09-27: skipping
+        the RELEASE_NOTES branch entirely returned nothing at all for a
+        Supervisor add-on, which (like every add-on) never sets release_url
+        either, so the GitHub-only fallback had nothing to work with even
+        though the entity's own real release notes were right there.
 
         A Supervisor add-on's own update entity does support RELEASE_NOTES
         (confirmed live against hassio's own update.py, 2026-12-08 --
@@ -280,12 +287,29 @@ def async_setup_services(hass: HomeAssistant) -> None:
         if not tag:
             return notes
         upstream_url = f"https://github.com/{found.owner}/{found.repo}/releases/tag/{tag}"
-        # No from_version/to_version here -- a single release's own body,
-        # never a compiled range, same as the dialog's own call.
-        result = await async_fetch_github_release_notes(hass, upstream_url, access_token, None, None)
+        # from_version deliberately left out -- a single release's own body,
+        # never a compiled range, same as the dialog's own call. to_version
+        # passed as `tag` itself, though, not left out too: found by live
+        # report, 2026-12-17 (go2rtc) -- whenever found.tag is None (a bare
+        # releases-listing link, no specific tag named at all), `tag` above
+        # is our own to_version string verbatim, which the add-on/entity
+        # side has no reason to format the same way the upstream project's
+        # own real GitHub tag does (go2rtc's own update entity reports
+        # "1.11.0", upstream's real tag is "v1.11.0") -- passing None, None
+        # here used to go straight to GitHub's own exact-match single-tag
+        # endpoint with that unmatched literal string, a silent 404, nothing
+        # ever appended. Passing it as to_version instead routes through
+        # this same function's own from_version-or-to_version listing path
+        # (websocket_api.py), whose find_release_by_version already strips
+        # either side's "v" prefix before comparing -- the same tolerance
+        # the rest of this pipeline already has, just missing here. A no-op
+        # whenever found.tag was already a real, verbatim-correct tag (the
+        # z2m add-on case this function was originally built from): that
+        # string already matches GitHub's own listing directly either way.
+        result = await async_fetch_github_release_notes(hass, upstream_url, access_token, None, tag)
         if result is None:
             return notes
-        _owner, _repo, upstream_notes, _corrected_url = result
+        _owner, _repo, upstream_notes, _corrected_url, _degraded = result
         if not upstream_notes:
             return notes
         upstream_notes = decorate_release_notes(upstream_notes, found.owner, found.repo)
@@ -324,6 +348,15 @@ def async_setup_services(hass: HomeAssistant) -> None:
         # required field -- see const.py's own ATTR_TO_VERSION comment for
         # why.
         to_version = call.data.get(ATTR_TO_VERSION) or cached["latest_version"]
+        # Fast path: release_notes_prefetch.py already ran this exact call,
+        # in the background, the moment this entity's pending update first
+        # showed up with this exact (from_version, to_version) pair -- see
+        # that module's own docstring. A hit here skips every fetch/trim/
+        # decorate step below entirely, not just the network round-trip,
+        # since this *is* a previous call's own already-fully-built result.
+        cached_result = data.release_notes_cache.get_pending(entity_id, from_version, to_version)
+        if cached_result is not None:
+            return cached_result
         # Used for decoration (both here and in the upstream addendum) --
         # always this entity's own base, cached release_url, never a
         # GitHub-fallback's own corrected_url, exactly what the dialog's
@@ -340,16 +373,37 @@ def async_setup_services(hass: HomeAssistant) -> None:
         owner: str | None = None
         repo: str | None = None
         corrected_url: str | None = None
+        # True whenever GitHub was the applicable source (own is not None)
+        # but this call's own attempt didn't manage to produce a complete,
+        # confident answer (a from_version-requested range that fell back
+        # to a single release, or nothing at all) -- see
+        # async_fetch_github_release_notes's own degraded comment.
+        # release_notes_prefetch.py reads this back off the response below
+        # to retry such a result later instead of caching it as final.
+        # Stays False whenever GitHub was never applicable to begin with
+        # (own is None): there would be nothing different to retry for.
+        degraded = False
         # Explicitly declared here too, same reasoning as owner/repo/
         # corrected_url above: without it, mypy infers notes' own type
         # from wherever it's first assigned below (the if-branch's own
         # narrowed str), not the wider str | None both branches, and the
         # rest of this function, actually need.
         notes: str | None = None
-        main_notes = await _async_main_notes(entity_id)
-        if main_notes:
-            notes = main_notes
-        else:
+        # Prefer GitHub whenever release_url actually points to one (`own`,
+        # computed above): our own compiled range (compile_release_range)
+        # always covers every release between installed and latest
+        # correctly, while a native entity's own notes (HACS, Supervisor,
+        # ...) are third-party and can be incomplete (issue #24: HACS only
+        # ever returns the single latest release once installed falls out
+        # of its own published_tags) or quirky in their own right
+        # (ha_washdata, 2026-12-16: a compiled release's own body restating
+        # its own version as its own internal heading). _async_main_notes
+        # is now only ever a fallback for whenever GitHub has nothing at
+        # all (no release_url, a private/deleted repo, rate-limited, ...),
+        # matching the exact same priority flip made to
+        # update-manager-panel.js's own supportsReleaseNotes branch -- see
+        # this function's own module docstring for why the two must agree.
+        if own is not None:
             # Exactly the same call, with the exact same installed_version
             # -> latest_version range, the update-detail dialog's own
             # release-notes fallback already makes (see
@@ -378,9 +432,20 @@ def async_setup_services(hass: HomeAssistant) -> None:
             result = await async_fetch_github_release_notes(
                 hass, release_url, access_token, github_from_version, github_to_version
             )
-            owner, repo, notes, corrected_url = (None, None, None, None) if result is None else result
-            if not notes:
-                notes = await _async_zigbee_ota_fallback(entity_id, from_version, to_version)
+            if result is not None:
+                owner, repo, notes, corrected_url, degraded = result
+            else:
+                degraded = True
+        if not notes:
+            # owner/repo/corrected_url only ever describe where `notes`
+            # itself actually came from -- reset alongside it so a GitHub
+            # attempt that resolved to nothing doesn't leave stale,
+            # unrelated owner/repo behind once native ends up providing the
+            # real content instead.
+            owner, repo, corrected_url = None, None, None
+            notes = await _async_main_notes(entity_id)
+        if not notes:
+            notes = await _async_zigbee_ota_fallback(entity_id, from_version, to_version)
 
         # Trim -> chase an embedded upstream release -> decorate, same
         # order and same "operates on the undecorated, already-trimmed
@@ -397,18 +462,37 @@ def async_setup_services(hass: HomeAssistant) -> None:
         )
         notes = decorate_release_notes(notes, decorate_owner, decorate_repo)
 
-        # For Home Assistant Core specifically, the real blog announcement
-        # link takes over from the plain GitHub releases tag link, same as
-        # withCoreAnnouncement -- home_assistant_component_for_entity, not
-        # a hardcoded entity_id, so this still matches on an instance whose
-        # registry is still carrying an older unique_id/entity_id scheme
-        # (see that function's own drift comment). Keyed on this entity's
-        # own current latest_version, not `to_version` -- the dialog's own
-        # call does the exact same thing, even when a caller here asks
-        # about a specific, different to_version explicitly.
+        # The real blog announcement link takes over from the plain GitHub
+        # releases tag link, for whichever project _BLOG_ANNOUNCEMENT_FETCHERS
+        # (websocket_api.py) already knows how to fetch one for -- one
+        # generic dispatch, not this service's own separate if/elif
+        # hand-naming each fetcher, found by code review, 2026-12-17: a
+        # third project only needing one new row in that dict would
+        # otherwise still need a second, independent edit here too, with
+        # nothing to catch the two silently drifting apart. Keyed on this
+        # entity's own current latest_version, not `to_version` -- the
+        # dialog's own call does the exact same thing, even when a caller
+        # here asks about a specific, different to_version explicitly.
         final_release_url = corrected_url or release_url
+        # Home Assistant Core specifically is matched by
+        # home_assistant_component_for_entity, not own_owner/own_repo --
+        # an instance whose registry still carries an older unique_id/
+        # entity_id scheme (see that function's own drift comment) can't
+        # be trusted to have parsed a reliable ("home-assistant", "core")
+        # pair from its own release_url the way ESPHome's own entities
+        # always can (there's no fixed, finite set of ESPHome entity_ids/
+        # unique_ids to hardcode the way Core/Supervisor/OS have, every
+        # instance has a different, unpredictable number of them -- see
+        # hacs_identity.py's own _ESPHOME_CHANGELOG_URL_RE comment).
+        # Resolves to the same canonical pair either way, feeding the one
+        # dict lookup below exactly like any other project already does.
         if home_assistant_component_for_entity(hass, entity_id) == "core":
-            announcement = await async_fetch_core_announcement(hass, cached["latest_version"])
+            announcement_owner, announcement_repo = "home-assistant", "core"
+        else:
+            announcement_owner, announcement_repo = own_owner, own_repo
+        fetch_announcement = _BLOG_ANNOUNCEMENT_FETCHERS.get((announcement_owner, announcement_repo))
+        if fetch_announcement is not None:
+            announcement = await fetch_announcement(hass, cached["latest_version"])
             if announcement and announcement.get("url"):
                 final_release_url = announcement["url"]
 
@@ -420,6 +504,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
             "release_url": final_release_url,
             "from_version": from_version,
             "to_version": to_version,
+            # See this function's own `degraded` comment above --
+            # release_notes_prefetch.py's own cache reads this back to
+            # decide whether this result is worth retrying later. Not
+            # read by anything else: the live dialog/automation caller
+            # just gets today's best-effort notes either way, same as
+            # before this field existed.
+            "degraded": degraded,
         }
 
     async def _async_cancel_scheduled_install(call: ServiceCall) -> None:

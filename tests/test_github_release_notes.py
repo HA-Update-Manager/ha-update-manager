@@ -217,3 +217,36 @@ class TestFindReleaseByVersion:
 
     def test_empty_releases_returns_none(self):
         assert github_release_notes.find_release_by_version([], "1.0.0") is None
+
+
+class TestCalendarDotZeroVersionsBetween:
+    def test_real_esphome_case_spanning_one_month_boundary(self):
+        # 2026-12-17 live report: 2026.12.0's own blog-substituted summary
+        # never showed for this exact jump, only 2026.12.1's.
+        assert github_release_notes.calendar_dot_zero_versions_between("2026.11.3", "2026.12.1") == [
+            "2026.11.0",
+            "2026.12.0",
+        ]
+
+    def test_same_month_no_boundary_crossed(self):
+        assert github_release_notes.calendar_dot_zero_versions_between("2026.12.0", "2026.12.3") == ["2026.12.0"]
+
+    def test_multi_month_jump_includes_every_month_between(self):
+        assert github_release_notes.calendar_dot_zero_versions_between("2026.9.4", "2026.12.1") == [
+            "2026.9.0",
+            "2026.10.0",
+            "2026.11.0",
+            "2026.12.0",
+        ]
+
+    def test_year_boundary_crossed(self):
+        assert github_release_notes.calendar_dot_zero_versions_between("2026.12.1", "2027.1.0") == [
+            "2026.12.0",
+            "2027.1.0",
+        ]
+
+    def test_non_calendar_from_version_returns_empty(self):
+        assert github_release_notes.calendar_dot_zero_versions_between("v1.2.3", "2026.12.1") == []
+
+    def test_non_calendar_to_version_returns_empty(self):
+        assert github_release_notes.calendar_dot_zero_versions_between("2026.11.3", "v1.2.3") == []

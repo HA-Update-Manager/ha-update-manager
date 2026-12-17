@@ -22,6 +22,7 @@ from .github_auth import GitHubAuthManager
 from .install_log import InstallLog
 from .install_manager import InstallManager
 from .my_votes import MyVotesManager
+from .release_notes_cache import ReleaseNotesCache
 from .rollout_manager import RolloutManager
 from .staging_skip import StagingSkipManager
 from .voter_stats import VoterStatsManager
@@ -35,6 +36,7 @@ class UpdateManagerData:
     staging_skip_manager: StagingSkipManager
     rollout_manager: RolloutManager
     community_verdict_manager: CommunityVerdictManager
+    release_notes_cache: ReleaseNotesCache
     github_auth_manager: GitHubAuthManager
     my_votes_manager: MyVotesManager
     firmware_version_manager: FirmwareVersionManager
