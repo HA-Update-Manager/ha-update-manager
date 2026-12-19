@@ -30,11 +30,9 @@ every step, in the same order:
      supportsReleaseNotes branch), whenever step 1 has nothing (no
      release_url, not a GitHub one, a private/deleted repo, rate-limited, ...).
   2b. Still empty after that, one last lookup/range-compile against
-      zigpy-ota's own native OTA index (zigbee_ota_release_notes.py, a
-      port of the dialog's own final fallback call to
-      update_manager/zigbee_ota_release_notes; see that module's own
-      docstring for the matching rule, not gated on entity/integration
-      type).
+      zigpy-ota's own native OTA index (zigbee_ota_release_notes.py; see
+      that module's own docstring for the matching rule, not gated on
+      entity/integration type).
   3. Trims whichever of the two actually produced something down to just
      this jump (changelog_trim.py, a port of _trimChangelogToVersion).
   4. Chases exactly one embedded external upstream release reference, if
@@ -45,7 +43,7 @@ every step, in the same order:
   5. Decorates the result (release_notes_decoration.py, a port of
      _decorateReleaseNotes: linkifies #1234/@username references, expands
      :shortcode: emoji), each section decorated against its own repo.
-  6. For whichever project has one (_BLOG_ANNOUNCEMENT_FETCHERS, already
+  6. For whichever project has one (BLOG_ANNOUNCEMENT_FETCHERS, already
      shared with websocket_api.py's own dialog-facing handler), resolves
      the real blog announcement link in place of the plain GitHub
      releases tag link, same as withCoreAnnouncement.
@@ -74,6 +72,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.translation import async_get_translations
 
 from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
+from .blog_announcements import BLOG_ANNOUNCEMENT_FETCHERS
 from .changelog_trim import trim_changelog_to_version
 from .const import ATTR_TO_VERSION, DOMAIN, SERVICE_CANCEL_SCHEDULED_INSTALL, SERVICE_GET_RELEASE_NOTES
 from .coordinator import home_assistant_component_for_entity
@@ -82,7 +81,7 @@ from .github_release_notes import parse_release_url
 from .release_notes_decoration import decorate_release_notes, is_supervisor_no_changelog_placeholder
 from .runtime_data import UpdateManagerData
 from .runtime_data import get_data as _get_data
-from .websocket_api import _BLOG_ANNOUNCEMENT_FETCHERS, async_fetch_github_release_notes
+from .websocket_api import async_fetch_github_release_notes
 from .zigbee import device_for_entity
 from .zigbee_ota_index import async_get_zigbee_ota_index
 from .zigbee_ota_release_notes import find_zigbee_ota_release_notes, parse_zigbee_ota_version
@@ -316,15 +315,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
         return f"{notes}\n\n---\n\n**{found.owner}/{found.repo}'s own release notes:**\n\n{upstream_notes}"
 
     async def _async_zigbee_ota_fallback(entity_id: str, from_version: str | None, to_version: str | None) -> str | None:
-        """Mirrors update-manager-panel.js's own final release-notes
-        fallback call (update_manager/zigbee_ota_release_notes) -- matched
-        against zigpy-ota's own native OTA index. See that websocket
-        handler's own docstring, and zigbee_ota_release_notes.py's own
-        module docstring, for the full reasoning (including why this is
-        deliberately not gated on entity/integration type, and how a
-        from_version/to_version range gets compiled). None for anything
-        that isn't a genuine, unambiguous match, same graceful "nothing to
-        add" treatment as every other fallback in this pipeline."""
+        """Last-resort fallback, matched against zigpy-ota's own native OTA
+        index. See zigbee_ota_release_notes.py's own module docstring for
+        the full reasoning (including why this is deliberately not gated
+        on entity/integration type, and how a from_version/to_version
+        range gets compiled). None for anything that isn't a genuine,
+        unambiguous match, same graceful "nothing to add" treatment as
+        every other fallback in this pipeline."""
         device = device_for_entity(hass, entity_id)
         if device is None:
             return None
@@ -463,7 +460,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         notes = decorate_release_notes(notes, decorate_owner, decorate_repo)
 
         # The real blog announcement link takes over from the plain GitHub
-        # releases tag link, for whichever project _BLOG_ANNOUNCEMENT_FETCHERS
+        # releases tag link, for whichever project BLOG_ANNOUNCEMENT_FETCHERS
         # (websocket_api.py) already knows how to fetch one for -- one
         # generic dispatch, not this service's own separate if/elif
         # hand-naming each fetcher, found by code review, 2026-12-17: a
@@ -490,13 +487,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
             announcement_owner, announcement_repo = "home-assistant", "core"
         else:
             announcement_owner, announcement_repo = own_owner, own_repo
-        fetch_announcement = _BLOG_ANNOUNCEMENT_FETCHERS.get((announcement_owner, announcement_repo))
+        fetch_announcement = BLOG_ANNOUNCEMENT_FETCHERS.get((announcement_owner, announcement_repo))
         if fetch_announcement is not None:
             announcement = await fetch_announcement(hass, cached["latest_version"])
             if announcement and announcement.get("url"):
                 final_release_url = announcement["url"]
 
-        return {
+        result = {
             "notes": notes,
             "messages": await _async_release_notes_messages(entity_id),
             "owner": owner,
@@ -512,6 +509,34 @@ def async_setup_services(hass: HomeAssistant) -> None:
             # before this field existed.
             "degraded": degraded,
         }
+        # Written back into the shared pending cache by this one, canonical
+        # pipeline itself, not only by release_notes_prefetch.py's own
+        # background prefetch -- found by /simplify, 2026-12-17:
+        # release_notes_prefetch.py was previously the only writer at all,
+        # even though a live dialog open or an automation's direct call,
+        # on a cache miss (the prefetch hasn't run yet, is in its own
+        # retry cooldown, or a large instance's prefetch queue hasn't
+        # reached this entity yet), does this exact same full fetch and
+        # then threw the result away instead of sharing it with whoever
+        # asks next. Guarded against this call's own to_version override
+        # (install_log.py's own retroactive backfill, for a historical
+        # jump) overwriting this single per-entity slot with a result for
+        # a jump that isn't the entity's actual current pending one.
+        #
+        # Re-read fresh here, not the `cached` snapshot captured at the top
+        # of this function -- found by /code-review, 2026-12-17:
+        # coordinator.py never mutates its own cache[entity_id] dict in
+        # place, it replaces the whole entry with a new one on every
+        # recompute (coordinator.py's own self.cache[entity_id] = {...}),
+        # so `cached` can already be stale by the time this long,
+        # multi-await pipeline above finally finishes -- a superseded or
+        # since-installed entity's own now-live state (or outright absence,
+        # handled by skipping the write entirely below) is what actually
+        # has to gate this, not what was true when this call started.
+        live_cached = data.coordinator.cache.get(entity_id)
+        if live_cached is not None and to_version == live_cached.get("latest_version"):
+            data.release_notes_cache.set_pending(entity_id, result)
+        return result
 
     async def _async_cancel_scheduled_install(call: ServiceCall) -> None:
         data = _data_or_raise()

@@ -63,7 +63,12 @@ _PREFETCH_STAGGER = 0.05
 # two consecutive starts, so a large batch still ends up mostly running
 # concurrently despite the stagger. This is the actual guarantee; the
 # stagger above still helps smooth out the very first instant.
-_MAX_CONCURRENT_PREFETCHES = 5
+# Named for the underlying resource, not this module's own use of it --
+# found by /simplify, 2026-12-17: websocket_api.py's own backfill-missing-
+# releases loop needed the exact same cap for the exact same reason (too
+# many concurrent GitHub requests at once), and had its own unnamed,
+# independently-chosen `Semaphore(5)` before it started importing this.
+_MAX_CONCURRENT_GITHUB_FETCHES = 5
 
 
 class ReleaseNotesPrefetcher:
@@ -76,8 +81,8 @@ class ReleaseNotesPrefetcher:
         # _RETRY_COOLDOWN's own comment. Never persisted, same "lost on
         # restart, harmless" reasoning as the cache itself.
         self._retry_not_before: dict[str, datetime] = {}
-        # See _MAX_CONCURRENT_PREFETCHES's own comment.
-        self._semaphore = asyncio.Semaphore(_MAX_CONCURRENT_PREFETCHES)
+        # See _MAX_CONCURRENT_GITHUB_FETCHES's own comment.
+        self._semaphore = asyncio.Semaphore(_MAX_CONCURRENT_GITHUB_FETCHES)
 
     def async_start(self) -> None:
         self._unsub = self._coordinator.async_add_listener(self._on_recompute)
@@ -133,11 +138,13 @@ class ReleaseNotesPrefetcher:
                     return_response=True,
                 )
             if result is not None:
-                self._cache.set_pending(entity_id, result)
-                # Still shown right away either way (better a best-effort
-                # answer now than an empty loader) -- only whether this
-                # slot stays eligible for a background retry differs, see
-                # _on_recompute's own degraded check above.
+                # services.py's own _async_get_release_notes already wrote
+                # this into the shared cache itself (found by /simplify,
+                # 2026-12-17 -- see that function's own comment) whenever
+                # to_version still matched the entity's current pending
+                # jump by the time it ran; nothing left to do here except
+                # this prefetcher's own retry-scheduling bookkeeping,
+                # which only it needs.
                 if result.get("degraded"):
                     self._retry_not_before[entity_id] = dt_util.utcnow() + _RETRY_COOLDOWN
                 else:

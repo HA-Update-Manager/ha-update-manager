@@ -77,20 +77,15 @@ def post_source_path(blog_path: str) -> str | None:
     return f"source/_posts/{year}-{month}-{day}-{slug}.markdown"
 
 
-def extract_description(post_markdown: str) -> str | None:
-    """The blog post's own frontmatter `description` field -- a short,
-    on-topic, no-jargon summary written by HA's own team specifically for
-    this purpose, confirmed present and double-quoted across every release
-    checked, 2025.1 through 2026.8. Deliberately not the actual prose intro
-    further down the post (after the frontmatter): that's personal, varies
-    wildly in tone by author, and regularly includes unrelated asides
-    (livestream announcements, conference plugs) that have nothing to do
-    with what changed in the release -- confirmed live against both the
-    2026.7 and 2026.8 posts, not assumed. The actual parsing is shared with
-    esphome_blog_notes.py's own identical need (frontmatter_description.py),
-    this wrapper stays so callers keep importing it from the project this
-    docstring's own evidence is about."""
-    return _extract_frontmatter_description(post_markdown)
+# The blog post's own frontmatter `description` field -- a short, on-topic,
+# no-jargon summary written by HA's own team specifically for this purpose
+# (confirmed present and double-quoted across every release checked, 2025.1
+# through 2026.8), deliberately not the actual prose intro further down the
+# post, which is personal and varies wildly in tone by author. Re-exported,
+# not re-wrapped -- found by /simplify, 2026-12-17: this used to be its own
+# one-line pass-through function, identical to esphome_blog_notes.py's own,
+# just to keep both modules' own callers importing it under this name.
+extract_description = _extract_frontmatter_description
 
 
 def find_patch_heading(post_markdown: str, version: str) -> str | None:

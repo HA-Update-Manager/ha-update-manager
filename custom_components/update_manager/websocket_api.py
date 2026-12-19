@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
-from typing import Any, Awaitable, Callable, cast
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 import voluptuous as vol
@@ -64,19 +64,7 @@ from .coordinator import (
     trusted_voters_from_options,
     whitelisted_entities_from_options,
 )
-from .core_blog_notes import (
-    extract_blog_path,
-    extract_description,
-    find_patch_heading,
-    major_minor as core_major_minor,
-    post_source_path,
-    slugify_heading,
-)
-from .esphome_blog_notes import (
-    blog_source_path as esphome_blog_source_path,
-    extract_blog_path as extract_esphome_blog_path,
-    extract_description as extract_esphome_description,
-)
+from .blog_announcements import BLOG_ANNOUNCEMENT_FETCHERS
 from .device_identity import async_spook_blueprint_info, resolve_device_manufacturer_model, resolve_full_identity
 from .github_release_notes import (
     calendar_dot_zero_versions_between,
@@ -89,6 +77,7 @@ from .install_log_retention import DEFAULT_PAGE_POLICY, entries_to_keep_full_not
 from .zigbee import device_for_entity, zigbee2mqtt_device_url
 from .install_manager import auto_install_rules_from_options, failure_reason_for, install_service_data
 from .my_votes import Verdict
+from .release_notes_prefetch import _MAX_CONCURRENT_GITHUB_FETCHES
 from .runtime_data import UpdateManagerData, get_data as _get_data, get_entry as _get_entry
 from .semver import min_ha_version_required, strip_version_prefix
 from .vote_issue_body import REASON_CATEGORIES
@@ -555,12 +544,24 @@ async def async_fetch_github_release_notes(
                     if from_version:
                         selected = select_release_range(releases, from_version, tag)
                         if selected:
-                            sections = await asyncio.gather(
-                                *(
-                                    _async_blog_aware_section(hass, owner, repo, release.get("tag_name", ""), release.get("body"))
-                                    for release in selected
-                                )
-                            )
+                            # Capped the same way, for the same reason, as
+                            # _async_ensure_releases_present's own sibling
+                            # fetch right above -- found by /simplify,
+                            # 2026-12-17: a multi-month-overdue jump can
+                            # feed `selected` just as many entries as that
+                            # other loop, each its own concurrent GitHub-
+                            # raw-content fetch inside _async_blog_aware_
+                            # section, left unguarded while the neighbor
+                            # was already fixed for the identical problem.
+                            section_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_GITHUB_FETCHES)
+
+                            async def _section(release: dict[str, Any]) -> str | None:
+                                async with section_semaphore:
+                                    return await _async_blog_aware_section(
+                                        hass, owner, repo, release.get("tag_name", ""), release.get("body")
+                                    )
+
+                            sections = await asyncio.gather(*(_section(release) for release in selected))
                             sections = [s for s in sections if s]
                             compiled = "\n\n".join(sections)
                             if compiled:
@@ -661,8 +662,13 @@ async def _async_ensure_releases_present(
     # concurrency cap here instead of a start-time stagger: these requests
     # have no natural one-at-a-time loop to space out (they're already
     # gathered together), so bounding how many run at once is the direct
-    # equivalent.
-    semaphore = asyncio.Semaphore(5)
+    # equivalent. Shared constant, not its own independently-chosen literal
+    # -- found by /simplify, 2026-12-17: this used to just be a bare
+    # `Semaphore(5)`, the same number release_notes_prefetch.py's own
+    # _MAX_CONCURRENT_GITHUB_FETCHES already picked for the identical
+    # reason, so tuning one without the other would otherwise silently
+    # drift.
+    semaphore = asyncio.Semaphore(_MAX_CONCURRENT_GITHUB_FETCHES)
 
     async def _fetch(tag: str) -> dict[str, Any] | None:
         async with semaphore:
@@ -694,7 +700,7 @@ async def _async_blog_aware_section(hass: HomeAssistant, owner: str, repo: str, 
     ESPHome's own release-notes link never showed anything but a bare,
     always-current changelog URL, see hacs_identity.py's own
     _ESPHOME_CHANGELOG_URL_RE comment), looked up by (owner, repo) in
-    _BLOG_ANNOUNCEMENT_FETCHERS rather than a per-project bool -- a third
+    BLOG_ANNOUNCEMENT_FETCHERS rather than a per-project bool -- a third
     project needing the same treatment is then one dict entry, not a new
     parameter threaded through every caller. Confirmed live, 2026-08-08,
     that only the short intro sentence belongs here for Core's own .0
@@ -708,7 +714,7 @@ async def _async_blog_aware_section(hass: HomeAssistant, owner: str, repo: str, 
     module, better an unexpected PR list than an empty section. None (no
     heading either) whenever there ends up nothing at all to show, so an
     empty section never contributes a bare heading to the eventual join."""
-    fetch_announcement = _BLOG_ANNOUNCEMENT_FETCHERS.get((owner, repo))
+    fetch_announcement = BLOG_ANNOUNCEMENT_FETCHERS.get((owner, repo))
     if fetch_announcement is not None and strip_version_prefix(tag_name).endswith(".0"):
         announcement = await fetch_announcement(hass, tag_name)
         if announcement and announcement.get("intro"):
@@ -788,127 +794,6 @@ async def _handle_github_release_notes(hass: HomeAssistant, connection: websocke
     )
 
 
-async def _async_fetch_text(hass: HomeAssistant, url: str) -> str | None:
-    """Plain GET, text body, None on anything but a clean 200 -- shared by
-    both fetches async_fetch_core_announcement and async_fetch_esphome_
-    announcement below each need. No authentication: every file this is
-    ever called with lives in a public repo (home-assistant/home-
-    assistant.io, esphome/esphome.io), no rate-limit-sensitive volume
-    expected here (the frontend caches every result, per exact version, in
-    its own existing _releaseNotesCache -- see _fetchBlogAnnouncement's own
-    comment)."""
-    try:
-        async with async_get_clientsession(hass).get(url, timeout=10) as response:
-            if response.status != 200:
-                return None
-            return await response.text()
-    except Exception:
-        return None
-
-
-async def async_fetch_core_announcement(hass: HomeAssistant, latest_version: str) -> dict[str, str | None] | None:
-    """{"url": ..., "intro": ...} for a Core update's own "Open release
-    announcement" link -- see core_blog_notes.py's own module docstring for
-    the two-file fetch this does (home-assistant/home-assistant.io's own
-    changelog file, then the blog post it points at). url always has a
-    patch-specific anchor appended once past .0 (e.g. "#202671---july-3"
-    for 2026.7.1); intro is the blog's own frontmatter description, only
-    for a genuine .0 release -- a patch's own "Patch releases" section is
-    just a bare bug-fix list, the same content the GitHub release notes
-    fetch above already shows, so there's nothing extra worth surfacing
-    from the blog post itself for a patch, it would just duplicate that.
-
-    None on any failure (network error, unexpected status, expected content
-    not found in either file) -- callers fall back to the plain GitHub
-    releases tag link (corrected_release_url) instead, never show a
-    broken/guessed URL."""
-    version = strip_version_prefix(latest_version)
-    changelog_url = (
-        "https://raw.githubusercontent.com/home-assistant/home-assistant.io/current/"
-        f"source/changelogs/core-{core_major_minor(version)}.markdown"
-    )
-    changelog_markdown = await _async_fetch_text(hass, changelog_url)
-    if changelog_markdown is None:
-        return None
-    blog_path = extract_blog_path(changelog_markdown)
-    if blog_path is None:
-        return None
-
-    is_dot_zero = version.endswith(".0")
-    intro: str | None = None
-    anchor: str | None = None
-    post_path = post_source_path(blog_path)
-    if post_path is not None:
-        post_url = f"https://raw.githubusercontent.com/home-assistant/home-assistant.io/current/{post_path}"
-        post_markdown = await _async_fetch_text(hass, post_url)
-        if post_markdown is not None:
-            if is_dot_zero:
-                intro = extract_description(post_markdown)
-            else:
-                heading = find_patch_heading(post_markdown, version)
-                if heading is not None:
-                    anchor = slugify_heading(heading)
-
-    url = f"https://www.home-assistant.io{blog_path}"
-    if anchor:
-        url = f"{url}#{anchor}"
-    return {"url": url, "intro": intro}
-
-
-async def async_fetch_esphome_announcement(hass: HomeAssistant, latest_version: str) -> dict[str, str | None] | None:
-    """{"url": ..., "intro": ...} for an ESPHome update's own "Open release
-    announcement" link override -- see esphome_blog_notes.py's own module
-    docstring for the two-file fetch this does (esphome/esphome.io's own
-    changelog file, then the blog post it links to). Only ever meaningful
-    for a genuine monthly ".0" release: a patch release's own changelog
-    file links no blog post at all (extract_blog_path returns None, unlike
-    Core's own changelog file, which is shared by a whole month's patches
-    and always has the link) -- None for those, same as any other fetch
-    failure, callers fall back to the plain GitHub releases tag link
-    (hacs_identity.py's own corrected_release_url) instead.
-
-    No patch-anchor concept here (unlike async_fetch_core_announcement's
-    own anchor handling): ESPHome has its own separate changelog file per
-    patch release, so there's never a reason to link into the *middle* of
-    a monthly blog post the way a Core patch does -- every ESPHome version
-    this function is ever called for is itself the exact ".0" the matched
-    blog post is entirely about.
-
-    None on any failure (network error, unexpected status, expected
-    content not found in either file) -- callers fall back to the plain
-    GitHub releases tag link instead, never show a broken/guessed URL."""
-    version = strip_version_prefix(latest_version)
-    changelog_url = (
-        "https://raw.githubusercontent.com/esphome/esphome.io/current/"
-        f"src/content/docs/changelog/{version}.mdx"
-    )
-    changelog_markdown = await _async_fetch_text(hass, changelog_url)
-    if changelog_markdown is None:
-        return None
-    blog_path = extract_esphome_blog_path(changelog_markdown)
-    if blog_path is None:
-        return None
-    post_url = f"https://raw.githubusercontent.com/esphome/esphome.io/current/{esphome_blog_source_path(blog_path)}"
-    post_markdown = await _async_fetch_text(hass, post_url)
-    intro = extract_esphome_description(post_markdown) if post_markdown is not None else None
-    return {"url": f"https://esphome.io{blog_path}", "intro": intro}
-
-
-# Looked up by (owner, repo) from both _async_blog_aware_section and
-# _handle_blog_announcement below -- see that first function's own
-# docstring for why this is a dict, not a bool threaded through every
-# caller. A third project needing this same treatment is then one entry
-# here, not a new websocket handler/JS method pair too -- found by
-# /simplify, 2026-12-17: the Core/ESPHome announcement link override used
-# to have its own separate handler+JS method each, duplicating everything
-# but the one line that actually mattered (which fetcher to call), even
-# though this exact dict already existed to avoid precisely that.
-_BLOG_ANNOUNCEMENT_FETCHERS: dict[tuple[str, str], Callable[[HomeAssistant, str], Awaitable[dict[str, str | None] | None]]] = {
-    ("home-assistant", "core"): async_fetch_core_announcement,
-    ("esphome", "esphome"): async_fetch_esphome_announcement,
-}
-
-
 @websocket_api.require_admin
 @websocket_api.async_response
 @websocket_api.websocket_command(
@@ -922,11 +807,11 @@ _BLOG_ANNOUNCEMENT_FETCHERS: dict[tuple[str, str], Callable[[HomeAssistant, str]
 async def _handle_blog_announcement(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """The one project-agnostic replacement for the former
     _handle_core_announcement/_handle_esphome_announcement pair -- see
-    _BLOG_ANNOUNCEMENT_FETCHERS' own comment. None's own "nothing to show"
+    BLOG_ANNOUNCEMENT_FETCHERS' own comment. None's own "nothing to show"
     shape returned both when (owner, repo) isn't a known project at all,
     and when its own fetcher ran but found nothing -- same graceful
     treatment either way, the frontend never needs to tell the two apart."""
-    fetch_announcement = _BLOG_ANNOUNCEMENT_FETCHERS.get((msg["owner"], msg["repo"]))
+    fetch_announcement = BLOG_ANNOUNCEMENT_FETCHERS.get((msg["owner"], msg["repo"]))
     result = await fetch_announcement(hass, msg["latest_version"]) if fetch_announcement is not None else None
     connection.send_result(msg["id"], result if result is not None else {"url": None, "intro": None})
 

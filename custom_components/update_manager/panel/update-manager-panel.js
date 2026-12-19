@@ -300,6 +300,12 @@ const VOTE_NUDGE_SCAN_LIMIT = 10;
 // further reveal is, reusing whatever's already in memory first.
 const HISTORY_RENDER_PAGE_SIZE = 50;
 
+// Milliseconds between each staggered device-identity/community-
+// identifiable warm call in _loadAll's own warming loops below, same
+// "stay gentle" reasoning as the backend's own equivalent staggers --
+// named, not three independent `20`s, found by /simplify, 2026-12-17.
+const WARM_STAGGER_MS = 20;
+
 // Module-level, not this._voteNudge* on the instance -- direct user
 // feedback, found live: navigating away to another panel and back still
 // showed the loader again. HA's own panel loader doesn't guarantee the
@@ -1260,7 +1266,7 @@ function _isPrereleaseVersion(version) {
   return !!match && _PRERELEASE_KEYWORDS.has(match[0]);
 }
 
-// Mirrors websocket_api.py's own _BLOG_ANNOUNCEMENT_FETCHERS dict keys --
+// Mirrors blog_announcements.py's own BLOG_ANNOUNCEMENT_FETCHERS dict keys --
 // this side only needs to know which (owner, repo) pairs are worth asking
 // about at all (see _fetchBlogAnnouncement's own comment for why), not how
 // to fetch for them, so a Set of keys is enough.
@@ -2799,12 +2805,25 @@ async function _fetchCommunityVerdict(hass, entityId, version) {
 // correct in place later, this was the one with nothing to show instead
 // of simply nothing yet, so it visibly popped into existence instead of
 // just updating its own counts.
+// Built on _makeCachedResolver, not its own bespoke has()-then-fetch --
+// found by /simplify, 2026-12-17: the hand-rolled version above had no
+// pending-call dedup (unlike every other resolver built on that factory),
+// so two warm calls for the same (entityId, version) landing before the
+// first's own fetch settled (e.g. two _loadAll refreshes close together)
+// fired a second, redundant websocket call for a result already in flight.
 const _communityIdentifiableCache = new Map();
-async function _warmCommunityIdentifiable(hass, entityId, version) {
-  const key = `${entityId}::${version}`;
-  if (_communityIdentifiableCache.has(key)) return;
-  const live = await _fetchCommunityVerdict(hass, entityId, version);
-  _communityIdentifiableCache.set(key, !!(live && live.identifiable));
+const _communityIdentifiablePending = new Map();
+const _resolveCommunityIdentifiableCached = _makeCachedResolver({
+  cache: _communityIdentifiableCache,
+  pending: _communityIdentifiablePending,
+  fetch: (hass, key) => {
+    const [entityId, version] = key.split("::");
+    return _fetchCommunityVerdict(hass, entityId, version).then((live) => !!(live && live.identifiable));
+  },
+  fireOnNull: true,
+});
+function _warmCommunityIdentifiable(hass, entityId, version) {
+  _resolveCommunityIdentifiableCached(hass, `${entityId}::${version}`);
 }
 
 // The dialog header's own manufacturer/model line, between the name and
@@ -3562,12 +3581,12 @@ class UpdateManagerPanel extends HTMLElement {
       // prefetch.py's own _PREFETCH_STAGGER were introduced in this same
       // session specifically to avoid on the backend side.
       this._updates.forEach((u, index) => {
-        setTimeout(() => _resolveDeviceIdentity(this._hass, u.entity_id), index * 20);
+        setTimeout(() => _resolveDeviceIdentity(this._hass, u.entity_id), index * WARM_STAGGER_MS);
         // Same staggered warming, for _communityIdentifiableCache above --
         // see that cache's own comment for why only this one field is
         // safe to warm ahead of time.
         if (u.latest_version && u.installed_version) {
-          setTimeout(() => _warmCommunityIdentifiable(this._hass, u.entity_id, u.latest_version), index * 20);
+          setTimeout(() => _warmCommunityIdentifiable(this._hass, u.entity_id, u.latest_version), index * WARM_STAGGER_MS);
         }
       });
       // Same warming, for every entity the History tab can open a dialog
@@ -3587,7 +3606,7 @@ class UpdateManagerPanel extends HTMLElement {
         (id) => !warmedEntityIds.has(id)
       );
       historyOnlyEntityIds.forEach((entityId, index) => {
-        setTimeout(() => _resolveDeviceIdentity(this._hass, entityId), (this._updates.length + index) * 20);
+        setTimeout(() => _resolveDeviceIdentity(this._hass, entityId), (this._updates.length + index) * WARM_STAGGER_MS);
       });
       // Stamped once, right here, not recomputed from Date.now() wherever
       // remaining_seconds is displayed (statusText/timerBadge/
@@ -3962,11 +3981,11 @@ class UpdateManagerPanel extends HTMLElement {
   }
 
   // Same cache, a "blog" key prefix so it can never collide with this
-  // method's own "github"/"native" siblings -- see websocket_api.py's own
-  // _BLOG_ANNOUNCEMENT_FETCHERS for what this actually fetches per project
-  // (home-assistant.io's own release-notes blog for Core, esphome.io's own
-  // for ESPHome -- never GitHub). Used to override that update's own "Open
-  // release announcement" link in History's own per-entry section further
+  // method's own "github"/"native" siblings -- see blog_announcements.py's
+  // own BLOG_ANNOUNCEMENT_FETCHERS for what this actually fetches per
+  // project (home-assistant.io's own release-notes blog for Core,
+  // esphome.io's own for ESPHome -- never GitHub). Used to override that
+  // update's own "Open release announcement" link in History's own per-entry section further
   // down this file, gated on owner/repo rather than entity_id (see that
   // section's own comment) -- the pending-update dialog's own link
   // override now comes from get_release_notes itself, services.py's own
@@ -3981,7 +4000,7 @@ class UpdateManagerPanel extends HTMLElement {
   // One project-agnostic method, not a separate one per project (used to
   // be _fetchCoreAnnouncement/_fetchEsphomeAnnouncement, identical but for
   // the cache-key prefix and the websocket `type`) -- found by /simplify,
-  // 2026-12-17: the backend's own _BLOG_ANNOUNCEMENT_FETCHERS dict already
+  // 2026-12-17: the backend's own BLOG_ANNOUNCEMENT_FETCHERS dict already
   // makes a third project a one-line addition there; this side needed the
   // same treatment instead of a third copy-pasted method.
   async _fetchBlogAnnouncement(owner, repo, latestVersion) {
@@ -4437,6 +4456,13 @@ class UpdateManagerPanel extends HTMLElement {
         this._dialogScrollGuardStop();
         this._dialogScrollGuardStop = null;
       }
+      // Both close over _openDetailDialog's own local scope (the entries
+      // array, the built DOM nodes, ...) -- found by /simplify,
+      // 2026-12-17: left set, they kept all of that reachable from this
+      // long-lived panel instance for as long as the dialog stayed
+      // closed, not just while it was open.
+      this._dialogApplyScroll = null;
+      this._dialogDefaultExpandedReady = null;
     });
     this.shadowRoot.appendChild(dialog);
     this._dialogEl = dialog;
@@ -9048,10 +9074,32 @@ class UpdateManagerPanel extends HTMLElement {
       this._dialogScrollGuardStop = () => {
         scrollGuardActive = false;
       };
+      // Bounded, not left to run for as long as runScrollRestore takes to
+      // fire -- found by /simplify, 2026-12-17: that correction's own
+      // timing is tied to defaultExpandedReadyPromise, a real network
+      // fetch with no timeout of its own (unlike the MutationObserver
+      // mechanism this guard replaced, which had its own hard timeout),
+      // so a stalled fetch used to mean this ran at 60fps indefinitely.
+      // 30s, not the far shorter window wa-drawer's own quirk actually
+      // needs (confirmed live to settle within a single frame of open) --
+      // found by /code-review, 2026-12-17: runScrollRestore's own final
+      // correction only fires once that fetch resolves, with nothing in
+      // between to re-catch a scroll position disturbed after a short
+      // deadline already expired, on a slow or rate-limited connection.
+      // This only has to bound a genuinely stuck case (which would be a
+      // bug elsewhere), never a merely slow one.
+      const guardDeadline = performance.now() + 30000;
+      // Resolved once, not re-queried through two shadow roots on every
+      // single frame -- found by /simplify, 2026-12-17: this reused
+      // dialog's own container doesn't change identity for the lifetime
+      // of this loop, only re-resolved below if it wasn't available the
+      // very first time (the synchronous reset just above already found
+      // it in every observed run; this is just a safety net for that).
+      let guardEl = this._dialogScrollContainer();
       const guardLoop = () => {
-        if (!scrollGuardActive) return;
-        const el = this._dialogScrollContainer();
-        if (el && el.scrollTop !== restoreScrollTop) el.scrollTop = restoreScrollTop;
+        if (!scrollGuardActive || performance.now() > guardDeadline) return;
+        if (!guardEl) guardEl = this._dialogScrollContainer();
+        if (guardEl && guardEl.scrollTop !== restoreScrollTop) guardEl.scrollTop = restoreScrollTop;
         requestAnimationFrame(guardLoop);
       };
       requestAnimationFrame(guardLoop);

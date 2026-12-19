@@ -66,15 +66,10 @@ def blog_source_path(blog_path: str) -> str:
     return f"src/content/docs{blog_path.rstrip('/')}.mdx"
 
 
-def extract_description(post_markdown: str) -> str | None:
-    """The blog post's own frontmatter `description` field -- a short,
-    on-topic, release-specific summary written by ESPHome's own team,
-    confirmed present and double-quoted across 2026.10/2026.11/2026.12's
-    own posts, each naming that release's actual headline changes (not a
-    generic placeholder, unlike the changelog file's own frontmatter
-    `description`, which is just "Changelog for ESPHome {version}." on
-    every single release -- that one is never used for this). The actual
-    parsing is shared with core_blog_notes.py's own identical need
-    (frontmatter_description.py), this wrapper stays so callers keep
-    importing it from the project this docstring's own evidence is about."""
-    return _extract_frontmatter_description(post_markdown)
+# The blog post's own frontmatter `description` field -- a short, on-topic,
+# release-specific summary written by ESPHome's own team, confirmed present
+# and double-quoted across 2026.10/2026.11/2026.12's own posts (not the
+# changelog file's own generic frontmatter `description`, never used for
+# this). Re-exported, not re-wrapped -- see core_blog_notes.py's own
+# matching comment for why.
+extract_description = _extract_frontmatter_description

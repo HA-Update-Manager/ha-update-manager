@@ -7,7 +7,11 @@ beneficiary today (confirmed against its real source, lib/extension/
 homeassistant.ts: it never surfaces its own OTA check's release_notes/source
 fields through the generic MQTT update entity, only latest_version/
 installed_version), but nothing here is Zigbee2MQTT-specific -- see
-websocket_api.py's own call site for the full reasoning.
+services.py's own _async_zigbee_ota_fallback for the full reasoning (the
+sole caller of find_zigbee_ota_release_notes below; this used to also be
+called from a dedicated websocket_api.py handler, removed once the
+update-detail dialog stopped running its own release-notes fallback logic
+in JS at all).
 
 Deliberately conservative about *which* entries this is willing to show at
 all, even though it now also compiles a range (every real firmware version
@@ -50,10 +54,10 @@ from typing import Any, NamedTuple
 def parse_zigbee_ota_version(value: Any) -> int | None:
     """value as an int, or None whenever it isn't one (missing, or a
     non-Zigbee-OTA entity's own version string, e.g. a semver) -- shared
-    by both real callers (websocket_api.py's own
-    _handle_zigbee_ota_release_notes, services.py's own
-    _async_zigbee_ota_fallback), found by /simplify review: each had
-    defined its own identical local helper for exactly this."""
+    by every real caller (services.py's own _async_zigbee_ota_fallback,
+    coordinator.py, firmware_version_discovery.py), found by /simplify
+    review: each had defined its own identical local helper for exactly
+    this."""
     try:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
