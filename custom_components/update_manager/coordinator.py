@@ -63,6 +63,9 @@ _LAST_INSTALLED_STORAGE_KEY = f"{DOMAIN}_last_installed_version"
 _FORCE_READY_STORAGE_VERSION = 1
 _FORCE_READY_STORAGE_KEY = f"{DOMAIN}_force_ready"
 
+_VERSION_FIRST_SEEN_STORAGE_VERSION = 1
+_VERSION_FIRST_SEEN_STORAGE_KEY = f"{DOMAIN}_version_first_seen"
+
 # One-shot wait after an install completes, before checking whether its
 # device's own sw_version has caught up -- a Zigbee2MQTT-managed device
 # typically only reports its freshly-installed firmware's real version
@@ -609,6 +612,31 @@ class UpdateManagerCoordinator:
         self._last_installed_store: Store[dict[str, str]] = Store(
             hass, _LAST_INSTALLED_STORAGE_VERSION, _LAST_INSTALLED_STORAGE_KEY
         )
+        # entity_id -> {version_string: iso_timestamp}: the permanent,
+        # never-overwritten moment each distinct version value (installed_
+        # version or latest_version alike, same table either way -- a
+        # version string means the same thing regardless of which
+        # attribute happened to report it) was first observed for this
+        # entity. Unlike self._available_since/self._last_installed_version
+        # above (both a single *current* value, overwritten on every
+        # change, so a noisy/out-of-order post-restart reading can corrupt
+        # what they believe "now" is), a version already on record here
+        # never changes again -- answering "since when has version X been
+        # available" is then a plain, idempotent lookup, immune to
+        # whatever order or how many times X gets reported afterward. See
+        # _version_first_seen_at's own docstring for how this is read/
+        # written, and issue #27's own history for why this exists:
+        # self._available_since could get its own anchor wiped by a false
+        # "an install just happened" belief during the startup grace
+        # window (_check_and_advance_installed_baseline's own retroactive
+        # detection has known gaps there), which this sidesteps entirely
+        # for the one thing that must never depend on install detection at
+        # all -- since-when-available, unlike was-this-installed, has
+        # nothing to do with installed_version in the first place.
+        self._version_first_seen: dict[str, dict[str, str]] = {}
+        self._version_first_seen_store: Store[dict[str, dict[str, str]]] = Store(
+            hass, _VERSION_FIRST_SEEN_STORAGE_VERSION, _VERSION_FIRST_SEEN_STORAGE_KEY
+        )
         # Set once, at the top of async_start; see _within_startup_grace's
         # own docstring for what this gates. In-memory only, deliberately
         # never persisted: it means "since this specific process started",
@@ -736,13 +764,15 @@ class UpdateManagerCoordinator:
     async def async_start(self) -> None:
         # Gathered, not sequential awaits -- fully independent Store reads,
         # found by code review, 2026-07-27.
-        available_since, last_installed_version, force_ready = await asyncio.gather(
+        available_since, last_installed_version, force_ready, version_first_seen = await asyncio.gather(
             self._available_since_store.async_load(),
             self._last_installed_store.async_load(),
             self._force_ready_store.async_load(),
+            self._version_first_seen_store.async_load(),
         )
         self._available_since = _migrate_entity_id_keys_to_unique_id(self.hass, available_since or {})
         self._last_installed_version = _migrate_entity_id_keys_to_unique_id(self.hass, last_installed_version or {})
+        self._version_first_seen = _migrate_entity_id_keys_to_unique_id(self.hass, version_first_seen or {})
         # Only armed for a genuine Home Assistant restart, not an integration
         # reload while HA itself was already running (hass.state is only
         # ever CoreState.starting/not_running for a config entry's own
@@ -913,6 +943,12 @@ class UpdateManagerCoordinator:
         if not new_installed or new_installed == _PLACEHOLDER_INSTALLED_VERSION:
             return True
         key = self._stable_key(entity_id)
+        # Unconditional, regardless of retroactive/grace-window status
+        # below -- idempotent bookkeeping only (see self._version_first_seen's
+        # own comment), nothing here to second-guess.
+        if new_installed not in self._version_first_seen.setdefault(key, {}):
+            self._version_first_seen[key][new_installed] = dt_util.utcnow().isoformat()
+            self._version_first_seen_store.async_delay_save(lambda: self._version_first_seen, 1.0)
         old_installed = self._last_installed_version.get(key)
         if old_installed and old_installed != _PLACEHOLDER_INSTALLED_VERSION and old_installed != new_installed:
             if (
@@ -977,7 +1013,23 @@ class UpdateManagerCoordinator:
             # getting its own full wait period (a real Core update showing
             # "Update available: November 24" for 2026.12.0, a date from
             # *before* 2026.11.3 was even installed on November 28).
-            if self._available_since.pop(key, None) is not None:
+            #
+            # Still gated on `not self._within_startup_grace()` here too --
+            # issue #27, found live, 2026-12-18: this install belief can
+            # itself be wrong during the startup grace window (a live,
+            # non-retroactive event for an entity whose installed_version
+            # is still settling after restart, not yet caught by the
+            # suppression above, which only ever applies to a retroactive
+            # read). Firing the install listeners just above still happens
+            # regardless -- that's a separate concern (History/install
+            # detection) this fix deliberately leaves alone -- but wiping
+            # the one thing that must never depend on install detection at
+            # all (since-when-available) on the strength of a possibly-wrong
+            # belief is never worth it, and version_since's own permanent
+            # per-version record (self._version_first_seen) makes this
+            # pop unnecessary for a false positive anyway: a later correct
+            # read just finds the exact same version still on record.
+            if not self._within_startup_grace() and self._available_since.pop(key, None) is not None:
                 self._available_since_store.async_delay_save(lambda: self._available_since, 1.0)
         if old_installed != new_installed:
             self._last_installed_version[key] = new_installed
@@ -1534,6 +1586,8 @@ class UpdateManagerCoordinator:
                 await self._available_since_store.async_save(self._available_since)
             if self._last_installed_version.pop(key, None) is not None:
                 self._last_installed_store.async_delay_save(lambda: self._last_installed_version, 1.0)
+            if self._version_first_seen.pop(key, None) is not None:
+                self._version_first_seen_store.async_delay_save(lambda: self._version_first_seen, 1.0)
             if self._force_ready.pop(key, None) is not None:
                 await self._force_ready_store.async_save(self._force_ready)
             return
@@ -1665,6 +1719,27 @@ class UpdateManagerCoordinator:
             return
         await self._async_cache_active(entity_id, state, current, latest)
 
+    async def _version_first_seen_at(
+        self, key: str, entity_id: str, version: str, *, fallback: datetime | None = None
+    ) -> datetime:
+        """The permanent moment `version` was first observed for this
+        entity (see self._version_first_seen's own comment) -- a plain
+        dict lookup once recorded, never recomputed or overwritten after
+        that. `fallback`, when given, is used instead of a fresh
+        _async_available_since recorder lookup for a version not yet on
+        record -- the caller already has that exact answer in hand from
+        its own lookup moments ago (brand-new entity's `since` itself),
+        so asking Recorder the same question twice would be pure waste."""
+        table = self._version_first_seen.setdefault(key, {})
+        stored = table.get(version)
+        parsed = dt_util.parse_datetime(stored) if stored else None
+        if parsed is not None:
+            return parsed
+        seen_at = fallback if fallback is not None else await _async_available_since(self.hass, entity_id, version)
+        table[version] = seen_at.isoformat()
+        self._version_first_seen_store.async_delay_save(lambda: self._version_first_seen, 1.0)
+        return seen_at
+
     async def _async_get_available_since(
         self, entity_id: str, latest_version: str, size: Size, *, known_prerelease: bool = False
     ) -> AvailableSince:
@@ -1699,7 +1774,12 @@ class UpdateManagerCoordinator:
         kept separate from the anchor so a patch-level follow-up that keeps
         the original anchor (the issue #17 fix itself) doesn't also make the
         frontend show that older anchor date next to a newer version it was
-        never actually true of."""
+        never actually true of. Backed by self._version_first_seen (see
+        _version_first_seen_at), a permanent per-version record never
+        reset by anything happening on the installed_version side -- issue
+        #27, found live, 2026-12-18: whether this exact version has ever
+        been installed has nothing to do with since-when-available, so
+        that answer must never depend on install detection at all."""
         key = self._stable_key(entity_id)
         record = self._available_since.get(key)
         if record is not None:
@@ -1725,13 +1805,13 @@ class UpdateManagerCoordinator:
                     # exactly the issue #17 regression this method's own
                     # docstring exists to prevent).
                     new_max_size = stored_max_size if stored_max_size is not None and size_rank(cast(Size, stored_max_size)) >= size_rank(size) else size
-                    if version_changed:
-                        # Only a fresh recorder lookup on an actual version
-                        # change, not every tick: version_since is purely
-                        # display, no staging math depends on its precision.
-                        version_since = await _async_available_since(self.hass, entity_id, latest_version)
-                    else:
-                        version_since = dt_util.parse_datetime(record.get("version_since", "")) or parsed
+                    # Permanent per-version lookup (see
+                    # _version_first_seen_at's own docstring), not a fresh
+                    # recorder call on every version change: once this exact
+                    # version has been seen before (even under a different,
+                    # since-superseded accumulator episode), its own first-
+                    # seen moment never changes again.
+                    version_since = await self._version_first_seen_at(key, entity_id, latest_version)
                     if record.get("version") != latest_version or stored_max_size != new_max_size or record.get("version_since") != version_since.isoformat():
                         record["version"] = latest_version
                         record["max_size"] = new_max_size
@@ -1740,14 +1820,19 @@ class UpdateManagerCoordinator:
                     return AvailableSince(parsed, version_since)
 
         available_since = await _async_available_since(self.hass, entity_id, latest_version)
+        # fallback=available_since: this is already exactly the answer
+        # _version_first_seen_at would otherwise ask Recorder for itself,
+        # for a brand-new entity/version with nothing on record yet -- no
+        # reason to make that same query twice.
+        version_since = await self._version_first_seen_at(key, entity_id, latest_version, fallback=available_since)
         self._available_since[key] = {
             "version": latest_version,
             "since": available_since.isoformat(),
-            "version_since": available_since.isoformat(),
+            "version_since": version_since.isoformat(),
             "max_size": size,
         }
         await self._available_since_store.async_save(self._available_since)
-        return AvailableSince(available_since, available_since)
+        return AvailableSince(available_since, version_since)
 
     async def async_reset_available_since(self, entity_id: str, to_version: str) -> None:
         """Re-anchors to_version's own available_since to right now.

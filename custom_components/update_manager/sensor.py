@@ -50,7 +50,7 @@ async def async_setup_entry(
     async_add_entities(
         [UpdateManagerStatusSensor(config_entry, coordinator, status) for status in STATUSES]
         + [
-            UpdateManagerNeedsManualActionSensor(config_entry, coordinator, rollout_manager),
+            UpdateManagerNeedsManualActionSensor(config_entry, coordinator, rollout_manager, install_manager),
             UpdateManagerPendingInstallsSensor(config_entry, install_manager),
             UpdateManagerFailedInstallsSensor(config_entry, install_manager),
         ]
@@ -126,11 +126,16 @@ class UpdateManagerNeedsManualActionSensor(SensorEntity):
     _attr_translation_key = "needs_manual_action"
 
     def __init__(
-        self, entry: UpdateManagerConfigEntry, coordinator: UpdateManagerCoordinator, rollout_manager: RolloutManager
+        self,
+        entry: UpdateManagerConfigEntry,
+        coordinator: UpdateManagerCoordinator,
+        rollout_manager: RolloutManager,
+        install_manager: InstallManager,
     ) -> None:
         self._entry = entry
         self._coordinator = coordinator
         self._rollout_manager = rollout_manager
+        self._install_manager = install_manager
         self._attr_unique_id = f"{DOMAIN}_needs_manual_action"
         self._attr_device_info = device_info(entry)
         self._refresh_from_coordinator()
@@ -186,16 +191,25 @@ class UpdateManagerNeedsManualActionSensor(SensorEntity):
             # .get()'s own Optional return type was the only reason mypy
             # flagged these three as possibly None.
             if not (self._rollout_manager.is_queued(u["entity_id"]) or self._rollout_manager.is_in_flight(u["entity_id"]))
-            and needs_manual_action(
-                status=u["status"],
-                version_size=u["version_size"],
-                auto_install_excluded=bool(u.get("auto_install_excluded")),
-                trusted_vote=u.get("trusted_vote"),
-                community_problematic_count=(u.get("community_verdict") or {}).get("problematic_count", 0),
-                rules=rules,
-                master_enabled=self._coordinator.master_enabled,
-                auto_install_whitelisted=bool(u.get("auto_install_whitelisted")),
-                native_auto_update=bool(u.get("native_auto_update")),
+            # needs_manual_action alone only reflects the *configured* rules
+            # (size/whitelist/trusted-vote); it has no way to know a version
+            # that was otherwise eligible got its one scheduled install
+            # cancelled afterward (AI safety check, or a plain manual
+            # cancel) -- either way nothing is actually going to install it
+            # now, so it belongs in this bucket too.
+            and (
+                needs_manual_action(
+                    status=u["status"],
+                    version_size=u["version_size"],
+                    auto_install_excluded=bool(u.get("auto_install_excluded")),
+                    trusted_vote=u.get("trusted_vote"),
+                    community_problematic_count=(u.get("community_verdict") or {}).get("problematic_count", 0),
+                    rules=rules,
+                    master_enabled=self._coordinator.master_enabled,
+                    auto_install_whitelisted=bool(u.get("auto_install_whitelisted")),
+                    native_auto_update=bool(u.get("native_auto_update")),
+                )
+                or self._install_manager.is_cancelled(u["entity_id"], u["latest_version"])
             )
         ]
         self._attr_native_value = len(bucket)
