@@ -397,7 +397,26 @@ async def _async_available_since(hass: HomeAssistant, entity_id: str, current_la
             now,
             [entity_id],
             None,  # filters
-            False,  # include_start_time_state
+            # True, not False -- found live, issue #25, 2026-12-17: with this
+            # False, there was no way to tell "every state we got back
+            # happened to already match, because the real transition
+            # predates our query window" apart from "every state we got back
+            # matched because that's genuinely all the history there is"
+            # (entity recorded for less than _HISTORY_LOOKBACK, e.g. just
+            # installed, or an instance whose recorder purge_keep_days is
+            # shorter than it) -- the old code treated both the same,
+            # returning `start` itself (now - 30 days) as a "safe lower
+            # bound" even when there was zero evidence the value was already
+            # true that far back, once reported for a freshly-tracked add-on
+            # whose real release was only 13 days old. True adds one extra
+            # row carrying the real last state before `start`, if one
+            # exists at all -- when it does and it already matches, the loop
+            # below now walks into it and captures its own real (likely
+            # earlier than `start`) timestamp instead of this function
+            # guessing at one; when it doesn't exist, there's nothing to
+            # extrapolate from, so the earliest real state actually seen
+            # becomes the honest answer instead.
+            True,  # include_start_time_state
             False,  # significant_changes_only -- want every value seen, not just the "big" ones
             False,  # minimal_response
             False,  # no_attributes -- need latest_version, unlike previous-state-tracker's lookup
@@ -405,7 +424,6 @@ async def _async_available_since(hass: HomeAssistant, entity_id: str, current_la
         states = result.get(entity_id, [])
 
         available_since = now
-        matched_to_window_start = True
         for state in reversed(states):
             if state.attributes.get("latest_version") == current_latest_version:
                 # last_updated, not last_changed: this is hunting for when
@@ -417,15 +435,7 @@ async def _async_available_since(hass: HomeAssistant, entity_id: str, current_la
                 # much older on-transition's own timestamp.
                 available_since = state.last_updated
             else:
-                matched_to_window_start = False
                 break
-
-        if states and matched_to_window_start:
-            # Matched every record we have, all the way back to the start
-            # of the lookback window -- it's been this value at least that
-            # long, quite possibly longer; `start` is the best lower bound
-            # available, not a claim that it appeared exactly then.
-            return start
         return available_since
     except Exception:
         _LOGGER.debug("Couldn't look up update history for %s", entity_id, exc_info=True)
