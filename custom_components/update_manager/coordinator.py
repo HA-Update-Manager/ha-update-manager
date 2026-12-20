@@ -613,11 +613,14 @@ class UpdateManagerCoordinator:
             hass, _LAST_INSTALLED_STORAGE_VERSION, _LAST_INSTALLED_STORAGE_KEY
         )
         # entity_id -> {version_string: iso_timestamp}: the permanent,
-        # never-overwritten moment each distinct version value (installed_
-        # version or latest_version alike, same table either way -- a
-        # version string means the same thing regardless of which
-        # attribute happened to report it) was first observed for this
-        # entity. Unlike self._available_since/self._last_installed_version
+        # never-overwritten moment each distinct version value was first
+        # observed as this entity's latest_version (a pending update) --
+        # written and read only by _version_first_seen_at below, never by
+        # _check_and_advance_installed_baseline for installed_version
+        # itself (found by /code-review, 2026-12-20: that would have
+        # permanently locked in a guessed "now" instead of a real Recorder
+        # lookup, see that function's own comment). Unlike self._available_since/
+        # self._last_installed_version
         # above (both a single *current* value, overwritten on every
         # change, so a noisy/out-of-order post-restart reading can corrupt
         # what they believe "now" is), a version already on record here
@@ -943,12 +946,25 @@ class UpdateManagerCoordinator:
         if not new_installed or new_installed == _PLACEHOLDER_INSTALLED_VERSION:
             return True
         key = self._stable_key(entity_id)
-        # Unconditional, regardless of retroactive/grace-window status
-        # below -- idempotent bookkeeping only (see self._version_first_seen's
-        # own comment), nothing here to second-guess.
-        if new_installed not in self._version_first_seen.setdefault(key, {}):
-            self._version_first_seen[key][new_installed] = dt_util.utcnow().isoformat()
-            self._version_first_seen_store.async_delay_save(lambda: self._version_first_seen, 1.0)
+        # Deliberately NOT stamping new_installed into self._version_first_seen
+        # here, even though this is exactly where _check_and_advance_installed_
+        # baseline first learns about a version -- found by /code-review,
+        # 2026-12-20: stamping it as dt_util.utcnow() right here (whenever this
+        # baseline check happens to run, which during a startup sweep can be
+        # long after the real-world install moment) would have permanently
+        # locked in that inaccurate guess for this version, pre-empting the
+        # one thing that actually CAN answer it correctly: _version_first_seen_at's
+        # own real Recorder lookup, which only ever runs for a version that's
+        # offered as latest_version (a pending update), never for the one
+        # that's merely installed_version right here. In the normal flow this
+        # table already has an accurate record by the time a version gets
+        # installed (it was pending, hence already recorded, before that).
+        # The one case this mattered (an entity first tracked by Update
+        # Manager while already on some version, never observed pending
+        # first) is better served by leaving this table's entry for that
+        # version simply absent until/unless it's ever later re-offered as
+        # latest_version (e.g. a firmware rollback) -- that later read
+        # correctly falls through to a real Recorder lookup instead.
         old_installed = self._last_installed_version.get(key)
         if old_installed and old_installed != _PLACEHOLDER_INSTALLED_VERSION and old_installed != new_installed:
             if (
