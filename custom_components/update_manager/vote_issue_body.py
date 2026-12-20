@@ -9,7 +9,7 @@ missing v-prefix normalization) that a test would have caught immediately.
 
 Field labels must match community-votes' own `.github/ISSUE_TEMPLATE/vote.yml`
 exactly for every field that Action's own process-vote.yml actually reads
-back out by name (Category, Component, Owner/repo, Manufacturer/model, App
+back out by name (Category, Component, Owner/repo, Manufacturer, Model, App
 slug, From/To version, Verdict, Reason category, Notes, Issue or changelog
 link): that script parses the rendered "### Label" shape a real Issue Form
 submission produces, not a custom API of its own. "Release" is the one
@@ -55,12 +55,18 @@ def build_issue_body(
     notes: str | None,
     link: str | None,
 ) -> str:
-    # One field per category (component / owner_repo / manufacturer_model /
-    # app_slug) filled in, the rest "_No response_", same as a real Issue
-    # Form submission where the other categories' fields were simply never
-    # shown/touched. "Manufacturer/model" is a single field, already in
-    # "manufacturer/model" format on ResolvedIdentity itself (verified
-    # against community-votes' own vote.yml).
+    # One field per category (component / owner_repo / device_manufacturer+
+    # device_model / app_slug) filled in, the rest "_No response_", same as
+    # a real Issue Form submission where the other categories' fields were
+    # simply never shown/touched. Manufacturer and model are two separate
+    # fields here, matching community-votes' own vote.yml -- found live,
+    # 2026-12-20: that repo used to have one combined "Manufacturer/model"
+    # field, split on "/" on arrival and rejected unless exactly 2 parts
+    # came out, which silently rejected every vote for a device whose own
+    # model name contains a slash (several real Philips Hue bulbs do, e.g.
+    # "Hue white and color ambiance E26/E27/E14"). Sending the two
+    # separately here means there's nothing left to split on that side at
+    # all, for any model name.
     #
     # "Release" (added 2026-08-01) is the one field here with no counterpart
     # in community-votes' own vote.yml, safe to add anyway -- verified
@@ -89,7 +95,8 @@ def build_issue_body(
             _field("Category", identity.category),
             _field("Component", identity.component),
             _field("Owner/repo", identity.owner_repo or identity.blueprint_identity),
-            _field("Manufacturer/model", identity.manufacturer_model),
+            _field("Manufacturer", identity.device_manufacturer),
+            _field("Model", identity.device_model),
             _field("App slug", identity.app_slug),
             _field("From version", identity.from_version),
             _field("To version", identity.to_version),

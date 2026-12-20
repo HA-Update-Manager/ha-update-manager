@@ -157,11 +157,22 @@ class ResolvedIdentity(NamedTuple):
     (community_vote.py, needs the individual fields to build a vote's issue
     body) need, computed once instead of twice. Exactly one of component/
     owner_repo/manufacturer_model/app_slug is set, matching which category
-    this identity is. manufacturer_model is already the joined "manufacturer/
-    model" string (found by review: every consumer -- to_version_path below,
-    vote_issue_body.py's own "Manufacturer/model" field -- immediately
-    joined the two, keeping them as separate fields just duplicated that
-    join).
+    this identity is. manufacturer_model is the joined "manufacturer/model"
+    string, used by to_version_path below to build this identity's storage
+    path -- a literal slash inside device_model itself (several real
+    Philips Hue bulbs have one, e.g. "Hue white and color ambiance
+    E26/E27/E14") is harmless there, just one more path segment, same as
+    community-votes' own process-vote.yml writes it. device_manufacturer/
+    device_model are kept as their own separate fields alongside it
+    (not reconstructed by splitting manufacturer_model back apart, which
+    would reintroduce exactly that same ambiguity) because vote_issue_
+    body.py's "Manufacturer"/"Model" fields need the two individually --
+    found live, 2026-12-20, issue in community-votes: that repo's own
+    vote.yml used to have one combined "Manufacturer/model" field, split
+    on "/" and rejected unless exactly 2 parts came out, which silently
+    rejected every vote for a model name containing its own slash. Now two
+    separate fields on both sides, so there's nothing left to split there
+    at all.
 
     A vote/verdict is identified by the exact version jump (from_version ->
     to_version), not the destination version alone (changed 2026-07-24,
@@ -181,6 +192,8 @@ class ResolvedIdentity(NamedTuple):
     component: str | None = None
     owner_repo: str | None = None
     manufacturer_model: str | None = None
+    device_manufacturer: str | None = None
+    device_model: str | None = None
     app_slug: str | None = None
     # "owner/repo/path/to/file.yaml": blueprint category only. Kept as one
     # joined string, not separate owner/repo/path fields, since nothing else
@@ -345,6 +358,8 @@ def resolve_identity(
             strip_version_prefix(latest_version),
             from_version,
             manufacturer_model=f"{device_manufacturer}/{device_model}",
+            device_manufacturer=device_manufacturer,
+            device_model=device_model,
         )
 
     if app_slug is not None:

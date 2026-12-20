@@ -39,7 +39,8 @@ class TestBuildIssueBody:
             "### Category\n\nhacs\n\n"
             "### Component\n\n_No response_\n\n"
             "### Owner/repo\n\nowner/repo\n\n"
-            "### Manufacturer/model\n\n_No response_\n\n"
+            "### Manufacturer\n\n_No response_\n\n"
+            "### Model\n\n_No response_\n\n"
             "### App slug\n\n_No response_\n\n"
             "### From version\n\n1.0.0\n\n"
             "### To version\n\n1.2.3\n\n"
@@ -68,23 +69,47 @@ class TestBuildIssueBody:
         assert "### Component\n\ncore\n" in body
         assert "### Owner/repo\n\n_No response_\n" in body
 
-    def test_device_vote_fills_manufacturer_model_joined(self):
-        # Verified against community-votes' own vote.yml: a single
-        # "manufacturer/model" field, not two separate ones.
+    def test_device_vote_fills_manufacturer_and_model_separately(self):
+        # Verified against community-votes' own vote.yml: two separate
+        # fields, not one combined "manufacturer/model" field -- a model
+        # name can contain its own slash (several real Philips Hue bulbs
+        # do), which a combined field can't represent unambiguously.
         identity = hacs_identity.ResolvedIdentity(
-            "devices", "1.0.4", "1.0.3", manufacturer_model="IKEA of Sweden/TRADFRI bulb E27"
+            "devices",
+            "1.0.4",
+            "1.0.3",
+            manufacturer_model="IKEA of Sweden/TRADFRI bulb E27",
+            device_manufacturer="IKEA of Sweden",
+            device_model="TRADFRI bulb E27",
         )
         body = vote_issue_body.build_issue_body(identity, "healthy", None, None, None)
-        assert "### Manufacturer/model\n\nIKEA of Sweden/TRADFRI bulb E27\n" in body
+        assert "### Manufacturer\n\nIKEA of Sweden\n" in body
+        assert "### Model\n\nTRADFRI bulb E27\n" in body
         assert "### Component\n\n_No response_\n" in body
         assert "### Owner/repo\n\n_No response_\n" in body
         assert "### App slug\n\n_No response_\n" in body
+
+    def test_device_vote_with_slash_in_model_name(self):
+        # The real-world case this split exists for: Philips names several
+        # Hue bulbs with a model string that itself contains slashes.
+        identity = hacs_identity.ResolvedIdentity(
+            "devices",
+            "2.0.0",
+            "1.0.0",
+            manufacturer_model="Philips/Hue white and color ambiance E26/E27/E14",
+            device_manufacturer="Philips",
+            device_model="Hue white and color ambiance E26/E27/E14",
+        )
+        body = vote_issue_body.build_issue_body(identity, "healthy", None, None, None)
+        assert "### Manufacturer\n\nPhilips\n" in body
+        assert "### Model\n\nHue white and color ambiance E26/E27/E14\n" in body
 
     def test_app_vote_fills_app_slug(self):
         identity = hacs_identity.ResolvedIdentity("apps", "6.5.0", "6.4.0", app_slug="core_mosquitto")
         body = vote_issue_body.build_issue_body(identity, "healthy", None, None, None)
         assert "### App slug\n\ncore_mosquitto\n" in body
-        assert "### Manufacturer/model\n\n_No response_\n" in body
+        assert "### Manufacturer\n\n_No response_\n" in body
+        assert "### Model\n\n_No response_\n" in body
 
     def test_hacs_vote_with_release_url_fills_release_field(self):
         identity = hacs_identity.ResolvedIdentity(
