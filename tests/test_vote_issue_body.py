@@ -78,7 +78,6 @@ class TestBuildIssueBody:
             "devices",
             "1.0.4",
             "1.0.3",
-            manufacturer_model="IKEA of Sweden/TRADFRI bulb E27",
             device_manufacturer="IKEA of Sweden",
             device_model="TRADFRI bulb E27",
         )
@@ -96,7 +95,6 @@ class TestBuildIssueBody:
             "devices",
             "2.0.0",
             "1.0.0",
-            manufacturer_model="Philips/Hue white and color ambiance E26/E27/E14",
             device_manufacturer="Philips",
             device_model="Hue white and color ambiance E26/E27/E14",
         )

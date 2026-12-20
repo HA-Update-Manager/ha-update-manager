@@ -156,23 +156,24 @@ class ResolvedIdentity(NamedTuple):
     .to_version_path plus from_version as a lookup key) and the write side
     (community_vote.py, needs the individual fields to build a vote's issue
     body) need, computed once instead of twice. Exactly one of component/
-    owner_repo/manufacturer_model/app_slug is set, matching which category
-    this identity is. manufacturer_model is the joined "manufacturer/model"
-    string, used by to_version_path below to build this identity's storage
-    path -- a literal slash inside device_model itself (several real
+    owner_repo/(device_manufacturer+device_model)/app_slug is set, matching
+    which category this identity is. device_manufacturer/device_model are
+    kept as their own separate fields (not one joined "manufacturer/model"
+    string split back apart on demand, which would reintroduce an ambiguity
+    a literal slash inside device_model itself can cause -- several real
     Philips Hue bulbs have one, e.g. "Hue white and color ambiance
-    E26/E27/E14") is harmless there, just one more path segment, same as
-    community-votes' own process-vote.yml writes it. device_manufacturer/
-    device_model are kept as their own separate fields alongside it
-    (not reconstructed by splitting manufacturer_model back apart, which
-    would reintroduce exactly that same ambiguity) because vote_issue_
-    body.py's "Manufacturer"/"Model" fields need the two individually --
-    found live, 2026-12-20, issue in community-votes: that repo's own
-    vote.yml used to have one combined "Manufacturer/model" field, split
-    on "/" and rejected unless exactly 2 parts came out, which silently
-    rejected every vote for a model name containing its own slash. Now two
-    separate fields on both sides, so there's nothing left to split there
-    at all.
+    E26/E27/E14") because vote_issue_body.py's "Manufacturer"/"Model"
+    fields need the two individually -- found live, 2026-12-20, issue in
+    community-votes: that repo's own vote.yml used to have one combined
+    "Manufacturer/model" field, split on "/" and rejected unless exactly 2
+    parts came out, which silently rejected every vote for a model name
+    containing its own slash. Now two separate fields on both sides, so
+    there's nothing left to split there at all. to_version_path below
+    joins them back with "/" to build this identity's storage path -- that
+    direction is always safe (a literal slash inside device_model there is
+    just one more harmless path segment, same as community-votes' own
+    process-vote.yml writes it), only the reverse (splitting a joined
+    string back into two fields) is ambiguous.
 
     A vote/verdict is identified by the exact version jump (from_version ->
     to_version), not the destination version alone (changed 2026-07-24,
@@ -191,7 +192,6 @@ class ResolvedIdentity(NamedTuple):
     from_version: str
     component: str | None = None
     owner_repo: str | None = None
-    manufacturer_model: str | None = None
     device_manufacturer: str | None = None
     device_model: str | None = None
     app_slug: str | None = None
@@ -231,7 +231,7 @@ class ResolvedIdentity(NamedTuple):
         if self.category == "hacs":
             return f"hacs/{self.owner_repo}/{self.to_version}"
         if self.category == "devices":
-            return f"devices/{self.manufacturer_model}/{self.to_version}"
+            return f"devices/{self.device_manufacturer}/{self.device_model}/{self.to_version}"
         if self.category == "blueprint":
             return f"blueprint/{self.blueprint_identity}/{self.to_version}"
         return f"apps/{self.app_slug}/{self.to_version}"
@@ -357,7 +357,6 @@ def resolve_identity(
             "devices",
             strip_version_prefix(latest_version),
             from_version,
-            manufacturer_model=f"{device_manufacturer}/{device_model}",
             device_manufacturer=device_manufacturer,
             device_model=device_model,
         )

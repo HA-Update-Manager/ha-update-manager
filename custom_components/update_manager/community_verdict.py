@@ -265,10 +265,12 @@ class CommunityVerdictManager:
         scheduled as a separate task -- see staging_skip.py's own
         async_rename_entity docstring (issue #28, 2026-12-20) for the
         exact window this closes. The actual save is still deferred
-        below, as a background task rather than awaited."""
+        below, same debounced async_delay_save as _async_remember's own
+        save above, not a raw async_save task -- same cache, same lost-
+        write-is-cheap reasoning."""
         if relabel_key(self._cache, old_entity_id, new_entity_id) is None:
             return
-        self.hass.async_create_task(self._store.async_save(self._cache))
+        self._store.async_delay_save(lambda: self._cache, 1.0)
 
     async def async_get_verdict(
         self,

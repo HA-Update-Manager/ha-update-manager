@@ -18,7 +18,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
-from typing import Any, cast
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, TypeVar, cast
 from urllib.parse import urlsplit
 
 import voluptuous as vol
@@ -553,15 +554,12 @@ async def async_fetch_github_release_notes(
                             # raw-content fetch inside _async_blog_aware_
                             # section, left unguarded while the neighbor
                             # was already fixed for the identical problem.
-                            section_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_GITHUB_FETCHES)
-
-                            async def _section(release: dict[str, Any]) -> str | None:
-                                async with section_semaphore:
-                                    return await _async_blog_aware_section(
-                                        hass, owner, repo, release.get("tag_name", ""), release.get("body")
-                                    )
-
-                            sections = await asyncio.gather(*(_section(release) for release in selected))
+                            sections = await _gather_capped(
+                                selected,
+                                lambda release: _async_blog_aware_section(
+                                    hass, owner, repo, release.get("tag_name", ""), release.get("body")
+                                ),
+                            )
                             sections = [s for s in sections if s]
                             compiled = "\n\n".join(sections)
                             if compiled:
@@ -599,6 +597,25 @@ async def async_fetch_github_release_notes(
     # listing fetch above failed.
     owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(hass, owner, repo, data, tag, None)
     return (owner_, repo_, notes_, corrected_url_, bool(from_version))
+
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
+
+
+async def _gather_capped(items: Iterable[_T], fn: Callable[[_T], Awaitable[_R]]) -> list[_R]:
+    """asyncio.gather(*(fn(item) for item in items)), capped at
+    _MAX_CONCURRENT_GITHUB_FETCHES concurrent calls -- shared by both
+    this module's own call sites that used to each carry their own,
+    otherwise identical, semaphore-wrapped gather (found by /simplify,
+    2026-12-20)."""
+    semaphore = asyncio.Semaphore(_MAX_CONCURRENT_GITHUB_FETCHES)
+
+    async def _capped(item: _T) -> _R:
+        async with semaphore:
+            return await fn(item)
+
+    return await asyncio.gather(*(_capped(item) for item in items))
 
 
 async def _async_single_release_result(
@@ -662,25 +679,21 @@ async def _async_ensure_releases_present(
     # concurrency cap here instead of a start-time stagger: these requests
     # have no natural one-at-a-time loop to space out (they're already
     # gathered together), so bounding how many run at once is the direct
-    # equivalent. Shared constant, not its own independently-chosen literal
-    # -- found by /simplify, 2026-12-17: this used to just be a bare
-    # `Semaphore(5)`, the same number release_notes_prefetch.py's own
-    # _MAX_CONCURRENT_GITHUB_FETCHES already picked for the identical
-    # reason, so tuning one without the other would otherwise silently
-    # drift.
-    semaphore = asyncio.Semaphore(_MAX_CONCURRENT_GITHUB_FETCHES)
+    # equivalent. _gather_capped (shared with this module's own sibling
+    # fetch above) already uses _MAX_CONCURRENT_GITHUB_FETCHES, the same
+    # number release_notes_prefetch.py picked for the identical reason, so
+    # tuning one without the other can't silently drift.
 
     async def _fetch(tag: str) -> dict[str, Any] | None:
-        async with semaphore:
-            try:
-                async with session.get(
-                    f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}", headers=headers, timeout=10
-                ) as response:
-                    return await response.json() if response.status == 200 else None
-            except Exception:
-                return None
+        try:
+            async with session.get(
+                f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}", headers=headers, timeout=10
+            ) as response:
+                return await response.json() if response.status == 200 else None
+        except Exception:
+            return None
 
-    fetched = await asyncio.gather(*(_fetch(version) for version in missing))
+    fetched = await _gather_capped(missing, _fetch)
     result = list(releases)
     for release in fetched:
         if release is None:

@@ -248,7 +248,6 @@ class TestResolveIdentity:
             device_model="TRADFRI bulb E27",
         )
         assert identity.category == "devices"
-        assert identity.manufacturer_model == "IKEA of Sweden/TRADFRI bulb E27"
         assert identity.device_manufacturer == "IKEA of Sweden"
         assert identity.device_model == "TRADFRI bulb E27"
         assert identity.to_version_path == "devices/IKEA of Sweden/TRADFRI bulb E27/1.0.4"
