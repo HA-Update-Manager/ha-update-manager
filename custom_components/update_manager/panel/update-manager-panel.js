@@ -4400,12 +4400,26 @@ class UpdateManagerPanel extends HTMLElement {
           // after -- see _openDetailDialog's own guardLoop comment for why
           // it exists at all. Stopping first means it can never fight this
           // correction's own scrollIntoView (when a default-expanded card
-          // applies) on some later frame.
+          // applies) on some later frame. By now the guard has normally
+          // already stopped itself (its own short, fixed deadline), so
+          // this is mostly a fast path for whenever this promise happens
+          // to resolve even quicker than that.
           if (this._dialogScrollGuardStop) {
             this._dialogScrollGuardStop();
             this._dialogScrollGuardStop = null;
           }
-          if (this._dialogApplyScroll) this._dialogApplyScroll(this._dialogScrollContainer(), true, true);
+          const el = this._dialogScrollContainer();
+          // Skip this correction if the user has already scrolled away on
+          // their own while still waiting on this fetch -- found live,
+          // 2026-12-20, a direct consequence of the guard's own deadline
+          // shrinking above: now that manual scrolling can actually happen
+          // during that wait, jumping to the default-expanded card
+          // afterward would silently undo it. this._dialogRestoreScrollTop
+          // is exactly the value this correction (or the guard before it)
+          // would have left in place on its own, so anything else there
+          // means a real, independent scroll happened since.
+          if (el && el.scrollTop !== this._dialogRestoreScrollTop) return;
+          if (this._dialogApplyScroll) this._dialogApplyScroll(el, true, true);
         });
       };
       // On the bottom-sheet variant, waits for wa-drawer's own real
@@ -9019,6 +9033,12 @@ class UpdateManagerPanel extends HTMLElement {
     // calls _dialogApplyScroll -- see defaultExpandedReadyPromise's own
     // comment.
     this._dialogDefaultExpandedReady = defaultExpandedReadyPromise;
+    // Read back by the same listener's own deferred correction, to tell a
+    // scroll it caused itself (the guardLoop below, or this exact value
+    // already in place) apart from a real scroll the user did on their own
+    // while still waiting on that promise -- see that listener's own
+    // comment for why this matters now.
+    this._dialogRestoreScrollTop = restoreScrollTop;
 
     // No deferred setTimeout/rAF before this point (tried, then removed,
     // 2026-12-17): once the real cause of a skipped entrance animation
@@ -9074,21 +9094,22 @@ class UpdateManagerPanel extends HTMLElement {
       this._dialogScrollGuardStop = () => {
         scrollGuardActive = false;
       };
-      // Bounded, not left to run for as long as runScrollRestore takes to
-      // fire -- found by /simplify, 2026-12-17: that correction's own
-      // timing is tied to defaultExpandedReadyPromise, a real network
-      // fetch with no timeout of its own (unlike the MutationObserver
-      // mechanism this guard replaced, which had its own hard timeout),
-      // so a stalled fetch used to mean this ran at 60fps indefinitely.
-      // 30s, not the far shorter window wa-drawer's own quirk actually
-      // needs (confirmed live to settle within a single frame of open) --
-      // found by /code-review, 2026-12-17: runScrollRestore's own final
-      // correction only fires once that fetch resolves, with nothing in
-      // between to re-catch a scroll position disturbed after a short
-      // deadline already expired, on a slow or rate-limited connection.
-      // This only has to bound a genuinely stuck case (which would be a
-      // bug elsewhere), never a merely slow one.
-      const guardDeadline = performance.now() + 30000;
+      // Bounded by a short, fixed deadline of its own, not by
+      // runScrollRestore's own call to _dialogScrollGuardStop (still
+      // called there too, as a fast path, but no longer relied on as the
+      // only way this ever stops) -- found live, 2026-12-20, direct user
+      // feedback: that correction's own timing is tied to
+      // defaultExpandedReadyPromise, a real network fetch for this card's
+      // release notes, so on a cache miss (a slow or just-cold fetch) this
+      // loop kept fighting every manual scroll attempt, frame after frame,
+      // for however long that fetch took -- right as the dialog actually
+      // became tall enough to need scrolling, since the release notes
+      // landing is what makes it that tall in the first place. The actual
+      // quirk this guards against (wa-drawer's own internal scrollTop
+      // reset) is confirmed live to settle within a single frame of open,
+      // so 500ms is already a generous multi-frame margin for a slower
+      // device, nowhere close to a real fetch's own timing.
+      const guardDeadline = performance.now() + 500;
       // Resolved once, not re-queried through two shadow roots on every
       // single frame -- found by /simplify, 2026-12-17: this reused
       // dialog's own container doesn't change identity for the lifetime
