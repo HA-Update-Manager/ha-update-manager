@@ -617,7 +617,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
 
     coordinator.async_add_install_listener(_on_install_check_firmware_version)
 
-    async def _async_apply_entity_rename(old_entity_id: str, new_entity_id: str) -> None:
+    def _apply_entity_rename(old_entity_id: str, new_entity_id: str) -> None:
         """Relabels every persisted/live entity_id reference this
         integration holds, across all 6 of its stateful managers, after a
         real HA entity registry rename -- found live, 2026-08-18: every one
@@ -625,15 +625,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         entity_id, and a rename silently orphaned all of it (history, skip/
         vote/verdict state, in-flight rollout/stall tracking) with no
         repair mechanism. MyVotesManager needs no call here -- confirmed
-        keyed by jump_key (version/identity derived), never entity_id."""
-        await asyncio.gather(
-            install_log.async_rename_entity(old_entity_id, new_entity_id),
-            community_verdict_manager.async_rename_entity(old_entity_id, new_entity_id),
-            coordinator.async_rename_entity(old_entity_id, new_entity_id),
-            install_manager.async_rename_entity(old_entity_id, new_entity_id),
-            rollout_manager.async_rename_entity(old_entity_id, new_entity_id),
-            staging_skip_manager.async_rename_entity(old_entity_id, new_entity_id),
-        )
+        keyed by jump_key (version/identity derived), never entity_id.
+
+        Deliberately synchronous, called directly from
+        _on_entity_registry_updated's own @callback instead of scheduled
+        as `hass.async_create_task(...)` -- found live, issue #28,
+        2026-12-20: scheduling this as a separate task left a window where
+        something else could react to the entity's own new state (itself
+        arriving almost immediately after a rename) before this had a
+        chance to run, and misread the *old* entity_id -- already gone
+        from the registry by then, a rename is itself synchronous -- as
+        that entity having been removed for good, dropping its own record
+        on the spot before there was anything left here to relabel. Each
+        of the 6 managers' own async_rename_entity is correspondingly
+        synchronous too now, for exactly the same reason -- see
+        staging_skip.py's own copy of this same docstring for the full
+        story and the one extra precaution that specific manager needed
+        alongside it."""
+        install_log.async_rename_entity(old_entity_id, new_entity_id)
+        community_verdict_manager.async_rename_entity(old_entity_id, new_entity_id)
+        coordinator.async_rename_entity(old_entity_id, new_entity_id)
+        install_manager.async_rename_entity(old_entity_id, new_entity_id)
+        rollout_manager.async_rename_entity(old_entity_id, new_entity_id)
+        staging_skip_manager.async_rename_entity(old_entity_id, new_entity_id)
         # excluded_entities lives in the config entry's own options (a
         # user's Settings-tab picker choice), not in one of the Store-backed
         # managers above -- found by code review, 2026-08-18: without this,
@@ -688,7 +702,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         new_entity_id = entity_id
         if not new_entity_id.startswith("update."):
             return
-        hass.async_create_task(_async_apply_entity_rename(old_entity_id, new_entity_id))
+        _apply_entity_rename(old_entity_id, new_entity_id)
 
     entry.async_on_unload(
         hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity_registry_updated)

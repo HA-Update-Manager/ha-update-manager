@@ -826,12 +826,19 @@ class InstallManager:
         await self._async_remove(entity_id)
         await self._async_save()
 
-    async def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
+    def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
         """Relabels this entity's pending/cancelled/in-flight auto-install
         state after a live HA entity registry rename -- see __init__.py's
         own EVENT_ENTITY_REGISTRY_UPDATED listener. PendingAnnouncement/
         AutoInstallContext are both NamedTuples, hence _replace() rather
-        than mutating entity_id in place."""
+        than mutating entity_id in place.
+
+        Deliberately synchronous, called directly from that listener's own
+        @callback instead of scheduled as a separate task -- see
+        staging_skip.py's own async_rename_entity docstring (issue #28,
+        2026-12-20) for the exact window this closes. The actual save is
+        still deferred below, as a background task rather than awaited --
+        no correctness need to block the registry listener itself on it."""
         # Popped directly, not via relabel_key -- PendingAnnouncement's own
         # nested entity_id field needs _replace() either way, so
         # relabel_key's own reinsert-at-new-key step would just be
@@ -853,7 +860,7 @@ class InstallManager:
         # the identical reason postponed_moved was added to it.
         ai_check_results_moved = relabel_key(self._ai_check_results, old_entity_id, new_entity_id) is not None
         if pending is not None or cancelled_moved or postponed_moved or ai_check_results_moved:
-            await self._async_save()
+            self.hass.async_create_task(self._async_save())
         # AutoInstallContext carries no entity_id field of its own (only
         # ever looked up via this dict's own key) -- just move it.
         relabel_key(self._recently_executed, old_entity_id, new_entity_id)

@@ -1540,16 +1540,32 @@ class UpdateManagerCoordinator:
         owner, repo, _ = parsed
         return self._known_prereleases.get((owner, repo, strip_version_prefix(version)), False)
 
-    async def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
+    def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
         """Relabels self.cache after a live HA entity registry rename --
         see __init__.py's own EVENT_ENTITY_REGISTRY_UPDATED listener.
         self._available_since/_last_installed_version/_force_ready need no
         relabeling at all anymore (see _stable_key's own docstring): they're
         keyed by unique_id, which a rename never changes. self.cache stays
         entity_id-keyed, relabeled directly here (rather than relying
-        solely on the async_refresh_one call below) so it's correct
-        immediately even if the entity's live state under the new
-        entity_id hasn't caught up yet at the exact instant this fires."""
+        solely on the refresh below) so it's correct immediately even if
+        the entity's live state under the new entity_id hasn't caught up
+        yet at the exact instant this fires.
+
+        Deliberately synchronous, called directly from that listener's own
+        @callback instead of scheduled as a separate task -- found live,
+        issue #28, 2026-12-20: scheduling this as a task left a window
+        where async_prune_removed_entities' own "hass.states.get(entity_id)
+        is None" check could see the *old* entity_id's state already gone
+        (a rename is itself synchronous, this used to not be) before this
+        method's task ever got a turn to run, misreading a routine rename
+        as the entity being removed for good and popping self.cache (and
+        everything that follows from that) under the old key -- nothing
+        left here to relabel once this method's task finally did run.
+        Calling this inline instead closes that window entirely. The
+        actual refresh is still deferred below -- it's a nice-to-have, not
+        required for correctness (a later real state_changed event or the
+        periodic recheck picks it up correctly either way), so there's no
+        reason to make the registry listener itself wait on it."""
         cache_entry = relabel_key(self.cache, old_entity_id, new_entity_id)
         if cache_entry is not None:
             cache_entry["entity_id"] = new_entity_id
@@ -1563,7 +1579,7 @@ class UpdateManagerCoordinator:
         # skip entirely here -- a later real state_changed event (or the
         # periodic recheck) picks it up correctly once the state exists.
         if self.hass.states.get(new_entity_id) is not None:
-            await self.async_refresh_one(new_entity_id)
+            self.hass.async_create_task(self.async_refresh_one(new_entity_id))
 
     async def _async_refresh_one(
         self, entity_id: str, *, baseline_already_checked: bool = False, retroactive: bool = False

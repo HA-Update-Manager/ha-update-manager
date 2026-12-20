@@ -487,14 +487,19 @@ class InstallLog:
         if changed:
             await self._store.async_save(self._entries)
 
-    async def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
+    def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
         """Relabels every existing entry's entity_id after a live HA entity
         registry rename, so this entity's history doesn't silently split in
-        two -- see __init__.py's own EVENT_ENTITY_REGISTRY_UPDATED listener."""
+        two -- see __init__.py's own EVENT_ENTITY_REGISTRY_UPDATED listener.
+        Deliberately synchronous, called directly from that listener's own
+        @callback instead of scheduled as a separate task -- see
+        staging_skip.py's own async_rename_entity docstring (issue #28,
+        2026-12-20) for the exact window this closes. The actual save is
+        still deferred below, as a background task rather than awaited."""
         changed = False
         for entry in self._entries:
             if entry.get("entity_id") == old_entity_id:
                 entry["entity_id"] = new_entity_id
                 changed = True
         if changed:
-            await self._store.async_save(self._entries)
+            self._hass.async_create_task(self._store.async_save(self._entries))

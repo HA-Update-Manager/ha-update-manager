@@ -1481,7 +1481,7 @@ class RolloutManager:
         self._async_clear_stuck_issue(entity_id)
         await self._async_retry_tier_blocked()
 
-    async def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
+    def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
         """Relabels every entity_id reference this module holds after a
         live HA entity registry rename -- see __init__.py's own
         EVENT_ENTITY_REGISTRY_UPDATED listener. self._queues is keyed by
@@ -1490,7 +1490,14 @@ class RolloutManager:
         than moved via a dict-key pop. The old entity's stuck-repair issue
         (if any) is deleted outright, not relabeled -- _async_clear_stuck_issue
         is the existing helper for that, and the next stall-check simply
-        recreates a fresh one under the new entity_id if still warranted."""
+        recreates a fresh one under the new entity_id if still warranted.
+
+        Deliberately synchronous, called directly from that listener's own
+        @callback instead of scheduled as a separate task -- see
+        staging_skip.py's own async_rename_entity docstring (issue #28,
+        2026-12-20) for the exact window this closes. The actual save is
+        still deferred below, as a background task rather than awaited --
+        no correctness need to block the registry listener itself on it."""
         # self._queues is keyed by group_key, not entity_id, so its own
         # entries need a scan-and-rewrite rather than relabel_key's plain
         # dict-key move -- an inherent difference in shape, not one this
@@ -1508,7 +1515,7 @@ class RolloutManager:
             changed = True
 
         if changed:
-            await self._async_save()
+            self.hass.async_create_task(self._async_save())
 
         relabel_key(self._in_flight, old_entity_id, new_entity_id)
         relabel_key(self._recently_manual, old_entity_id, new_entity_id)

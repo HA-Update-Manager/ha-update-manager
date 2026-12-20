@@ -257,13 +257,18 @@ class CommunityVerdictManager:
         # this is safe to debounce.
         self._store.async_delay_save(lambda: self._cache, 1.0)
 
-    async def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
+    def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
         """Relabels this entity's cached verdict after a live HA entity
         registry rename -- see __init__.py's own
-        EVENT_ENTITY_REGISTRY_UPDATED listener."""
+        EVENT_ENTITY_REGISTRY_UPDATED listener. Deliberately synchronous,
+        called directly from that listener's own @callback instead of
+        scheduled as a separate task -- see staging_skip.py's own
+        async_rename_entity docstring (issue #28, 2026-12-20) for the
+        exact window this closes. The actual save is still deferred
+        below, as a background task rather than awaited."""
         if relabel_key(self._cache, old_entity_id, new_entity_id) is None:
             return
-        await self._store.async_save(self._cache)
+        self.hass.async_create_task(self._store.async_save(self._cache))
 
     async def async_get_verdict(
         self,

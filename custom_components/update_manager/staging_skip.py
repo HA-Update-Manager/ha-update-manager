@@ -224,22 +224,39 @@ class StagingSkipManager:
         if self._skipped.pop(entity_id, None) is not None:
             await self._store.async_save(self._skipped)
 
-    async def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
+    def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
         """Relabels every entity_id-keyed record this module holds after a
         live HA entity registry rename -- see __init__.py's own
-        EVENT_ENTITY_REGISTRY_UPDATED listener. self._skipped's own mutation
-        is held under self._lock (found by code review, 2026-08-18): a
-        rename fires as an independent, unpredictably-timed task, and
-        without this lock it could race _async_evaluate_one's own bare
-        `del self._skipped[entity_id]` after an await point -- a KeyError
-        there propagates through its caller's asyncio.gather (no
-        return_exceptions=True) and aborts that entire evaluation pass."""
-        async with self._lock:
-            if relabel_key(self._skipped, old_entity_id, new_entity_id) is not None:
-                await self._store.async_save(self._skipped)
+        EVENT_ENTITY_REGISTRY_UPDATED listener. Deliberately synchronous,
+        called directly from that listener's own @callback instead of
+        scheduled as a separate task -- found live, issue #28, 2026-12-20:
+        scheduling this as a task left a window where _async_evaluate_one's
+        own "cached is None, check the registry" branch could see the *old*
+        entity_id already gone from the registry (a rename is itself
+        synchronous, this module's own relabeling used to not be) before
+        this method's task ever got a turn to run, misreading a routine
+        rename as the entity being deleted for good and dropping its
+        record on the spot -- nothing left here to relabel once this
+        method's task finally did run. Calling this inline instead closes
+        that window entirely: nothing else can observe the half-renamed
+        state in between, since nothing else can run at all until this
+        plain callback returns.
+
+        self._lock is no longer needed for this method specifically, for
+        the same reason -- only _async_evaluate_all's own overlapping
+        passes still need serializing against each other, which it still
+        does. But every `del self._skipped[entity_id]` elsewhere in this
+        module that runs *after* an await (_async_clear_all,
+        _async_skip's own failure path) had to become a defensive
+        `.pop(entity_id, None)` instead: a pass already resumed past this
+        method's own rename, still holding the *old* entity_id in a local
+        variable, would otherwise raise KeyError deleting a key that isn't
+        there anymore -- see those sites' own comments."""
+        if relabel_key(self._skipped, old_entity_id, new_entity_id) is not None:
+            self.hass.async_create_task(self._store.async_save(self._skipped))
 
         if relabel_key(self._user_cleared, old_entity_id, new_entity_id) is not None:
-            await self._user_cleared_store.async_save(self._user_cleared)
+            self.hass.async_create_task(self._user_cleared_store.async_save(self._user_cleared))
 
         relabel_key(self._pending_clears, old_entity_id, new_entity_id)
 
@@ -316,7 +333,11 @@ class StagingSkipManager:
             # value).
             for (entity_id, _to_version), succeeded in zip(items, results):
                 if succeeded:
-                    del self._skipped[entity_id]
+                    # .pop(..., None), not del -- a rename landing on this
+                    # exact entity_id while the gather above was still
+                    # awaiting already moved it to its new key by now, see
+                    # async_rename_entity's own docstring.
+                    self._skipped.pop(entity_id, None)
             await self._store.async_save(self._skipped)
 
     async def _async_evaluate_all(self) -> None:
@@ -505,7 +526,10 @@ class StagingSkipManager:
                 recorded,
             )
             if await self._async_unskip(entity_id, recorded):
-                del self._skipped[entity_id]
+                # .pop(..., None), not del -- see async_rename_entity's own
+                # docstring: a rename could already have moved this key
+                # away while the await above was in flight.
+                self._skipped.pop(entity_id, None)
                 return True
             return False
         return False
@@ -545,7 +569,10 @@ class StagingSkipManager:
             # this exact mistake.
             state = self.hass.states.get(entity_id)
             if not (state is not None and state.attributes.get("skipped_version") == to_version):
-                del self._skipped[entity_id]
+                # .pop(..., None), not del -- see async_rename_entity's own
+                # docstring: a rename could already have moved this key
+                # away while the service call above was in flight.
+                self._skipped.pop(entity_id, None)
         # Saved here, immediately, not left to _async_evaluate_all's own
         # batched "if dirty" save at the end of the whole concurrent pass
         # -- found live, 2026-08-10: every postponed
