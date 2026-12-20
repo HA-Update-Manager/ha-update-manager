@@ -73,6 +73,12 @@ class TestBuildAiSafetyCheckInstructions:
         assert "[warning] Do not interrupt power during this update." in instructions
         assert "[info] This update may take several minutes." in instructions
 
+    def test_discounts_a_reason_that_predates_from_version(self):
+        instructions = ai_safety_check_prompt.build_ai_safety_check_instructions(
+            "Hue Bridge", "1.93.7", "1.94.0", "Some release notes."
+        )
+        assert "at or before from_version" in instructions
+
     def test_handles_a_multi_version_jump_the_same_way(self):
         instructions = ai_safety_check_prompt.build_ai_safety_check_instructions(
             "Hue Bridge", "1.90.0", "1.94.0", "Combined notes for 1.91.0, 1.92.0, 1.93.0, and 1.94.0."
