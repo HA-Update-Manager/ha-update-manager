@@ -3346,6 +3346,15 @@ class UpdateManagerPanel extends HTMLElement {
     this._defaults = null;
     this._dialogEntityId = null;
     this._dialogLastState = null;
+    // True from the moment "Open update" hands off to HA's own more-info
+    // dialog (see that button's own click handler) until this dialog is
+    // genuinely rebuilt again (_openDetailDialog). This dialog deliberately
+    // stays open underneath HA's own the whole time -- that handoff is
+    // meant to be revealed again by just closing HA's dialog, not chased
+    // after by _updateDialogProgress's own separate "install started,
+    // redirect to HA's dialog" logic, which exists for the different case
+    // of an install starting while this dialog is the one actually showing.
+    this._dialogHandoffActive = false;
     this._dialogActionButtons = [];
     this._installSnapshots = null;
     this._formData = null;
@@ -4458,6 +4467,7 @@ class UpdateManagerPanel extends HTMLElement {
       this._saveDialogScrollPosition();
       dialog.open = false;
       this._dialogEntityId = null;
+      this._dialogHandoffActive = false;
       // Found by review: this used to leave a stale historyEntry behind,
       // harmless today (every read of it is guarded by _dialogEntityId
       // first) but dead state that's an easy trap for a future reader.
@@ -4646,7 +4656,29 @@ class UpdateManagerPanel extends HTMLElement {
     // and only for the live pending view, never a History view
     // (_dialogHistoryEntry set): a past, already-completed entry has
     // nothing to do with whatever this same entity might be doing now.
-    if (installing && !wasInstalling && !this._dialogHistoryEntry) {
+    //
+    // installedVersion !== latestVersion -- found live, 2026-12-21: some
+    // integrations flip in_progress true again briefly right after an
+    // install already finished (a post-install reboot/verification phase),
+    // with nothing actually new to install -- installed_version already
+    // equals latest_version by then. Without this, that counted as a fresh
+    // not-installing-to-installing transition too, bouncing straight back
+    // into HA's own dialog right as the user closed it (_afterDialogAction
+    // had already taken over and reopened this dialog for the real
+    // completion by then, see its own justCompletedInstall comment).
+    const installedVersion = state && state.attributes && state.attributes.installed_version;
+    const latestVersion = state && state.attributes && state.attributes.latest_version;
+    // !this._dialogHandoffActive -- this dialog isn't the one visibly
+    // showing right now (see that flag's own comment), so there's nothing
+    // here for this branch to redirect *from*: HA's own dialog is already
+    // the one in front, by the user's own explicit "Open update" choice.
+    if (
+      installing &&
+      !wasInstalling &&
+      !this._dialogHistoryEntry &&
+      !this._dialogHandoffActive &&
+      installedVersion !== latestVersion
+    ) {
       this._dialogEl.open = false;
       this._openMoreInfo(this._dialogEntityId);
       return;
@@ -4775,7 +4807,19 @@ class UpdateManagerPanel extends HTMLElement {
       // pending facts and an enabled Install button indefinitely. Reusing
       // this method rather than re-inlining its own loadAll/reopen/render
       // sequence a second time.
-      this._afterDialogAction(this._dialogEntityId);
+      //
+      // justCompletedInstall: true -- found live, 2026-12-21: "Open update"
+      // hands off to HA's own more-info dialog without ever closing this
+      // one underneath (see _openMoreInfo's own comment), so this reopen
+      // still targets the right entity even once an install finished
+      // there instead of here. installed_version just changing is already
+      // proof enough the install is done, even if this same entity's own
+      // in_progress attribute (a separate state write some integrations
+      // make slightly later) hadn't cleared yet -- without this,
+      // _openDetailDialog's own installing check read that still-stale
+      // flag and bounced straight back into HA's more-info dialog, right
+      // after the user had just closed it.
+      this._afterDialogAction(this._dialogEntityId, true);
     } else if (anyVersionChanged || installingChanged) {
       // A reload, not just a render of whatever this._updates/
       // this._rolloutGroups/this._tierWaiting already happened to have --
@@ -5017,7 +5061,7 @@ class UpdateManagerPanel extends HTMLElement {
   // tracked at all anymore) since it always rebuilds from fresh data, and
   // re-setting dialog.open to the value it already has is a no-op, not a
   // close/reopen flicker.
-  async _afterDialogAction(entityId) {
+  async _afterDialogAction(entityId, justCompletedInstall = false) {
     // INSTALLING_SECTION_GRACE_MS's own holdover is only meant to bridge a
     // server-driven release (a queue advancing, a tier gate opening up on
     // its own) through to its own in_progress actually flipping true --
@@ -5040,7 +5084,9 @@ class UpdateManagerPanel extends HTMLElement {
     // array of fresh objects). Without this, any action button (Cancel/
     // Skip/Unskip/etc succeeding) would silently reset back to the most
     // recent entry instead of whichever one the user actually had open.
-    if (this._dialogEntityId === entityId) this._openDetailDialog(entityId, this._dialogHistoryEntry);
+    if (this._dialogEntityId === entityId) {
+      this._openDetailDialog(entityId, this._dialogHistoryEntry, null, false, justCompletedInstall);
+    }
     this._renderContent();
   }
 
@@ -7314,7 +7360,7 @@ class UpdateManagerPanel extends HTMLElement {
   // same scroll-to-card decision run again cleanly. Found live, 2026-12-17,
   // direct user feedback: the dialog sometimes landed back at the top
   // instead of on the right History item, exactly this reopen's doing.
-  _openDetailDialog(entityId, historyEntry = null, communityOverride = null, skipScrollSave = false) {
+  _openDetailDialog(entityId, historyEntry = null, communityOverride = null, skipScrollSave = false, skipInstallingRedirect = false) {
     // While an update is actually installing, HA's own more-info dialog
     // already has the real thing (a live progress bar, a real percentage)
     // -- direct user feedback, 2026-08-01: "als hij installing is wil ik
@@ -7324,10 +7370,22 @@ class UpdateManagerPanel extends HTMLElement {
     // completed install, irrelevant to whatever this same entity might be
     // doing right now. See _updateDialogProgress's own matching guard for
     // the case an install starts while this dialog is already open.
-    if (!historyEntry && updateIsInstalling(entityState(this._hass, entityId))) {
+    //
+    // skipInstallingRedirect: _afterDialogAction's own justCompletedInstall
+    // passes true here -- that caller already knows the install just
+    // finished (installed_version itself changing is what triggered this
+    // rebuild), so a still-stale in_progress reading here must not bounce
+    // this straight back into HA's more-info dialog.
+    if (!historyEntry && !skipInstallingRedirect && updateIsInstalling(entityState(this._hass, entityId))) {
       this._openMoreInfo(entityId);
       return;
     }
+    // This dialog is genuinely being (re)shown now, so any earlier "Open
+    // update" handoff (see that flag's own comment) is resolved -- past
+    // this point, _updateDialogProgress's own redirect is relevant again
+    // if a fresh install starts while this rebuilt dialog is the one
+    // actually showing.
+    this._dialogHandoffActive = false;
     const tr = this._tr;
     const dialog = this._dialogEl;
     // Each entity/History-entry gets its own remembered scroll position
@@ -8991,7 +9049,15 @@ class UpdateManagerPanel extends HTMLElement {
     // tradeoff: that one narrow case now bypasses rollout pacing the same
     // way every other path through HA's own dialog always has, in
     // exchange for one single, predictable button behavior everywhere.
+    //
+    // Deliberately doesn't close this dialog first: HA's own more-info
+    // dialog opens on top of it, so closing that one again is meant to
+    // reveal this one still sitting underneath, now showing whatever
+    // changed in the meantime. this._dialogHandoffActive is reset back to
+    // false once this dialog is genuinely rebuilt again (_openDetailDialog)
+    // -- see that flag's own comment.
     openBtn.addEventListener("click", () => {
+      this._dialogHandoffActive = true;
       this._openMoreInfo(entityId);
     });
     actions.appendChild(openBtn);
@@ -10478,6 +10544,7 @@ class UpdateManagerPanel extends HTMLElement {
     // view replaces that content without ever going through that listener.
     this._dialogEntityId = null;
     this._dialogHistoryEntry = null;
+    this._dialogHandoffActive = false;
     dialog.innerHTML = "";
 
     // The action itself, not the entity name -- the entity/jump is shown
