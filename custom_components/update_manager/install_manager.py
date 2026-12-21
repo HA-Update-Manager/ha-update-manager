@@ -1121,8 +1121,75 @@ class InstallManager:
                 native_auto_update=cached.get("native_auto_update", False),
             )
             trusted_voter_usernames = cached.get("trusted_voters_matched", []) if reason == "trusted_voter" else []
+            # The real, stable anchor for the announce countdown --
+            # coordinator.py's own ready_since, a pure function of
+            # available_since + this size's own configured wait, recomputed
+            # fresh on every call and never stored (see that field's own
+            # docstring). Only trustworthy when cached["status"] is
+            # genuinely "ready": is_ready above can also come back True
+            # while status is still "waiting" (a trusted "healthy" vote
+            # overriding the wait, see effective_auto_install_state's own
+            # docstring -- the whitelist's own override never reaches this
+            # far, see decide_action's own `instant` handling), and
+            # ready_since itself is None in exactly that case (there was no
+            # real staging deadline this ever reached). None here falls
+            # through to the "anchor on whenever this was first noticed"
+            # fallback below instead, same as every version of this code
+            # before ready_since existed -- deliberately not recomputed
+            # again after that, since there's nothing stable to recompute
+            # it from.
+            ready_since = (
+                dt_util.parse_datetime(cached["ready_since"])
+                if cached.get("status") == "ready" and cached.get("ready_since")
+                else None
+            )
         else:
             is_ready, rules_enabled, reason, trusted_voter_usernames = False, False, None, []
+            ready_since = None
+
+        # Keeps an already-existing countdown's execute_at in sync with the
+        # *current* announce_wait setting on every tick, instead of letting
+        # whatever execute_at it was first created with linger forever --
+        # direct user feedback, 2026-12-21: changing announce_hours should
+        # apply to an in-flight countdown immediately, not only to the next
+        # update that gets freshly announced.
+        #
+        # Deliberately recomputes only execute_at from the *existing*,
+        # already-set announced_at -- never re-derives announced_at itself
+        # from ready_since again here (that's start_announcement/
+        # _async_announce's own job, only for a genuinely new announcement).
+        # Found by code review: doing that here too would let an entity
+        # first announced via a trusted-voter override while still
+        # "waiting" (ready_since is None then, see the comment above --
+        # announced_at anchors on "now" instead) get silently re-anchored
+        # onto a *later* ready_since once staging naturally reaches "ready"
+        # on its own afterwards, quietly extending a countdown already
+        # shown to the user with no new announcement/event to explain why.
+        # Keeping announced_at fixed once set avoids that entirely, while
+        # still letting execute_at (announced_at + announce_wait) track a
+        # live announce_wait change exactly as intended.
+        #
+        # Gated on master_enabled, same as decide_action's own first check
+        # (see that function's own docstring on why pausing freezes an
+        # existing countdown in place): this must stay just as frozen while
+        # paused, not keep quietly recomputing underneath it.
+        #
+        # Never touches a failure-driven retry (self._failure_counts, see
+        # handle_install_failure): that's a genuinely different kind of
+        # schedule -- "retry N after the last real failure" -- not a
+        # function of announce_wait alone, and must keep its own,
+        # independently-set execute_at exactly as handle_install_failure
+        # left it.
+        existing = self._pending.get(entity_id)
+        if self._coordinator.master_enabled and existing is not None and existing.to_version == current_to_version:
+            failure = self._failure_counts.get(entity_id)
+            is_failure_backoff = failure is not None and failure[0] == current_to_version and failure[1] > 0
+            if not is_failure_backoff:
+                fresh_execute_at = existing.announced_at + self._rules.announce_wait
+                if fresh_execute_at != existing.execute_at:
+                    self._pending[entity_id] = existing._replace(execute_at=fresh_execute_at)
+                    self._dirty = True
+                    self._refresh_pending_notification()
 
         action = decide_action(
             is_ready=is_ready,
@@ -1151,7 +1218,7 @@ class InstallManager:
         # of None.
         if action == "announce":
             assert current_to_version is not None
-            await self._async_announce(entity_id, current_to_version, now)
+            await self._async_announce(entity_id, current_to_version, now, ready_since or now)
         elif action == "execute":
             assert current_to_version is not None
             # reason is guaranteed non-None here: decide_action only ever
@@ -1163,7 +1230,7 @@ class InstallManager:
         elif action == "remove":
             await self._async_remove(entity_id)
 
-    async def _async_announce(self, entity_id: str, to_version: str, now: datetime) -> None:
+    async def _async_announce(self, entity_id: str, to_version: str, now: datetime, anchor: datetime) -> None:
         """Records the announcement (state + event), then rebuilds the one
         "Scheduled updates" notification from self._pending's own complete,
         current contents (see _refresh_pending_notification). `cached
@@ -1172,8 +1239,16 @@ class InstallManager:
         decide_action only ever returns "announce" when is_ready was True,
         which (see _async_evaluate_one's own is_ready branch) only happens
         when `cached` is truthy, so it's always available there without a
-        None guard."""
-        announcement = start_announcement(entity_id, to_version, now, self._rules.announce_wait)
+        None guard.
+
+        `now` and `anchor` are deliberately two different values, not the
+        same one passed twice: `now` is real wall-clock time, used only for
+        self._recently_announced's own re-announce-cooldown bookkeeping
+        ("when did we last actually fire this"); `anchor` is what the
+        countdown itself is built from (ready_since when a real one
+        exists, see _async_evaluate_one's own call site), passed straight
+        through to start_announcement."""
+        announcement = start_announcement(entity_id, to_version, anchor, self._rules.announce_wait)
         self._pending[entity_id] = announcement
         self._recently_announced[entity_id] = (to_version, now)
         self._dirty = True

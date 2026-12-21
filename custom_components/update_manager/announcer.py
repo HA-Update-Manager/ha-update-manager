@@ -379,16 +379,25 @@ def decide_action(
 def start_announcement(
     entity_id: str,
     to_version: str,
-    now: datetime,
+    anchor: datetime,
     announce_wait: timedelta,
 ) -> PendingAnnouncement:
-    """Only ever called once is_ready (see decide_action) -- the countdown
-    always runs the full announce_wait from right now, not anchored to
-    anything about the uitsteltermijn (which has already finished by this
-    point)."""
+    """Builds (or refreshes) a countdown from `anchor` -- the instant this
+    exact version actually became ready (coordinator.py's own ready_since,
+    a pure, already-restart-safe value, same "recomputed fresh, never
+    stored" reasoning as that field's own docstring), not "whenever a tick
+    happened to notice". A pure function of its own inputs: calling this
+    again later with the same anchor and announce_wait always gives back
+    an identical result, so the caller (install_manager.py's own
+    _async_evaluate_one) can safely call this on every tick to refresh an
+    already-existing countdown, not just once when it's first created --
+    nothing here to drift or go stale the way a one-time "now" anchor
+    could, see that call site's own comment for the one case (an is_ready
+    override while genuinely still "waiting") this deliberately isn't
+    applied to."""
     return PendingAnnouncement(
         entity_id=entity_id,
         to_version=to_version,
-        announced_at=now,
-        execute_at=now + announce_wait,
+        announced_at=anchor,
+        execute_at=anchor + announce_wait,
     )
