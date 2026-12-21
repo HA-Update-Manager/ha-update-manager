@@ -38,13 +38,24 @@ EVENT_INSTALL_FAILED = f"{DOMAIN}_install_failed"
 # panel open at all.
 SERVICE_GET_RELEASE_NOTES = "get_release_notes"
 SERVICE_CANCEL_SCHEDULED_INSTALL = "cancel_scheduled_install"
-# `to_version` is optional on both of the services above: without it, the
+# Broader than get_release_notes: an entity's status/timeline/community/
+# AI-check picture in one call, alongside (not replacing) get_release_notes.
+# See services.py's own _async_get_details for the exact response shape.
+SERVICE_GET_DETAILS = "get_details"
+# `to_version` is optional on all three services above: without it, the
 # entity's own current latest_version is used, on the theory that "the jump
 # currently pending" is what a caller almost always means -- direct user
 # feedback, 2026-09-27. A caller after the exact jump EVENT_ANNOUNCED itself
 # described, even if a newer one has since become available, can still pass
-# that event's own to_version explicitly.
+# that event's own to_version explicitly. get_details is stricter: an
+# explicit to_version there must match the entity's own current
+# latest_version exactly, see that service's own ServiceValidationError.
 ATTR_TO_VERSION = "to_version"
+# get_details only: whether to also include the same (GitHub-rate-limited)
+# compiled release notes get_release_notes returns. Opt-in, off by default,
+# so a caller that only wants the status/timeline picture never pays for a
+# GitHub round-trip it didn't ask for.
+ATTR_RELEASE_NOTES = "release_notes"
 
 # The master switch (default on): pauses every autonomous action Update
 # Manager itself takes -- auto-install (announcing/executing) and the

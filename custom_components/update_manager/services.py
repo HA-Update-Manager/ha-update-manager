@@ -70,11 +70,19 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.translation import async_get_translations
+from homeassistant.util import dt as dt_util
 
 from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
 from .blog_announcements import BLOG_ANNOUNCEMENT_FETCHERS
 from .changelog_trim import trim_changelog_to_version
-from .const import ATTR_TO_VERSION, DOMAIN, SERVICE_CANCEL_SCHEDULED_INSTALL, SERVICE_GET_RELEASE_NOTES
+from .const import (
+    ATTR_RELEASE_NOTES,
+    ATTR_TO_VERSION,
+    DOMAIN,
+    SERVICE_CANCEL_SCHEDULED_INSTALL,
+    SERVICE_GET_DETAILS,
+    SERVICE_GET_RELEASE_NOTES,
+)
 from .coordinator import home_assistant_component_for_entity
 from .embedded_upstream_release import find_embedded_upstream_release, find_self_reference_repo
 from .github_release_notes import parse_release_url
@@ -90,6 +98,14 @@ _SERVICE_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_ENTITY_ID): cv.entity_id,
         vol.Optional(ATTR_TO_VERSION): str,
+    }
+)
+
+_GET_DETAILS_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+        vol.Optional(ATTR_TO_VERSION): str,
+        vol.Optional(ATTR_RELEASE_NOTES, default=False): cv.boolean,
     }
 )
 
@@ -546,6 +562,88 @@ def async_setup_services(hass: HomeAssistant) -> None:
             to_version = _cached_or_raise(data, entity_id)["latest_version"]
         await data.install_manager.async_cancel(entity_id, to_version)
 
+    async def _async_get_details(call: ServiceCall) -> ServiceResponse:
+        """Broader than get_release_notes: an entity's own status/timeline/
+        community/AI-check picture in one call, release notes only on
+        request (release_notes=True) since that part alone is the
+        expensive, GitHub-rate-limited path. Unlike get_release_notes'
+        to_version (which accepts any value, purely as a label on the
+        request), this is strict: get_details only ever answers about the
+        entity's own current pending jump, not an arbitrary historical one
+        (that's install_log.py's own territory), so an explicit to_version
+        here must match cached["latest_version"] exactly."""
+        data = _data_or_raise()
+        entity_id = call.data[ATTR_ENTITY_ID]
+        # export_entry, not the raw cache entry directly: status/
+        # available_since/ready_at can otherwise be up to _RECHECK_INTERVAL
+        # (15 minutes) stale, purely from time passing with no state_changed
+        # event to trigger a recompute -- the exact same reason
+        # websocket_api.py's own _handle_updates and diagnostics.py both
+        # already go through this, not the bare cache (see status_now's own
+        # docstring). version_size/installed_version/community_verdict
+        # aren't time-sensitive the same way, safe to read off either.
+        cached = data.coordinator.export_entry(_cached_or_raise(data, entity_id), dt_util.utcnow())
+        to_version = call.data.get(ATTR_TO_VERSION)
+        if to_version is not None and to_version != cached["latest_version"]:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="invalid_to_version",
+                translation_placeholders={"entity_id": entity_id, "to_version": to_version},
+            )
+        to_version = cached["latest_version"]
+
+        pending = data.install_manager.pending_for(entity_id)
+        auto_install_at = (
+            pending.execute_at.isoformat() if pending is not None and pending.to_version == to_version else None
+        )
+
+        ai_check = data.install_manager.ai_check_result(entity_id, to_version)
+        ai_safety_check = {"status": ai_check[0], "reason": ai_check[1]} if ai_check is not None else None
+
+        community_verdict = cached.get("community_verdict")
+        community_votes = (
+            {
+                "healthy_count": community_verdict.get("healthy_count", 0),
+                "problematic_count": community_verdict.get("problematic_count", 0),
+            }
+            if community_verdict is not None
+            else None
+        )
+
+        result: ServiceResponse = {
+            "jump_from": cached.get("installed_version"),
+            "jump_to": to_version,
+            "jump_size": cached["version_size"],
+            "status": cached["status"],
+            "available": cached.get("available_since"),
+            # coordinator.py's own ready_at and ready_since are
+            # complementary, never both set at once (confirmed by reading
+            # _resolve_ready_since/_cache_timing_fields): ready_at is a
+            # future projection, only set while still "waiting"; ready_since
+            # is the stable "since when" instant, only set once genuinely
+            # "ready". Combined into one "ready" moment here -- direct user
+            # feedback, 2026-12-21: simpler for a caller than two fields
+            # with opposite null-logic for what's conceptually one instant.
+            "ready": cached.get("ready_at") or cached.get("ready_since"),
+            "auto_install": auto_install_at,
+            "community_votes": community_votes,
+            "ai_safety_check": ai_safety_check,
+        }
+        if call.data[ATTR_RELEASE_NOTES]:
+            # Same call object, same entity_id/to_version it already read
+            # above -- call.data has no to_version at all if the caller
+            # didn't pass one, which _async_get_release_notes resolves to
+            # cached["latest_version"] itself exactly the same way this
+            # function just did.
+            notes_result = await _async_get_release_notes(call)
+            # messages too, not just notes: an entity's own warning/info/
+            # error message (e.g. "do not unplug while updating", see this
+            # module's own docstring) matters just as much to an automation
+            # as the notes text itself. owner/repo/release_url deliberately
+            # left out, same scope decided for the rest of get_details.
+            result["release_notes"] = {"notes": notes_result["notes"], "messages": notes_result["messages"]}
+        return result
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_GET_RELEASE_NOTES,
@@ -555,4 +653,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN, SERVICE_CANCEL_SCHEDULED_INSTALL, _async_cancel_scheduled_install, schema=_SERVICE_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_DETAILS,
+        _async_get_details,
+        schema=_GET_DETAILS_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
     )

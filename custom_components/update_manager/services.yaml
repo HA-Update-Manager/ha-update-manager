@@ -24,3 +24,20 @@ cancel_scheduled_install:
       example: "2026.10.0"
       selector:
         text:
+get_details:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            domain: update
+    to_version:
+      required: false
+      example: "2026.10.0"
+      selector:
+        text:
+    release_notes:
+      required: false
+      selector:
+        boolean:
