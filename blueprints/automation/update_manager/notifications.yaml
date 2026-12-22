@@ -98,6 +98,20 @@ action:
           # looks brand new. Skipped outright rather than notified on a
           # from_state this automation never actually saw happen.
           - "{{ trigger.from_state is not none }}"
+          # Direct user feedback, 2026-12-21: reloading Update Manager
+          # itself (not a full HA restart) re-notified every pending entity
+          # too, even with nothing actually changed. Unlike the restart
+          # case above, trigger.from_state there is never none: the sensor
+          # genuinely passes through "unavailable" while its platform
+          # reloads, a real (if short-lived) state with no entities
+          # attribute of its own, so before_ids reads as empty the same way
+          # and everything pending looks brand new again once the reload
+          # finishes and the real state comes back. Both sides of that
+          # unavailable blip are skipped outright -- the sensor going
+          # unavailable is never itself a real content change worth
+          # diffing, in either direction.
+          - "{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}"
+          - "{{ trigger.to_state is not none and trigger.to_state.state not in ['unavailable', 'unknown'] }}"
         sequence:
           - variables:
               before: "{{ trigger.from_state.attributes.entities | default([]) }}"
@@ -216,8 +230,11 @@ action:
           - condition: trigger
             id: failed_changed
           - "{{ notify_install_failed }}"
-          # Same restart-burst reasoning as the pending branch above.
+          # Same restart-burst and reload-unavailable-blip reasoning as the
+          # pending branch above.
           - "{{ trigger.from_state is not none }}"
+          - "{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}"
+          - "{{ trigger.to_state is not none and trigger.to_state.state not in ['unavailable', 'unknown'] }}"
         sequence:
           - variables:
               before: "{{ trigger.from_state.attributes.entities | default([]) }}"
@@ -287,6 +304,10 @@ action:
           # won't auto-install" before a restart got re-notified for it,
           # all at once, the instant HA started back up.
           - "{{ trigger.from_state is not none }}"
+          # Same restart-burst and reload-unavailable-blip reasoning as the
+          # pending branch above.
+          - "{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}"
+          - "{{ trigger.to_state is not none and trigger.to_state.state not in ['unavailable', 'unknown'] }}"
         sequence:
           - variables:
               before: "{{ trigger.from_state.attributes.entities | default([]) }}"
