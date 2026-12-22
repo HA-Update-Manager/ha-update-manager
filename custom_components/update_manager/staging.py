@@ -17,36 +17,37 @@ if TYPE_CHECKING:
     # without needing package-relative imports to resolve.
     from .semver import Size
 
-StagingStatus = Literal["ready", "waiting", "blocked"]
+StagingStatus = Literal["ready", "waiting"]
 
 
 class StagingRules(NamedTuple):
     """Wait time before showing/installing is allowed, per size. Every
-    size -- including "large" -- is independently configurable: a wait of
-    None means "always blocked", never resolving to "ready" on its own no
-    matter how long the update has existed, but that's a choice encoded in
-    the rules passed in, not something this module enforces on anyone's
-    behalf. Being conservative about "large" is the *default* (see
-    DEFAULT_RULES below), not a built-in floor a user can't turn off --
-    same reasoning as Core/Supervisor/HAOS being a hard, non-configurable
-    exception elsewhere in this project, except here even the default is
-    meant to be overridable."""
+    size -- including "large" -- is independently configurable, but always
+    a real, finite wait: there's no "never ready" option (removed
+    2026-12-22, see this module's own git history -- a None sentinel for
+    that used to exist, but rules_from_options never produced one and
+    there was never a settings UI field for it either, so "blocked" could
+    never actually occur outside a hand-built StagingRules in a test).
+    Being conservative about "large" is the *default* (see DEFAULT_RULES
+    below), not a built-in floor a user can't turn off -- same reasoning
+    as Core/Supervisor/HAOS being a hard, non-configurable exception
+    elsewhere in this project, except here even the default is meant to be
+    overridable."""
 
-    small_wait: timedelta | None
-    medium_wait: timedelta | None
-    large_wait: timedelta | None
+    small_wait: timedelta
+    medium_wait: timedelta
+    large_wait: timedelta
 
 
 # A reasonable, conservative starting point, not this module's own
 # hardcoded opinion beyond providing *a* sensible default -- the actual,
 # user-configurable choice lives in the Settings tab (see const.py's
 # DEFAULT_WAIT_DAYS and its own note on why there's no separate preset
-# picker anymore). large_wait defaults to None (always blocked) but,
-# unlike the previous design, a caller can set it to a real timedelta.
+# picker anymore).
 DEFAULT_RULES = StagingRules(
     small_wait=timedelta(0),
     medium_wait=timedelta(days=7),
-    large_wait=None,
+    large_wait=timedelta(days=14),
 )
 
 
@@ -57,7 +58,7 @@ class StagingResult(NamedTuple):
     remaining: timedelta | None
 
 
-def wait_for_size(rules: StagingRules, size: Size) -> timedelta | None:
+def wait_for_size(rules: StagingRules, size: Size) -> timedelta:
     """The one place that maps a size to its field on StagingRules --
     coordinator.py needs this same lookup for its own recorder-query
     shortcut, so it imports this instead of re-deriving it."""
@@ -74,18 +75,15 @@ def wait_deadline_for_size(
     rules: StagingRules,
     *,
     min_ready_at: datetime | None = None,
-) -> datetime | None:
+) -> datetime:
     """The instant this size's wait ends: `available_since + wait`, raised
     to `min_ready_at` when given and later (see evaluate_staging's own
-    docstring for why). None when this size's wait is configured to always
-    block. Shared by evaluate_staging below and coordinator.py's own
-    _staged_result/_resolve_ready_since, which both separately need this
-    same deadline besides the ready/waiting/remaining verdict itself --
-    found by code review, 2026-12-16, previously hand-copied three times."""
-    wait = wait_for_size(rules, size)
-    if wait is None:
-        return None
-    deadline = available_since + wait
+    docstring for why). Shared by evaluate_staging below and
+    coordinator.py's own _staged_result/_resolve_ready_since, which both
+    separately need this same deadline besides the ready/waiting/remaining
+    verdict itself -- found by code review, 2026-12-16, previously
+    hand-copied three times."""
+    deadline = available_since + wait_for_size(rules, size)
     if min_ready_at is not None and min_ready_at > deadline:
         deadline = min_ready_at
     return deadline
@@ -114,9 +112,6 @@ def evaluate_staging(
     its own small-update wait, without disturbing the frozen anchor for
     every other case."""
     deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=min_ready_at)
-    if deadline is None:
-        return StagingResult("blocked", None)
-
     remaining = deadline - now
     if remaining <= timedelta(0):
         return StagingResult("ready", None)

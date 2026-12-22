@@ -19,9 +19,6 @@
             "waiting": {
                 "name": "Uitgesteld"
             },
-            "blocked": {
-                "name": "Afgeraden"
-            },
             "skipped": {
                 "name": "Overgeslagen"
             },

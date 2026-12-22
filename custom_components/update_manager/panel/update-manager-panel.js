@@ -587,21 +587,25 @@ function pickKnownSettings(data) {
 }
 
 // Status sorts green-orange-red (safest first), requested directly by the
-// user. Within "ready"/"blocked", oldest-available first (the longest-
+// user. Within "ready", oldest-available first (the longest-
 // standing, most "proven" update sinks to the top of its group); within
 // "waiting", soonest-to-turn-green first instead (least remaining_seconds)
 // -- oldest-available doesn't mean the same thing there (found live: a
 // "large" update available 59 days into a 60-day wait sorted above a
 // "medium" update 12 hours from ready, since it had simply existed longer,
 // not because it was closer to actionable).
-const STATUS_SORT_PRIORITY = { ready: 0, waiting: 1, blocked: 2, skipped: 3 };
+const STATUS_SORT_PRIORITY = { ready: 0, waiting: 1, skipped: 2 };
 
 // One shared fallback for an unrecognized/future status value, used by
 // every lookup keyed on u.status below (sort priority, grouping) --
 // previously each had its own independent hardcoded fallback, silently
 // drifting apart whenever only one of them was updated for a new status
-// value.
-const _FALLBACK_STATUS = "blocked";
+// value. "waiting" specifically (removed 2026-12-22, used to be "blocked"
+// before that status was retired as unreachable): an unrecognized status
+// still deserves to stay visible rather than being silently dropped, and
+// "waiting" is the remaining bucket that best fits "something not
+// immediately actionable yet" without inventing undue urgency either.
+const _FALLBACK_STATUS = "waiting";
 
 // Tier-by-tier, not one packed number -- a single additive key worked while
 // every status only ever needed one secondary ordering, but "ready" now
@@ -1267,7 +1271,7 @@ function formatVersionJump(from, to, fromReal, toReal) {
 const _PRERELEASE_KEYWORDS = new Set(["alpha", "beta", "rc", "dev", "pre", "preview", "nightly", "test"]);
 function _isPrereleaseVersion(version) {
   if (version == null) return false;
-  const stripped = _stripVersionPrefix(String(version));
+  const stripped = _stripVersionPrefix(version);
   const dashIndex = stripped.indexOf("-");
   if (dashIndex === -1) return false;
   const suffix = stripped.slice(dashIndex + 1);
@@ -1495,10 +1499,10 @@ function installMethodText(tr, entry) {
 
 // Grouped by status, not by domain/category (changed 2026-07-16, direct
 // user feedback: status is what you actually act on, not which
-// integration something came from) -- Ready first, then Postponed, then
-// Discouraged, same order as the status sort itself.
+// integration something came from) -- Ready first, then Postponed, same
+// order as the status sort itself.
 //
-// Two categories pulled out of that ready/waiting/blocked bucketing
+// Two categories pulled out of that ready/waiting bucketing
 // entirely, both shown last (direct user feedback: "Skipped" at the top
 // read as quite odd -- neither of these is something you act on via
 // the usual ready/waiting flow, so both sink below it), in the same
@@ -1520,7 +1524,7 @@ function installMethodText(tr, entry) {
 // HA's own single shared one), living in the same menu/location HA's own
 // page puts its own single toggle. Classification itself is unchanged by
 // either flag -- hiding a group drops it from the returned list below, it
-// never reclassifies those entities into ready/waiting/blocked instead.
+// never reclassifies those entities into ready/waiting instead.
 // Shared with _syncOverflowMenu (see its own comment), so the "what counts
 // as skipped/not installable" rule only lives in one place.
 function isNotInstallableUpdate(u) {
@@ -1546,7 +1550,7 @@ function groupUpdates(tr, updates, showSkipped = true, showNotInstallable = true
   const skipped = updates.filter(isSkippedUpdate);
   const installable = updates.filter((u) => u.installable && u.status !== "skipped");
 
-  const byStatus = { ready: [], waiting: [], blocked: [] };
+  const byStatus = { ready: [], waiting: [] };
   installable.forEach((u) => {
     (byStatus[u.status] || byStatus[_FALLBACK_STATUS]).push(u);
   });
@@ -1554,7 +1558,6 @@ function groupUpdates(tr, updates, showSkipped = true, showNotInstallable = true
   const groups = [];
   if (byStatus.ready.length) groups.push({ key: "ready", title: tr.group_ready, entities: byStatus.ready });
   if (byStatus.waiting.length) groups.push({ key: "waiting", title: tr.group_waiting, entities: byStatus.waiting });
-  if (byStatus.blocked.length) groups.push({ key: "blocked", title: tr.group_blocked, entities: byStatus.blocked });
   if (showSkipped && skipped.length) {
     groups.push({ key: "skipped", title: tr.group_skipped(skipped.length), entities: skipped });
   }
@@ -3140,9 +3143,16 @@ function _findEmbeddedUpstreamRelease(notes, ownOwner, ownRepo, fromVersion) {
 // /simplify, 2026-12-17: this used to strip any leading v/V unconditionally,
 // a second, subtly looser implementation of the same rule _isPrereleaseVersion
 // already had its own correct, digit-gated copy of -- now the one shared
-// implementation both call.
+// implementation both call. Coerces to String and trims whitespace first,
+// same as semver.py's own str(version).strip() -- found while auditing
+// this mirror for drift, 2026-12-22: this used to only coerce at
+// _isPrereleaseVersion's own call site below (the one call site that
+// needed it, version there can arrive as a non-string), leaving the other
+// two call sites further down to assume an already-clean string
+// themselves.
 function _stripVersionPrefix(version) {
-  return /^[vV](?=\d)/.test(version) ? version.slice(1) : version;
+  const trimmed = String(version).trim();
+  return /^[vV](?=\d)/.test(trimmed) ? trimmed.slice(1) : trimmed;
 }
 
 function _findChangelogHeadingIndex(text, version) {
@@ -5363,7 +5373,7 @@ class UpdateManagerPanel extends HTMLElement {
   // network is asked to install while one is already in flight, reactive not
   // proactive: an untouched sibling still sitting in "Ready to update"
   // shows no queue card at all). Same building blocks as the normal
-  // ready/waiting/blocked cards below (_buildListRow, installingIndicatorNode),
+  // ready/waiting cards below (_buildListRow, installingIndicatorNode),
   // just a different trailing state per row: the front entity gets the
   // usual installing spinner, the rest get a "waiting for X" pill instead
   // of a countdown, since there's nothing to count down, only "not yet".
@@ -5643,7 +5653,7 @@ class UpdateManagerPanel extends HTMLElement {
   // _loadAll() from this._rolloutGroups, see rollout_manager.py's own
   // rollout_groups_snapshot), null if entityId isn't part of any active
   // queue right now. Used both to exclude a queued/installing entity from
-  // its normal ready/waiting/blocked group (see _buildUpdatesList) and to
+  // its normal ready/waiting group (see _buildUpdatesList) and to
   // swap the dialog's Install button for the same "waiting for X" state
   // (no-override decision, see rollout_manager.py's own docstring: a
   // queued device can't jump the line from here either).
@@ -5692,7 +5702,7 @@ class UpdateManagerPanel extends HTMLElement {
 
     // Everything currently installing or held back (tier gate or Zigbee
     // model gate) goes into one "Installing" card above the normal
-    // ready/waiting/blocked groups (see _buildInstallingCard); any entity
+    // ready/waiting groups (see _buildInstallingCard); any entity
     // shown there is excluded from its normal group in the same pass
     // below, no duplicate row for the same entity in two places at once.
     // A plain, un-gated install only joins after INSTALLING_PROMOTE_DELAY_MS
@@ -5802,7 +5812,7 @@ class UpdateManagerPanel extends HTMLElement {
       // Only the "ready" group -- matches real HA's own placement
       // (ha-config-section-updates.ts's own showUpdateAll), and direct
       // user feedback specifically asked for it there, not for postponed/
-      // discouraged/skipped/not-installable groups where bulk-installing
+      // skipped/not-installable groups where bulk-installing
       // isn't the point. Plain ha-button, not ha-progress-button -- real
       // HA's own button here has no loading state of its own either
       // (confirmed against its exact source): _updateAll doesn't gate
@@ -7728,7 +7738,7 @@ class UpdateManagerPanel extends HTMLElement {
 
     // Hoisted above the header, direct user feedback 2026-07-29: the
     // header's own brief .state value always shows the plain status
-    // (ready/waiting/skipped/blocked) regardless of what the alert below
+    // (ready/waiting/skipped) regardless of what the alert below
     // says -- it's the one place answering "which group is this filed
     // under", not something to hide just because the alert repeats the
     // same word. `heldBackByCommunity` is still used to gate the plain
@@ -8741,19 +8751,6 @@ class UpdateManagerPanel extends HTMLElement {
           !!entry.release_notes &&
           _findChangelogHeadingIndex(entry.release_notes, entry.from_version) != null &&
           _findChangelogHeadingIndex(entry.release_notes, entry.to_version) == null;
-        // Temporary: install_log.py's own async_backfill_broken_release_notes
-        // docstring explains the bug this repairs (a since-fixed services.py
-        // tuple-unpacking bug, shipped 2026-09-30 to 2026-12-04, stored the
-        // bare repo owner name as release_notes instead of the real
-        // changelog). That backend sweep only runs on a manual refresh/the
-        // new hourly cycle; this lets opening this one entry repair itself
-        // immediately too, instead of waiting for either. Remove this once
-        // that backend sweep has had long enough to repair every affected
-        // entry on its own.
-        const releaseNotesLooksLikeBrokenOwner =
-          !!entry.release_notes &&
-          !!_parseGithubReleaseUrl(entry.release_url) &&
-          entry.release_notes === _parseGithubReleaseUrl(entry.release_url).owner;
         // Same last-resort GitHub fallback as the pending-update section
         // above (_fetchGithubReleaseNotesFallback) -- entry.release_notes is
         // only ever install_log.py's own snapshot of whatever the entity's
@@ -8800,7 +8797,7 @@ class UpdateManagerPanel extends HTMLElement {
         let releaseNotesSectionPromise = null;
         const ensureReleaseNotesSection = () => {
           if (releaseNotesSectionPromise) return releaseNotesSectionPromise;
-          if (entry.release_notes && !releaseNotesLooksWrongForThisJump && !releaseNotesLooksLikeBrokenOwner) {
+          if (entry.release_notes && !releaseNotesLooksWrongForThisJump) {
             // No downloads count here, unlike the pending-update section's
             // own call below: marketplaceInfo.downloads is the repository's
             // all-time total, not a per-version figure, and this card is
@@ -8871,22 +8868,6 @@ class UpdateManagerPanel extends HTMLElement {
             if (_BLOG_ANNOUNCEMENT_PROJECTS.has(`${owner}/${repo}`)) {
               const announcement = await this._fetchBlogAnnouncement(owner, repo, entry.to_version);
               linkUrl = announcement.url || correctedUrl;
-            }
-            // Temporary, same repair this closure's own
-            // releaseNotesLooksLikeBrokenOwner comment explains -- makes
-            // this live fetch's result stick in install_log.py's own
-            // storage too, not just this one render, fire-and-forget (the
-            // section right below already shows the real notes regardless
-            // of whether this save succeeds).
-            if (notes && releaseNotesLooksLikeBrokenOwner) {
-              this._hass
-                .callWS({
-                  type: "update_manager/patch_history_release_notes",
-                  entity_id: entry.entity_id,
-                  to_version: entry.to_version,
-                  release_notes: notes,
-                })
-                .catch(() => {});
             }
             loader.remove();
             if (isDialogStale()) return;
@@ -9080,7 +9061,7 @@ class UpdateManagerPanel extends HTMLElement {
       // primary action. Direct user feedback, 2026-07-29, after "filled"
       // rendered as a pale, secondary-looking blue that felt secondary
       // rather than primary. Only "accent" once this is actually ready,
-      // when the open-update button can just be primary -- while still waiting/skipped/blocked,
+      // when the open-update button can just be primary -- while still waiting/skipped,
       // encouraging manual install with the loudest button in the dialog
       // would work against the whole point of staging in the first
       // place. Still the exact same button either way, just quieter
@@ -9289,7 +9270,7 @@ class UpdateManagerPanel extends HTMLElement {
       // unstripped text back, as if the normalization never happened.
       this._formData = { ...this._formData, ...settingsOnly };
       // Re-fetch Updates/History too, not just settings -- new rules can
-      // change an entity's ready/waiting/blocked verdict immediately (see
+      // change an entity's ready/waiting verdict immediately (see
       // coordinator.py's async_update_rules). Doesn't re-render (this only
       // updates the background data model): the Settings tab is what's
       // open right now, and rebuilding its own form mid-edit would drop

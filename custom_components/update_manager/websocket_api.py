@@ -335,12 +335,6 @@ async def _handle_refresh_community_verdicts(
     # cheap enough to just always run alongside the version-real backfill
     # above rather than behind its own narrower trigger.
     await data.install_log.async_backfill_addon_display()
-    # One-time repair for an already-logged entry's own release_notes,
-    # broken by a now-fixed tuple-unpacking bug -- see
-    # async_backfill_broken_release_notes's own docstring. Same access
-    # token the live dialog's own GitHub fallback already uses.
-    access_token = await data.github_auth_manager.async_get_valid_access_token()
-    await data.install_log.async_backfill_broken_release_notes(access_token)
     await _async_reconcile_my_votes(hass, data)
     await data.install_manager.async_force_reevaluate()
     # Same "a manual refresh should also retry what's stale" intent as
@@ -935,32 +929,6 @@ def _handle_install_log(hass: HomeAssistant, connection: websocket_api.ActiveCon
         entries = [all_entries[i] for i in sorted(keep)]
         has_more = len(entries) < len(all_entries)
     connection.send_result(msg["id"], {"entries": entries, "has_more": has_more})
-
-
-@websocket_api.require_admin
-@websocket_api.async_response
-@websocket_api.websocket_command(
-    {
-        vol.Required("type"): "update_manager/patch_history_release_notes",
-        vol.Required("entity_id"): str,
-        vol.Required("to_version"): str,
-        vol.Required("release_notes"): str,
-    }
-)
-async def _handle_patch_history_release_notes(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
-) -> None:
-    """Temporary: see InstallLog.async_patch_release_notes's own docstring
-    and TODO-CLAUDE.md. Called by the panel right after its own
-    History-entry expand already fetched real notes live to repair a
-    bare-owner-name entry it noticed on screen -- this just makes that
-    fetch's result stick for next time too, instead of only that render."""
-    data = _get_data(hass)
-    if not data:
-        connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
-        return
-    await data.install_log.async_patch_release_notes(msg["entity_id"], msg["to_version"], msg["release_notes"])
-    connection.send_result(msg["id"])
 
 
 @websocket_api.require_admin
@@ -1832,7 +1800,6 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_spook_blueprint_source)
     websocket_api.async_register_command(hass, _handle_device_identity)
     websocket_api.async_register_command(hass, _handle_install_log)
-    websocket_api.async_register_command(hass, _handle_patch_history_release_notes)
     websocket_api.async_register_command(hass, _handle_cancel_pending_install)
     websocket_api.async_register_command(hass, _handle_retry_ai_check)
     websocket_api.async_register_command(hass, _handle_force_ready)

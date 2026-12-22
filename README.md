@@ -42,15 +42,17 @@ that looks and feels like it's always been part of Home Assistant.
 
 ## Installation
 
+<!-- ha-marketplace:exclude-start -->
 This integration is available via Home Assistant's built-in [Marketplace](https://contributors.home-assistant.io/marketplace/).
 
 [![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=HA-Update-Manager&repository=ha-update-manager&category=integration)
 
 1. Go to the Marketplace in your Home Assistant.
 2. Search for "Update Manager" and download it.
-3. Confirm the setup dialog that opens automatically, no restart needed.
-4. Open the **Update Manager** entry in the sidebar to review updates and adjust the rules (Settings
-   tab).
+<!-- ha-marketplace:exclude-end -->
+
+Confirm the setup dialog that opens automatically (no restart needed), then open the **Update
+Manager** entry in the sidebar to review updates and adjust the rules (Settings tab).
 
 There's nothing to fill in during setup itself; every actual setting lives on Update Manager's own
 Settings tab.

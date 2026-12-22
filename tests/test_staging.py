@@ -17,17 +17,15 @@ NOW = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
 class TestEvaluateStagingDefaults:
-    def test_large_is_blocked_by_default(self):
+    def test_large_waits_by_default(self):
         result = staging.evaluate_staging("large", available_since=NOW, now=NOW)
-        assert result.status == "blocked"
-        assert result.remaining is None
+        assert result.status == "waiting"
+        assert result.remaining == timedelta(days=14)
 
-    def test_large_blocked_by_default_even_after_a_long_time(self):
-        # Blocked means "needs a manual decision", not "waiting" -- time
-        # passing never resolves it on its own under the default rules.
-        long_ago = NOW - timedelta(days=365)
-        result = staging.evaluate_staging("large", available_since=long_ago, now=NOW)
-        assert result.status == "blocked"
+    def test_large_ready_once_its_default_wait_elapses(self):
+        now = NOW + timedelta(days=14)
+        result = staging.evaluate_staging("large", available_since=NOW, now=now)
+        assert result.status == "ready"
 
     def test_small_ready_immediately_with_default_rules(self):
         result = staging.evaluate_staging("small", available_since=NOW, now=NOW)
@@ -62,7 +60,7 @@ class TestEvaluateStagingCustomRules:
         rules = staging.StagingRules(
             small_wait=timedelta(days=1),
             medium_wait=timedelta(days=14),
-            large_wait=None,
+            large_wait=timedelta(days=30),
         )
         result = staging.evaluate_staging("small", available_since=NOW, now=NOW, rules=rules)
         assert result.status == "waiting"
@@ -72,16 +70,12 @@ class TestEvaluateStagingCustomRules:
         rules = staging.StagingRules(
             small_wait=timedelta(0),
             medium_wait=timedelta(0),
-            large_wait=None,
+            large_wait=timedelta(days=30),
         )
         result = staging.evaluate_staging("medium", available_since=NOW, now=NOW, rules=rules)
         assert result.status == "ready"
 
-    def test_large_can_be_given_a_real_wait_instead_of_always_blocked(self):
-        # Nothing in this module hardcodes "large is always blocked" -- that's
-        # just what DEFAULT_RULES chooses. A user who explicitly wants large
-        # updates to become "ready" after a (probably long) wait can
-        # configure that.
+    def test_large_can_be_given_a_much_longer_wait_than_the_default(self):
         rules = staging.StagingRules(
             small_wait=timedelta(0),
             medium_wait=timedelta(days=7),
@@ -96,16 +90,17 @@ class TestEvaluateStagingCustomRules:
         )
         assert ready.status == "ready"
 
-    def test_small_can_be_forced_to_always_blocked_too(self):
-        # Symmetric with the above: any size can be locked to "always
-        # blocked" via None, not just "large".
+    def test_large_can_also_be_given_a_much_shorter_wait(self):
+        # Symmetric with the above: any size's wait is just a plain,
+        # independently configurable timedelta, nothing size-specific
+        # hardcoded beyond DEFAULT_RULES's own starting point.
         rules = staging.StagingRules(
-            small_wait=None,
+            small_wait=timedelta(0),
             medium_wait=timedelta(days=7),
-            large_wait=None,
+            large_wait=timedelta(0),
         )
-        result = staging.evaluate_staging("small", available_since=NOW, now=NOW, rules=rules)
-        assert result.status == "blocked"
+        result = staging.evaluate_staging("large", available_since=NOW, now=NOW, rules=rules)
+        assert result.status == "ready"
 
 
 class TestEvaluateStagingMinReadyAt:
@@ -120,7 +115,7 @@ class TestEvaluateStagingMinReadyAt:
         rules = staging.StagingRules(
             small_wait=timedelta(days=4),
             medium_wait=timedelta(days=7),
-            large_wait=None,
+            large_wait=timedelta(days=14),
         )
         version_since = NOW
         result = staging.evaluate_staging(
@@ -137,7 +132,7 @@ class TestEvaluateStagingMinReadyAt:
         # The normal case: the anchor's own wait hasn't elapsed yet, and
         # min_ready_at (a fresh version just seen) is well before it, so
         # the later of the two (the normal deadline) still wins.
-        rules = staging.StagingRules(small_wait=timedelta(0), medium_wait=timedelta(days=7), large_wait=None)
+        rules = staging.StagingRules(small_wait=timedelta(0), medium_wait=timedelta(days=7), large_wait=timedelta(days=14))
         result = staging.evaluate_staging(
             "medium",
             available_since=NOW,
@@ -149,7 +144,7 @@ class TestEvaluateStagingMinReadyAt:
         assert result.remaining == timedelta(days=4)
 
     def test_min_ready_at_satisfied_resolves_ready(self):
-        rules = staging.StagingRules(small_wait=timedelta(days=4), medium_wait=timedelta(days=7), large_wait=None)
+        rules = staging.StagingRules(small_wait=timedelta(days=4), medium_wait=timedelta(days=7), large_wait=timedelta(days=14))
         result = staging.evaluate_staging(
             "medium",
             available_since=NOW - timedelta(days=30),

@@ -49,7 +49,7 @@ from .postponement_schedule import DayRule, EMPTY_SCHEDULE, PostponementSchedule
 from .zigbee import slugify_zigbee_model
 from .zigbee_ota_release_notes import parse_zigbee_ota_version
 from .semver import Size, classify_version_size, is_new_pending_episode, size_rank, strip_version_prefix
-from .staging import StagingRules, StagingResult, evaluate_staging, wait_deadline_for_size, wait_for_size
+from .staging import StagingRules, StagingResult, evaluate_staging, wait_deadline_for_size
 from .vendor_fallback_urls import release_url_for_entity
 
 _LOGGER = logging.getLogger(__name__)
@@ -211,10 +211,10 @@ def _is_whitelisted_for_auto_install(entity_id: str, whitelisted_entities: froze
 
 
 # The shape any status without a countdown attached to it uses, whether
-# that's staging.py's own "blocked"/a "ready" that isn't projected any
-# further out, or coordinator.py's own "skipped" (which isn't a StagingResult
-# at all, see status_now's own comment) -- one literal, reused everywhere
-# this shape is needed instead of each call site hand-writing its own copy.
+# that's staging.py's own "ready" that isn't projected any further out, or
+# coordinator.py's own "skipped" (which isn't a StagingResult at all, see
+# status_now's own comment) -- one literal, reused everywhere this shape is
+# needed instead of each call site hand-writing its own copy.
 _NO_TIMING_FIELDS = {"remaining_seconds": None, "ready_at": None}
 
 
@@ -243,15 +243,13 @@ def _cache_timing_fields(result: StagingResult, now: datetime) -> dict:
     }
 
 
-def _min_ready_at(version_since: datetime, rules: StagingRules) -> datetime | None:
+def _min_ready_at(version_since: datetime, rules: StagingRules) -> datetime:
     """The earliest instant a never-before-seen pending version is allowed
     to count as ready, regardless of how long its episode's own frozen
     anchor has already been waiting -- fixes issue #17 follow-up
     (WashWise, 2026-12-12), where a patch that showed up after the frozen
-    anchor's wait had already elapsed used to read as ready instantly.
-    None (no floor) when rules.small_wait itself is None, since that
-    setting means "needs a manual decision", not "block forever"."""
-    return version_since + rules.small_wait if rules.small_wait is not None else None
+    anchor's wait had already elapsed used to read as ready instantly."""
+    return version_since + rules.small_wait
 
 
 def _version_size_real(installed_version_real: str | None, latest_version_real: str | None) -> Size | None:
@@ -335,13 +333,12 @@ InstallListener = Callable[[str, str, str, State, bool], None]
 def rules_from_options(options: dict) -> StagingRules:
     """Builds a StagingRules from the settings panel's stored values, falling
     back to const.py's own DEFAULT_WAIT_DAYS for anything not set yet (e.g.
-    before the settings have ever been saved) -- not staging.py's own
-    DEFAULT_RULES, whose large_wait=None means "always blocked". DEFAULT_WAIT_DAYS
-    gives "large" a real, finite wait, so a freshly-created config entry
-    (options == {}) reads like a freshly-saved default setup, not like a
-    deliberate "block all major updates forever" choice nobody actually
-    made. Fixed 2026-07-16: found live -- a brand new install showed a major
-    update as blocked/red before anyone had ever opened the settings tab."""
+    before the settings have ever been saved), not staging.py's own
+    DEFAULT_RULES -- the two happen to differ (1/3/7 days here vs. 0/7/14
+    there), since DEFAULT_WAIT_DAYS reflects this project's actual live
+    default settings while DEFAULT_RULES is only ever staging.py's own
+    standalone fallback for calling evaluate_staging directly (tests, or no
+    rules argument at all)."""
 
     def _wait(days_key: str) -> timedelta:
         return timedelta(days=options.get(days_key, DEFAULT_WAIT_DAYS[days_key]))
@@ -1186,7 +1183,7 @@ class UpdateManagerCoordinator:
         derived from staging rules at all (see _cache_skipped), it's a
         direct reflection of HA's own skipped_version state; recomputing
         staging over it here would silently overwrite it back to a
-        ready/waiting/blocked verdict on every settings save or periodic
+        ready/waiting verdict on every settings save or periodic
         recheck, even though the entity's real HA state never actually
         changed (still genuinely skipped). Only a real _async_refresh_one,
         triggered by an actual state_changed event, should ever transition
@@ -1420,7 +1417,7 @@ class UpdateManagerCoordinator:
         schedule too) without a full entry reload (see __init__.py's
         update_listener): the already-cached installed_version/
         latest_version/available_since facts don't change just because the
-        settings did, only the derived ready/waiting/blocked verdict (and
+        settings did, only the derived ready/waiting verdict (and
         now also auto_install_excluded) does -- cheap to recompute in place,
         no recorder round-trip needed. Found live: the Updates/History tabs
         briefly went empty after every settings save, while the old
@@ -1948,11 +1945,6 @@ class UpdateManagerCoordinator:
         through to it and to this method's own wait_deadline_for_size call
         below unchanged."""
         result = self._staging_result(entity_id, latest, size, available_since, min_ready_at, now, rules)
-        if result.status not in ("ready", "waiting"):
-            # "blocked" needs a manual decision regardless of any schedule;
-            # "skipped" never reaches here at all (see _recompute_all's own
-            # guard, and _async_cache_active never produces it either).
-            return result
         if self._is_force_ready(entity_id, latest):
             # The "Ready now" override (_staging_result's own force_ready
             # branch, a couple lines up) is a deliberate, explicit decision
@@ -1969,20 +1961,14 @@ class UpdateManagerCoordinator:
             # override existing specifically to skip past that too, not
             # just past the wait-days math.
             return result
-        # Provably non-None here: evaluate_staging (inside
-        # _staging_result above) only ever produces "ready"/"waiting",
-        # the two statuses the early return at this method's own top
-        # already filtered down to, when its own, identically-sourced
-        # wait_deadline_for_size(size, ...) call came back non-None (None
-        # means "blocked" instead, see evaluate_staging's own body).
         wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=min_ready_at)
-        assert wait_deadline is not None
         return self._apply_schedule_gate(result, wait_deadline, now)
 
     def _apply_schedule_gate(self, result: StagingResult, wait_deadline: datetime, now: datetime) -> StagingResult:
         """The actual schedule composition -- called only by _staged_result
-        above, already past its own "ready"/"waiting" guard, so `result` is
-        never "blocked"/"skipped" here. Split out from _staged_result on its
+        above, whose own `result` is always "ready" or "waiting" (the only
+        two values evaluate_staging can produce), never "skipped". Split out
+        from _staged_result on its
         own (rather than inlined) purely so its own considerable amount of
         reasoning about *why* `wait_deadline`/`as_local` below are correct
         doesn't have to live inside _staged_result's own, shorter docstring.
@@ -2067,9 +2053,7 @@ class UpdateManagerCoordinator:
         passed straight through instead of being rederived here too.
 
         None only when genuinely nothing to show: still "waiting" (hasn't
-        happened yet), this size's own wait is configured to permanently
-        block (no wait period to resolve at all, see evaluate_staging's own
-        "blocked" branch), or (the one real gap) a "Ready now" override
+        happened yet), or (the one real gap) a "Ready now" override
         recorded before self._force_ready gained its own "at" timestamp,
         whose actual click time was simply never persisted."""
         if status == "waiting":
@@ -2078,8 +2062,6 @@ class UpdateManagerCoordinator:
             record = self._force_ready.get(self._stable_key(entity_id)) or {}
             return record.get("at")
         wait_deadline = wait_deadline_for_size(size, available_since, rules, min_ready_at=min_ready_at)
-        if wait_deadline is None:
-            return None
         if self._schedule_active:
             target = next_allowed_ready(self.schedule, dt_util.as_local(wait_deadline))
             if target is not None:
@@ -2100,10 +2082,9 @@ class UpdateManagerCoordinator:
         "Postponed" correctly: same underlying fact, two different
         answers depending on which path asked.
 
-        Only overrides "ready": a "blocked" entity (community-held-back)
-        couldn't have reached a real install attempt in the first place, so
-        the two shouldn't actually co-occur, but leaving "blocked" as-is
-        here is the safer choice if they somehow did."""
+        Only overrides "ready": the only other status staging.py's own
+        evaluate_staging can ever return is "waiting", which postponement
+        would report as anyway."""
         return "waiting" if status == "ready" and self._is_postponed(entity_id) else status
 
     def _derive_status_fields(self, entity_id: str, cached: dict, now: datetime) -> dict:
@@ -2173,7 +2154,7 @@ class UpdateManagerCoordinator:
         _recompute_all's own matching guard), not a staging-timing verdict
         _derive_status_fields would know how to reproduce; calling it for a
         genuinely skipped entity would wrongly overwrite "skipped" with
-        whatever ready/waiting/blocked the wait-days math alone says."""
+        whatever ready/waiting the wait-days math alone says."""
         if cached["status"] == "skipped":
             return {"status": "skipped", **_NO_TIMING_FIELDS}
         return self._derive_status_fields(cached["entity_id"], cached, now or dt_util.utcnow())
@@ -2211,19 +2192,11 @@ class UpdateManagerCoordinator:
         size = classify_version_size(current, latest, known_prerelease=known_prerelease)
         now = dt_util.utcnow()
         # Uses this entry's actual configured rules (settings panel), not
-        # always the hardcoded defaults -- a user may have given "large" a
-        # real wait instead of "always blocked". Only skip
-        # the recorder query when the *configured* wait for this size is
-        # None, since only then can available_since not change the answer.
+        # always the hardcoded defaults.
         rules = self.rules
-        configured_wait = wait_for_size(rules, size)
-        if configured_wait is None:
-            available_since = now
-            version_available_since = now
-        else:
-            available_since, version_available_since = await self._async_get_available_since(
-                entity_id, latest, size, known_prerelease=known_prerelease
-            )
+        available_since, version_available_since = await self._async_get_available_since(
+            entity_id, latest, size, known_prerelease=known_prerelease
+        )
         # available_since is still computed normally above either way, it's
         # a real fact used elsewhere (History); only the derived status/
         # remaining is overridden, see _staging_result's own comment.
@@ -2232,7 +2205,7 @@ class UpdateManagerCoordinator:
         ready_since = self._resolve_ready_since(entity_id, latest, size, available_since, min_ready_at, rules, result.status)
         # Some update entities (e.g. firmware that must be flashed manually)
         # only ever report that a newer version exists, with no install
-        # action at all -- ready/waiting/blocked is still meaningful for
+        # action at all -- ready/waiting is still meaningful for
         # "should you move to this version", but install_manager.py's
         # auto-install must gate on this: never call update.install on an
         # entity that doesn't support it.

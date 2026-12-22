@@ -1,10 +1,10 @@
 """One sensor per status the Updates tab itself groups by -- Ready to
-update, Postponed, Discouraged, Skipped, Not installable -- replacing the
+update, Postponed, Skipped, Not installable -- replacing the
 single UpdateManagerSummarySensor (direct user feedback, 2026-08-07: "State
 1 zegt niks" -- a lone summary sensor's state was just a bare "ready" count
 with everything else buried in attributes, not something you could point an
 automation's numeric_state trigger at for, say, "notify me when something's
-Discouraged"). update_status.categorize_updates does the actual grouping,
+Skipped"). update_status.categorize_updates does the actual grouping,
 mirroring the panel JS's own groupUpdates() exactly (see that module's own
 docstring for the shared precedence rule).
 
@@ -89,7 +89,7 @@ class UpdateManagerStatusSensor(SensorEntity):
 
     @property
     def icon(self) -> str | None:
-        """None for every status except blocked/not_installable (see
+        """None for every status except not_installable (see
         update_status.py's own icon_for_status docstring) -- returning None
         here falls straight back to icons.json's own translated default,
         exactly the icon this entity would show without this property
@@ -157,9 +157,9 @@ class UpdateManagerNeedsManualActionSensor(SensorEntity):
 
     @property
     def icon(self) -> str | None:
-        """Same "calm icon once the count is 0" treatment as blocked/
+        """Same "calm icon once the count is 0" treatment as
         not_installable above (see update_status.py's own icon_for_status
-        docstring) -- a 0 here is exactly as reassuring as those two."""
+        docstring) -- a 0 here is exactly as reassuring as that one."""
         return icon_for_status("needs_manual_action", self._attr_native_value)
 
     def _refresh_from_coordinator(self) -> None:
@@ -286,7 +286,7 @@ class UpdateManagerFailedInstallsSensor(SensorEntity):
 
     @property
     def icon(self) -> str | None:
-        """Same "calm icon once the count is 0" treatment as blocked/
+        """Same "calm icon once the count is 0" treatment as
         not_installable/needs_manual_action above: a 0 here is exactly
         as reassuring as those."""
         return icon_for_status("failed_installs", self._attr_native_value)

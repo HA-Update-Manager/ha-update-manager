@@ -11,7 +11,7 @@ from typing import Any
 
 # Order matters for STATUS_SENSORS in sensor.py (iterated to build entities
 # in a stable order) but not for this function itself.
-STATUSES = ("ready", "waiting", "blocked", "skipped", "not_installable")
+STATUSES = ("ready", "waiting", "skipped", "not_installable")
 
 
 def categorize_updates(updates: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -35,7 +35,6 @@ def categorize_updates(updates: list[dict[str, Any]]) -> dict[str, list[dict[str
     return {
         "ready": [u for u in remaining if u.get("status") == "ready"],
         "waiting": [u for u in remaining if u.get("status") == "waiting"],
-        "blocked": [u for u in remaining if u.get("status") == "blocked"],
         "skipped": skipped,
         "not_installable": not_installable,
     }
@@ -43,18 +42,16 @@ def categorize_updates(updates: list[dict[str, Any]]) -> dict[str, list[dict[str
 
 # icons.json's own "state" key only matches an exact string (confirmed
 # against developers.home-assistant.io's own icon-translations docs -- no
-# numeric/range syntax exists there), no use for a plain count. These two
-# statuses are the only ones with a real "should this catch your eye or
-# not" question worth answering at a glance (Discouraged/Not installable
-# both mean "something needs a decision"; Ready/Postponed/Skipped are just
-# neutral facts, a count of zero isn't more or less noteworthy there than
-# any other count), so only these two get a genuinely dynamic icon.
-# icons.json's own entries stay in place as the real translated defaults
-# (still used by anything reading icon-translations directly, and as the
-# "count > 0" case below, kept in sync by hand since icons.json can't be
-# read from Python).
+# numeric/range syntax exists there), no use for a plain count. Not
+# installable is the only one of these with a real "should this catch your
+# eye or not" question worth answering at a glance (something needs a
+# decision; Ready/Postponed/Skipped are just neutral facts, a count of zero
+# isn't more or less noteworthy there than any other count), so only this
+# one gets a genuinely dynamic icon. icons.json's own entries stay in place
+# as the real translated defaults (still used by anything reading
+# icon-translations directly, and as the "count > 0" case below, kept in
+# sync by hand since icons.json can't be read from Python).
 _CALM_ICONS = {
-    "blocked": "mdi:shield-check-outline",
     "not_installable": "mdi:check-circle-outline",
     # sensor.py's own UpdateManagerNeedsManualActionSensor, not one of the 5
     # STATUSES above (a different question entirely, see that class's own

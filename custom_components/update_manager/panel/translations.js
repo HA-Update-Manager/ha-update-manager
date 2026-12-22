@@ -123,10 +123,7 @@ export const TRANSLATIONS = {
     // nothing is literally "done" yet on its own -- it may already be
     // auto-installing (status_pending_install below covers that case
     // specifically, with a matching download icon instead of the alert's
-    // default one, see timerBadge). Orange is still waiting it out. Red is
-    // for status_blocked ("Discouraged", e.g. a problematic community
-    // verdict) that actively discourages an update; nothing
-    // in today's local rules produces it on their own (see the settings legend's note).
+    // default one, see timerBadge). Orange is still waiting it out.
     status_ready: "Ready to update",
     status_waiting_manual: (when) => `Ready to update ${when}`,
     status_waiting_soon: "Postponed (almost ready)",
@@ -135,7 +132,6 @@ export const TRANSLATIONS = {
     // full sentence -- the countdown itself already lives in the alert
     // body below via statusText).
     status_waiting_short: "Postponed",
-    status_blocked: "Discouraged",
     status_skipped: "Skipped",
     // The detail dialog's header badge, opened for a purely historical
     // entry (no pending update being tracked right now at all, so none of
@@ -513,7 +509,6 @@ export const TRANSLATIONS = {
     dialog_unskip: "Clear skipped",
     group_ready: "Ready to update",
     group_waiting: "Postponed",
-    group_blocked: "Discouraged",
     update_all: "Update all",
     // Postponed group's own header button (see _markAllReadyInGroup) --
     // same effect as the per-entity dialog_force_ready button above, just
@@ -736,7 +731,6 @@ export const TRANSLATIONS = {
     status_waiting_manual: (when) => `Klaar om te updaten ${when}`,
     status_waiting_soon: "Uitgesteld (bijna zo ver)",
     status_waiting_short: "Uitgesteld",
-    status_blocked: "Afgeraden",
     status_skipped: "Overgeslagen",
     status_skipped_suffix: "overgeslagen",
     status_update_available: "Update beschikbaar",
@@ -902,7 +896,6 @@ export const TRANSLATIONS = {
     dialog_unskip: "Overslaan ongedaan maken",
     group_ready: "Klaar om te updaten",
     group_waiting: "Uitgesteld",
-    group_blocked: "Afgeraden",
     update_all: "Alles updaten",
     mark_all_ready: "Alles klaar",
     mark_all_ready_started_toast: (count) =>

@@ -29,8 +29,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
-from .coordinator import UpdateManagerCoordinator, has_native_auto_update
-from .entity_rename import relabel_key
+from .coordinator import UpdateManagerCoordinator, _migrate_entity_id_keys_to_unique_id, has_native_auto_update
 from .rollout_manager import RolloutManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -52,38 +51,46 @@ class StagingSkipManager:
         # "waiting" update, see _async_evaluate_one's own use of this.
         self._rollout_manager = rollout_manager
         self._store: Store[dict[str, str]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
-        # entity_id -> the to_version *we* skipped it for -- never anyone
-        # else's skip, see this module's own docstring.
+        # Keyed by each entity's own unique_id (see _stable_key's own
+        # docstring), not entity_id -- mirrors coordinator.py's own
+        # self._available_since/_force_ready, and for the same reason: a
+        # rename must never lose track of our own skip. Migrated from
+        # entity_id keys the moment the entity registry is available, see
+        # async_load. Value is the to_version *we* skipped it for -- never
+        # anyone else's skip, see this module's own docstring.
         self._skipped: dict[str, str] = {}
-        # entity_id -> the exact latest_version a genuine external clear
-        # (confirmed via _pending_clears below, not this module's own
-        # unskip) was observed for -- this module must never auto-skip
-        # that exact entity/version pair again. Direct user feedback,
-        # 2026-08-13: "als ik via onze dialog de HA dialog open en daar
-        # speel met skipped, dan pakken we het niet op. Alsof we onze
-        # postponed skip status altijd maar blijven behouden" -- without
-        # this, _async_evaluate_one's own "waiting" branch has no way to
-        # tell "never skipped yet" apart from "the user just deliberately
-        # un-skipped this", so it re-applied hide_postponed on the very
-        # next pass regardless, silently undoing a real, deliberate user
-        # action within moments. Persisted (unlike self._pending_clears,
-        # deliberately transient) for the same restart-survival reason
-        # self._skipped/coordinator.py's own self._available_since already
-        # are -- a restart must not quietly re-skip something the user
-        # already opted out of. Self-clears the moment latest_version
-        # moves past the cleared version, same reasoning coordinator.py's
-        # own self._force_ready already relies on for itself: a stale
-        # record for an old version simply never matches again.
+        # Keyed by unique_id, same reasoning as self._skipped above. Value
+        # is the exact latest_version a genuine external clear (confirmed
+        # via _pending_clears below, not this module's own unskip) was
+        # observed for -- this module must never auto-skip that exact
+        # entity/version pair again. Direct user feedback, 2026-08-13: "als
+        # ik via onze dialog de HA dialog open en daar speel met skipped,
+        # dan pakken we het niet op. Alsof we onze postponed skip status
+        # altijd maar blijven behouden" -- without this, _async_evaluate_one's
+        # own "waiting" branch has no way to tell "never skipped yet" apart
+        # from "the user just deliberately un-skipped this", so it
+        # re-applied hide_postponed on the very next pass regardless,
+        # silently undoing a real, deliberate user action within moments.
+        # Persisted (unlike self._pending_clears, deliberately transient)
+        # for the same restart-survival reason self._skipped already is --
+        # a restart must not quietly re-skip something the user already
+        # opted out of. Self-clears the moment latest_version moves past
+        # the cleared version, same reasoning coordinator.py's own
+        # self._force_ready already relies on for itself: a stale record
+        # for an old version simply never matches again.
         self._user_cleared_store: Store[dict[str, str]] = Store(
             hass, _USER_CLEARED_STORAGE_VERSION, _USER_CLEARED_STORAGE_KEY
         )
         self._user_cleared: dict[str, str] = {}
-        # entity_id -> the version _async_evaluate_one suspects (but hasn't
-        # yet confirmed) got un-skipped by something other than this module
-        # -- see that method's own comment on why a single observed
-        # mismatch isn't trusted immediately.
+        # Keyed by unique_id, same reasoning as self._skipped above (not
+        # persisted, so no migration needed on load -- it starts out empty
+        # every restart regardless of keying). Value is the version
+        # _async_evaluate_one suspects (but hasn't yet confirmed) got
+        # un-skipped by something other than this module -- see that
+        # method's own comment on why a single observed mismatch isn't
+        # trusted immediately.
         self._pending_clears: dict[str, str] = {}
-        # entity_ids already warned about auto_update=True (see
+        # unique_ids already warned about auto_update=True (see
         # _async_evaluate_one's own guard) -- a fixed, unchanging trait of
         # the entity, not something that would ever need re-warning about on
         # a later pass. Logged once per entity instead of not at all,
@@ -120,8 +127,14 @@ class StagingSkipManager:
         self._lock = asyncio.Lock()
 
     async def async_load(self) -> None:
-        self._skipped = await self._store.async_load() or {}
-        self._user_cleared = await self._user_cleared_store.async_load() or {}
+        # _migrate_entity_id_keys_to_unique_id (shared with coordinator.py,
+        # same function) re-keys anything still saved under its old
+        # entity_id key -- safe to call unconditionally on every load, an
+        # already-migrated, unique_id-keyed entry is left alone.
+        self._skipped = _migrate_entity_id_keys_to_unique_id(self.hass, await self._store.async_load() or {})
+        self._user_cleared = _migrate_entity_id_keys_to_unique_id(
+            self.hass, await self._user_cleared_store.async_load() or {}
+        )
         # id(self)/id(self._skipped): a second StagingSkipManager instance
         # (e.g. a duplicate/leftover config entry) racing this one against
         # the same real entities and the same on-disk store would otherwise
@@ -180,6 +193,37 @@ class StagingSkipManager:
             self._unsub_rollout_listener()
             self._unsub_rollout_listener = None
 
+    def _stable_key(self, entity_id: str) -> str:
+        """The key self._skipped/_user_cleared/_pending_clears/
+        _auto_update_warned are actually stored under -- mirrors
+        UpdateManagerCoordinator._stable_key (coordinator.py) exactly, and
+        for the same reason: an entity's own unique_id survives an
+        entity_id rename, so keying by it removes any need to relabel
+        these structures at all (see __init__.py's own
+        _apply_entity_rename, which no longer calls into this module for
+        exactly that reason). Not shared as a single helper between the
+        two modules -- each is a two-line registry lookup, cheap enough
+        that the indirection isn't worth it."""
+        entry = er.async_get(self.hass).async_get(entity_id)
+        return entry.unique_id if entry is not None and entry.unique_id else entity_id
+
+    def _entity_id_by_unique_id(self) -> dict[str, str]:
+        """The reverse of _stable_key, for every currently-registered
+        "update" entity: unique_id -> its current entity_id. Needed
+        because self._skipped itself is keyed by unique_id, but the real
+        update.skip/update.clear_skipped service calls and hass.states
+        lookups in _async_evaluate_one/_async_skip/_async_unskip always
+        need an entity's *current* entity_id, never its unique_id. No
+        async_entries_for_domain-style registry helper exists for this
+        (confirmed against homeassistant.helpers.entity_registry's own
+        source) -- a plain scan over the whole registry, domain-filtered,
+        is the only way. Built fresh on demand rather than cached: cheap
+        (an in-memory dict comprehension, no I/O, over however many
+        entities this one HA instance has registered in total) and never
+        stale, unlike a cached copy would be across a live rename."""
+        registry = er.async_get(self.hass)
+        return {entry.unique_id: entry.entity_id for entry in registry.entities.values() if entry.domain == "update" and entry.unique_id}
+
     def is_own_skip(self, entity_id: str, version: str) -> bool:
         """Read by coordinator.py (see its own set_own_skip_checker,
         wired up by __init__.py) to tell "we skipped this ourselves,
@@ -188,7 +232,7 @@ class StagingSkipManager:
         feedback: our own skip should read exactly like "postponed" in
         the panel, not as its own distinct "skipped" fact the user never
         actually chose."""
-        recorded = self._skipped.get(entity_id)
+        recorded = self._skipped.get(self._stable_key(entity_id))
         result = recorded == version
         if not result:
             # A genuine skip (skipped_version really set) not being
@@ -220,49 +264,18 @@ class StagingSkipManager:
         claiming the entity as "ours", so it stayed classified as
         "waiting"/postponed instead of becoming a real, visible "Skipped"
         the user could actually see reflected."""
-        self._pending_clears.pop(entity_id, None)
-        if self._skipped.pop(entity_id, None) is not None:
+        key = self._stable_key(entity_id)
+        self._pending_clears.pop(key, None)
+        if self._skipped.pop(key, None) is not None:
             await self._store.async_save(self._skipped)
 
-    def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
-        """Relabels every entity_id-keyed record this module holds after a
-        live HA entity registry rename -- see __init__.py's own
-        EVENT_ENTITY_REGISTRY_UPDATED listener. Deliberately synchronous,
-        called directly from that listener's own @callback instead of
-        scheduled as a separate task -- found live, issue #28, 2026-12-20:
-        scheduling this as a task left a window where _async_evaluate_one's
-        own "cached is None, check the registry" branch could see the *old*
-        entity_id already gone from the registry (a rename is itself
-        synchronous, this module's own relabeling used to not be) before
-        this method's task ever got a turn to run, misreading a routine
-        rename as the entity being deleted for good and dropping its
-        record on the spot -- nothing left here to relabel once this
-        method's task finally did run. Calling this inline instead closes
-        that window entirely: nothing else can observe the half-renamed
-        state in between, since nothing else can run at all until this
-        plain callback returns.
-
-        self._lock is no longer needed for this method specifically, for
-        the same reason -- only _async_evaluate_all's own overlapping
-        passes still need serializing against each other, which it still
-        does. But every `del self._skipped[entity_id]` elsewhere in this
-        module that runs *after* an await (_async_clear_all,
-        _async_skip's own failure path) had to become a defensive
-        `.pop(entity_id, None)` instead: a pass already resumed past this
-        method's own rename, still holding the *old* entity_id in a local
-        variable, would otherwise raise KeyError deleting a key that isn't
-        there anymore -- see those sites' own comments."""
-        if relabel_key(self._skipped, old_entity_id, new_entity_id) is not None:
-            self.hass.async_create_task(self._store.async_save(self._skipped))
-
-        if relabel_key(self._user_cleared, old_entity_id, new_entity_id) is not None:
-            self.hass.async_create_task(self._user_cleared_store.async_save(self._user_cleared))
-
-        relabel_key(self._pending_clears, old_entity_id, new_entity_id)
-
-        if old_entity_id in self._auto_update_warned:
-            self._auto_update_warned.discard(old_entity_id)
-            self._auto_update_warned.add(new_entity_id)
+    # No async_rename_entity here anymore (issue #28 fix, 2026-12-20) --
+    # every structure this module holds is keyed by unique_id now (see
+    # _stable_key's own docstring), which a rename never changes, so
+    # there's nothing left to relabel. __init__.py's own
+    # _apply_entity_rename no longer calls into this module at all, the
+    # same exception it already made for MyVotesManager (keyed by
+    # jump_key, never entity_id) for the same underlying reason.
 
     async def async_update_enabled(self, enabled: bool) -> None:
         """Applies a newly-saved setting in place, no reload needed -- same
@@ -323,21 +336,27 @@ class StagingSkipManager:
         # turning this off visibly take a long time on an instance with
         # more than a few skipped entities).
         async with self._lock:
+            entity_id_by_key = self._entity_id_by_unique_id()
             items = list(self._skipped.items())
-            results = await asyncio.gather(
-                *(self._async_unskip(entity_id, to_version) for entity_id, to_version in items)
-            )
+
+            async def _clear_one(key: str, to_version: str) -> bool:
+                entity_id = entity_id_by_key.get(key)
+                if entity_id is None:
+                    # No "update" entity with this unique_id exists
+                    # anymore -- gone for good, nothing left to actually
+                    # un-skip, same as _async_unskip's own "already cleared,
+                    # nothing to do" case below.
+                    return True
+                return await self._async_unskip(entity_id, to_version)
+
+            results = await asyncio.gather(*(_clear_one(key, to_version) for key, to_version in items))
             # Only drop records _async_unskip actually confirms cleared --
             # a transient clear_skipped failure for one entity in the batch
             # must not lose track of it (see _async_unskip's own return
             # value).
-            for (entity_id, _to_version), succeeded in zip(items, results):
+            for (key, _to_version), succeeded in zip(items, results):
                 if succeeded:
-                    # .pop(..., None), not del -- a rename landing on this
-                    # exact entity_id while the gather above was still
-                    # awaiting already moved it to its new key by now, see
-                    # async_rename_entity's own docstring.
-                    self._skipped.pop(entity_id, None)
+                    self._skipped.pop(key, None)
             await self._store.async_save(self._skipped)
 
     async def _async_evaluate_all(self) -> None:
@@ -348,23 +367,46 @@ class StagingSkipManager:
         # both touching self._skipped for the same entity while one's own
         # service call was still in flight).
         async with self._lock:
-            # Every entity the coordinator currently tracks, plus any
-            # leftover record for one that's since dropped out of the
-            # cache entirely (e.g. the update entity disappeared) -- same
-            # shape as install_manager.py's own tick, and for the same
-            # reason: a leftover record with nothing to evaluate it
-            # against just gets pruned instead of lingering in storage
-            # forever. Concurrent *within* this one call, not one entity
-            # at a time -- same reasoning as _async_clear_all above.
-            entity_ids = set(self._coordinator.cache) | set(self._skipped)
+            entity_id_by_key = self._entity_id_by_unique_id()
+            # Every entity the coordinator currently tracks, plus the
+            # current entity_id for every unique_id this module still holds
+            # a leftover record for (resolved via the registry, not
+            # self._coordinator.cache, so an entity that simply hasn't
+            # reported its own state back yet after a restart isn't
+            # mistaken for one that's gone for good -- see
+            # _async_evaluate_one's own cached-is-None branch, which makes
+            # that exact same distinction once this entity_id reaches it).
+            # Concurrent *within* this one call, not one entity at a time
+            # -- same reasoning as _async_clear_all above.
+            entity_ids = set(self._coordinator.cache) | {
+                entity_id_by_key[key] for key in self._skipped if key in entity_id_by_key
+            }
             results = await asyncio.gather(*(self._async_evaluate_one(entity_id) for entity_id in entity_ids))
             dirty = any(results)
+
+            # A record whose unique_id doesn't resolve to any registered
+            # "update" entity at all (unlike the cases above) is for
+            # something genuinely, permanently gone -- the one case
+            # _async_evaluate_one's own cached-is-None branch can't reach
+            # on its own, since that branch needs an entity_id to even be
+            # called with, and this is exactly the situation where none
+            # exists anymore. Same "leftover record with nothing left to
+            # evaluate it against gets pruned" intent as before, just
+            # applied directly here instead of implicitly via the old
+            # entity_id-keyed union.
+            for key in list(self._skipped):
+                if key not in entity_id_by_key:
+                    del self._skipped[key]
+                    self._pending_clears.pop(key, None)
+                    dirty = True
+
             if dirty:
                 await self._store.async_save(self._skipped)
 
     async def _async_evaluate_one(self, entity_id: str) -> bool:
+        key = self._stable_key(entity_id)
         cached = self._coordinator.cache.get(entity_id)
-        recorded = self._skipped.get(entity_id)
+        recorded = self._skipped.get(key)
 
         if cached is None:
             # Found live, 2026-08-10, via targeted diagnostic logging: right
@@ -403,8 +445,8 @@ class StagingSkipManager:
             # the only case this should ever act on.
             registry = er.async_get(self.hass)
             if recorded is not None and registry.async_get(entity_id) is None:
-                del self._skipped[entity_id]
-                self._pending_clears.pop(entity_id, None)
+                del self._skipped[key]
+                self._pending_clears.pop(key, None)
                 return True
             return False
 
@@ -422,7 +464,7 @@ class StagingSkipManager:
                     # Still exactly as we left it -- and no longer a
                     # suspected external clear either, see the mismatch
                     # branch below for why this needs clearing here too.
-                    self._pending_clears.pop(entity_id, None)
+                    self._pending_clears.pop(key, None)
                     return False
                 # Found live, 2026-08-10, via the same entity-id-labelled
                 # instance/dict-identity logging used to chase this bug
@@ -446,9 +488,9 @@ class StagingSkipManager:
                 # caught within moments, just not on the very first read) --
                 # a transient restore-in-progress state naturally self-heals
                 # before that second look ever happens.
-                if self._pending_clears.get(entity_id) == latest_version:
-                    del self._pending_clears[entity_id]
-                    del self._skipped[entity_id]
+                if self._pending_clears.get(key) == latest_version:
+                    del self._pending_clears[key]
+                    del self._skipped[key]
                     # A *confirmed* external clear (not a transient restore-
                     # lag false positive, already ruled out by the two-pass
                     # check above) -- remember it so the check further down
@@ -459,16 +501,16 @@ class StagingSkipManager:
                     # per-call save: a restart landing before the batched
                     # end-of-pass save would otherwise lose this and re-skip
                     # the user's own explicit choice right after reconnecting.
-                    self._user_cleared[entity_id] = latest_version
+                    self._user_cleared[key] = latest_version
                     await self._user_cleared_store.async_save(self._user_cleared)
                     return True
-                self._pending_clears[entity_id] = latest_version
+                self._pending_clears[key] = latest_version
                 return False
             if skipped_version == latest_version:
                 # Already skipped, but not by us (no matching record) --
                 # someone else's skip, not ours to manage either way.
                 return False
-            if self._user_cleared.get(entity_id) == latest_version:
+            if self._user_cleared.get(key) == latest_version:
                 # The user already explicitly cleared this module's own
                 # auto-skip for this exact version once (just above, on an
                 # earlier pass) -- respected here instead of immediately
@@ -493,8 +535,8 @@ class StagingSkipManager:
                 # schedule/auto-install themselves are untouched by this --
                 # only the "hide from HA's own count" half of the feature
                 # can't apply here.
-                if entity_id not in self._auto_update_warned:
-                    self._auto_update_warned.add(entity_id)
+                if key not in self._auto_update_warned:
+                    self._auto_update_warned.add(key)
                     _LOGGER.warning(
                         "Update Manager: %s has auto_update enabled, so its own integration "
                         "manages installs automatically -- 'hide postponed updates' can't hide "
@@ -526,10 +568,7 @@ class StagingSkipManager:
                 recorded,
             )
             if await self._async_unskip(entity_id, recorded):
-                # .pop(..., None), not del -- see async_rename_entity's own
-                # docstring: a rename could already have moved this key
-                # away while the await above was in flight.
-                self._skipped.pop(entity_id, None)
+                self._skipped.pop(key, None)
                 return True
             return False
         return False
@@ -549,7 +588,8 @@ class StagingSkipManager:
         # under "Skipped" instead of staying "Postponed"). Rolled back
         # below if the service call itself actually fails -- but only if
         # it actually didn't take effect.
-        self._skipped[entity_id] = to_version
+        key = self._stable_key(entity_id)
+        self._skipped[key] = to_version
         try:
             await self.hass.services.async_call("update", "skip", {"entity_id": entity_id}, blocking=True)
         except Exception:
@@ -569,10 +609,7 @@ class StagingSkipManager:
             # this exact mistake.
             state = self.hass.states.get(entity_id)
             if not (state is not None and state.attributes.get("skipped_version") == to_version):
-                # .pop(..., None), not del -- see async_rename_entity's own
-                # docstring: a rename could already have moved this key
-                # away while the service call above was in flight.
-                self._skipped.pop(entity_id, None)
+                self._skipped.pop(key, None)
         # Saved here, immediately, not left to _async_evaluate_all's own
         # batched "if dirty" save at the end of the whole concurrent pass
         # -- found live, 2026-08-10: every postponed
@@ -594,7 +631,7 @@ class StagingSkipManager:
             id(self),
             entity_id,
             to_version,
-            self._skipped.get(entity_id),
+            self._skipped.get(key),
         )
 
     async def _async_unskip(self, entity_id: str, to_version: str) -> bool:

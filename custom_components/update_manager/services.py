@@ -175,19 +175,22 @@ def async_setup_services(hass: HomeAssistant) -> None:
         return cached
 
     async def _async_main_notes(entity_id: str) -> str | None:
-        """Mirrors update-manager-panel.js's own supportsReleaseNotes
-        branch exactly: an entity that declares UpdateEntityFeature.
+        """Backend-only now: an entity that declares UpdateEntityFeature.
         RELEASE_NOTES generates notes on demand (fetched here straight off
         the entity itself -- homeassistant/components/update/__init__.py's
         own websocket_release_notes, called directly instead of through a
         websocket round-trip to ourselves); one that doesn't just exposes
-        a plain release_summary attribute instead. Checked off the
-        entity's own *state* attribute (matching how every other feature
-        check in this project already reads supported_features, and
-        exactly what the dialog itself branches on), not the live entity
-        object's own property -- the two should always agree, but the
-        state is what the dialog's own branching decision is actually
-        keyed off.
+        a plain release_summary attribute instead. update-manager-panel.js
+        used to branch on this exact same RELEASE_NOTES/release_summary
+        split itself (a "supportsReleaseNotes" check), but no longer reads
+        either directly at all since "Open update" started handing off to
+        HA's own native more-info-update dialog instead of rendering
+        release notes itself -- this is the only place that distinction
+        still matters. Checked off the entity's own *state* attribute
+        (matching how every other feature check in this project already
+        reads supported_features), not the live entity object's own
+        property -- the two should always agree, but the state is what
+        this project already keys every other such check off.
 
         Neither is guaranteed to actually have anything (confirmed live:
         HACS's own async_release_notes() returns None whenever

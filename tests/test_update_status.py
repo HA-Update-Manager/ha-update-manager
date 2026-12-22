@@ -19,11 +19,10 @@ def _u(status, installable=True, **extra):
 
 class TestCategorizeUpdates:
     def test_buckets_by_status(self):
-        updates = [_u("ready"), _u("waiting"), _u("blocked")]
+        updates = [_u("ready"), _u("waiting")]
         result = update_status.categorize_updates(updates)
         assert result["ready"] == [updates[0]]
         assert result["waiting"] == [updates[1]]
-        assert result["blocked"] == [updates[2]]
         assert result["skipped"] == []
         assert result["not_installable"] == []
 
@@ -51,7 +50,7 @@ class TestCategorizeUpdates:
 
     def test_empty_input_returns_all_empty_buckets(self):
         result = update_status.categorize_updates([])
-        assert result == {"ready": [], "waiting": [], "blocked": [], "skipped": [], "not_installable": []}
+        assert result == {"ready": [], "waiting": [], "skipped": [], "not_installable": []}
 
     def test_unknown_status_is_dropped_silently(self):
         """A status this grouping doesn't recognize (shouldn't happen given
@@ -65,13 +64,6 @@ class TestCategorizeUpdates:
 
 
 class TestIconForStatus:
-    def test_blocked_shows_calm_icon_when_empty(self):
-        assert update_status.icon_for_status("blocked", 0) == "mdi:shield-check-outline"
-
-    def test_blocked_falls_back_to_default_when_nonempty(self):
-        assert update_status.icon_for_status("blocked", 1) is None
-        assert update_status.icon_for_status("blocked", 5) is None
-
     def test_not_installable_shows_calm_icon_when_empty(self):
         assert update_status.icon_for_status("not_installable", 0) == "mdi:check-circle-outline"
 
