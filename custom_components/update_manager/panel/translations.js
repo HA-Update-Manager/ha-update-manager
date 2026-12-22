@@ -252,6 +252,11 @@ export const TRANSLATIONS = {
     // labels with no existing equivalent elsewhere.
     dialog_timeline_update_available: "Update available",
     dialog_timeline_auto_install: "Auto-install",
+    // set_custom_message's own free-text slot (services.py), shown as its
+    // own, line-less block below the real timeline steps -- not a step
+    // itself (_buildTimeline's own custom_message block, after .last is
+    // already assigned), so no "Step N" framing.
+    dialog_custom_message_heading: "Custom message",
     // Pointer to the Community section further down this same dialog, not
     // a restatement of it -- shown on the Auto-install step whenever
     // heldBackByCommunity is true.
@@ -784,6 +789,7 @@ export const TRANSLATIONS = {
     ai_safety_check_reason_title: "AI-veiligheidscheck",
     dialog_timeline_update_available: "Update beschikbaar",
     dialog_timeline_auto_install: "Auto-install",
+    dialog_custom_message_heading: "Aangepast bericht",
     dialog_timeline_held_back_pointer: "Tegengehouden door het communityoordeel.",
     dialog_timeline_ai_check_passed: "AI-veiligheidscheck vond geen breaking changes.",
     dialog_timeline_ai_check_failed: "AI-veiligheidscheck mislukt, update gaat door zoals gepland.",

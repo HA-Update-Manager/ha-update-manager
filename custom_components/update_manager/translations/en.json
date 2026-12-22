@@ -74,8 +74,8 @@
     },
     "services": {
         "get_release_notes": {
-            "name": "Get release notes",
-            "description": "Returns the compiled release notes for an update, from the currently installed version up to the target version (the same notes the update-detail dialog itself shows).",
+            "name": "Get release notes (deprecated)",
+            "description": "Deprecated, planned for removal around February 2027: use get_details with release_notes enabled instead, which returns these same notes plus an update's status, timeline, and more in one call. Returns the compiled release notes for an update, from the currently installed version up to the target version (the same notes the update-detail dialog itself shows).",
             "fields": {
                 "entity_id": {
                     "name": "Entity",
@@ -94,28 +94,34 @@
                 "entity_id": {
                     "name": "Entity",
                     "description": "The update entity to cancel the scheduled install for."
-                },
-                "to_version": {
-                    "name": "To version",
-                    "description": "The version to cancel the scheduled install for. Defaults to the entity's own current latest version."
                 }
             }
         },
         "get_details": {
             "name": "Get details",
-            "description": "Returns an update's status, timeline, community votes, and AI safety check result in one call, optionally including its release notes too.",
+            "description": "Returns an update's status, timeline, community votes, AI safety check result, and any custom message in one call, optionally including its release notes too.",
             "fields": {
                 "entity_id": {
                     "name": "Entity",
                     "description": "The update entity to get details for."
                 },
-                "to_version": {
-                    "name": "To version",
-                    "description": "The version to get details for. Must match the entity's own current latest version. Defaults to that version."
-                },
                 "release_notes": {
                     "name": "Include release notes",
                     "description": "Also fetch and include the compiled release notes (the same, GitHub-rate-limited path get_release_notes uses)."
+                }
+            }
+        },
+        "set_custom_message": {
+            "name": "Set custom message",
+            "description": "Sets a free-text message for an update's own current pending version, shown in its detail dialog. Run your own check (an AI Task action or anything else) and record the result here. An empty message clears it.",
+            "fields": {
+                "entity_id": {
+                    "name": "Entity",
+                    "description": "The update entity to set the message for."
+                },
+                "message": {
+                    "name": "Message",
+                    "description": "The message to show, or empty to clear it. Limited to 500 characters."
                 }
             }
         }
@@ -126,9 +132,6 @@
         },
         "unknown_update_entity": {
             "message": "{entity_id} isn't a currently tracked update entity."
-        },
-        "invalid_to_version": {
-            "message": "{to_version} isn't {entity_id}'s current pending version."
         }
     },
     "triggers": {

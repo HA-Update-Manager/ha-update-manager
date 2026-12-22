@@ -20,7 +20,6 @@ from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
 
 from .ai_safety_check_prompt import build_ai_safety_check_instructions
-from .const import DOMAIN, SERVICE_GET_RELEASE_NOTES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,14 +70,30 @@ async def async_run_ai_safety_check(
     (install_manager.py's own _friendly_name, same "Update" suffix strip
     the panel already applies). Not re-derived here, this module has no
     opinion of its own on display names."""
+    # Straight to the same pipeline the get_release_notes service itself
+    # calls (UpdateManagerData.get_release_notes, set once by services.py's
+    # own async_setup_services) -- not hass.services.async_call, which
+    # would make this routine, internal check look like outside use of a
+    # service that's actually deprecated, see services.py's own module
+    # docstring and runtime_data.py's own matching field comment.
+    #
+    # Deferred import, not a top-level one: runtime_data.py imports
+    # install_manager.py, which imports this module (async_run_ai_safety_
+    # check, right below) -- a module-level import back from here would
+    # be a genuine circular import (runtime_data -> install_manager ->
+    # ai_safety_check -> runtime_data), not just a style preference.
+    from .runtime_data import get_data
+
+    # Named manager_data, not data -- this function's own ai_task.
+    # generate_data response further down is itself called `data` (the
+    # structured-output dict HA hands back), and the two must never be
+    # confused for each other.
+    manager_data = get_data(hass)
+    if manager_data is None or manager_data.get_release_notes is None:
+        _LOGGER.debug("AI safety check: Update Manager isn't fully set up yet for %s", entity_id)
+        return AiSafetyCheckResult("failed", "Update Manager isn't fully set up yet.", "fetch_error")
     try:
-        notes_result = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_GET_RELEASE_NOTES,
-            {"entity_id": entity_id, "to_version": to_version},
-            blocking=True,
-            return_response=True,
-        )
+        notes_result = await manager_data.get_release_notes(entity_id, to_version)
     except Exception as err:  # noqa: BLE001 (fail-open: any error here just skips the check)
         _LOGGER.debug("AI safety check: get_release_notes failed for %s", entity_id, exc_info=True)
         # reason keeps the real exception for the log above; reason_code

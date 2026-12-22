@@ -8,11 +8,12 @@ imports from websocket_api, so defining it there would be circular.
 """
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TypeAlias
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceResponse
 
 from .community_verdict import CommunityVerdictManager
 from .const import DOMAIN
@@ -54,6 +55,19 @@ class UpdateManagerData:
     # through every entity constructor, and a version only actually changes
     # across a reload/restart anyway, exactly when this cache is rebuilt.
     integration_version: str
+    # Set once, synchronously, by services.py's own async_setup_services
+    # (always just after this dataclass itself is constructed, see
+    # __init__.py's own ordering) -- lets this integration's own internal
+    # callers (ai_safety_check.py/install_log.py/release_notes_prefetch.py)
+    # reach the exact same get_release_notes pipeline the registered,
+    # deprecated service itself uses, directly, without going through
+    # hass.services.async_call (which would make their own routine
+    # background work look like outside use of a service that's actually
+    # meant to be migrated away from). None only ever so briefly, between
+    # this object's own construction and that assignment, in the same
+    # synchronous span of async_setup_entry -- never actually None by the
+    # time anything else could call it.
+    get_release_notes: Callable[[str, str | None], Awaitable[ServiceResponse]] | None = None
 
 
 # Explicit TypeAlias, not a bare assignment. Without it, homeassistant

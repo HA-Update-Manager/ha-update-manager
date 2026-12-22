@@ -42,20 +42,50 @@ SERVICE_CANCEL_SCHEDULED_INSTALL = "cancel_scheduled_install"
 # AI-check picture in one call, alongside (not replacing) get_release_notes.
 # See services.py's own _async_get_details for the exact response shape.
 SERVICE_GET_DETAILS = "get_details"
-# `to_version` is optional on all three services above: without it, the
-# entity's own current latest_version is used, on the theory that "the jump
-# currently pending" is what a caller almost always means -- direct user
-# feedback, 2026-09-27. A caller after the exact jump EVENT_ANNOUNCED itself
-# described, even if a newer one has since become available, can still pass
-# that event's own to_version explicitly. get_details is stricter: an
-# explicit to_version there must match the entity's own current
-# latest_version exactly, see that service's own ServiceValidationError.
+# "Bring your own check" -- an automation runs whatever check it wants
+# (an ai_task call or otherwise) for any update, manual or auto-installed,
+# and sets a free-text message that shows up in the detail dialog's own
+# timeline. Deliberately generic, not a second built-in AI check: the
+# built-in one stays tied to the announce countdown on purpose (that
+# timing is the only guarantee it has time to run before an auto-install
+# fires), so a looser, user-defined check belongs here instead of trying
+# to widen that one's own scope.
+SERVICE_SET_CUSTOM_MESSAGE = "set_custom_message"
+# `to_version` is optional on get_release_notes only: without it, the
+# entity's own current latest_version is used, on the theory that "the
+# jump currently pending" is what a caller almost always means -- direct
+# user feedback, 2026-09-27. Here an explicit value is a genuine choice:
+# get_release_notes never validates it against latest_version at all, so
+# a caller after the exact jump EVENT_ANNOUNCED itself described, even if
+# a newer one has since become available, can still pass that event's own
+# to_version explicitly and get real, meaningful notes back for it.
+#
+# get_details and cancel_scheduled_install both have no to_version field
+# at all (the latter removed the same day get_details's own was, direct
+# user feedback, 2026-12-21): get_details only ever answered about the
+# entity's own current pending jump anyway (an explicit value there could
+# only ever match latest_version, everything else raised). cancel_
+# scheduled_install's own install_manager.py:_entry_for_version matches
+# a cancellation by an exact to_version equality check against the
+# entity's current pending jump, so passing anything else was never
+# anything but a silent no-op -- worse than get_details's own case, since
+# nothing here even raised on the mismatch.
 ATTR_TO_VERSION = "to_version"
 # get_details only: whether to also include the same (GitHub-rate-limited)
 # compiled release notes get_release_notes returns. Opt-in, off by default,
 # so a caller that only wants the status/timeline picture never pays for a
 # GitHub round-trip it didn't ask for.
 ATTR_RELEASE_NOTES = "release_notes"
+# set_custom_message's own free-text field. The last call always wins;
+# an empty message removes whatever was set before rather than storing
+# empty text (install_manager.py's own async_set_custom_message).
+ATTR_MESSAGE = "message"
+# This field is shown as its own block above the detail dialog's timeline
+# (update-manager-panel.js's own custom_message block), not in a scrolling
+# area -- a long message would just push the real timeline further down
+# the dialog, direct user feedback, 2026-12-22. Enforced in services.py's
+# own schema, not here.
+MAX_CUSTOM_MESSAGE_LENGTH = 500
 
 # The master switch (default on): pauses every autonomous action Update
 # Manager itself takes -- auto-install (announcing/executing) and the

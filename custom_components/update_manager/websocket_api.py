@@ -231,6 +231,13 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                 # reason, see update-manager-panel.js's own "Postponed"
                 # badge/section.
                 "postponed_min_ha_version": install_manager.postponed_for(entry["entity_id"]),
+                # set_custom_message's own free-text slot for this exact
+                # jump, or None if nothing was ever set for it (or it's
+                # since moved on to a newer latest_version), see
+                # install_manager.py's own custom_message docstring. Shown
+                # by the detail dialog's own timeline, as its own final
+                # block.
+                "custom_message": install_manager.custom_message(entry["entity_id"], entry["latest_version"]),
             }
         )
     connection.send_result(

@@ -207,6 +207,17 @@ const ICON_CANCEL =
 // next to a "Passed" timeline detail, see _openAiCheckReasonModal.
 const ICON_INFO =
   "M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z";
+// mdi:message-text-outline, verified against Templarian/MaterialDesign-
+// SVG's own real source (not guessed) -- set_custom_message's own free-
+// text block in the detail dialog's own timeline (_buildTimeline's own
+// custom_message block), distinct from ICON_INFO above (a "why" button
+// next to an existing fact) since this is itself the whole fact being
+// shown, not an explanation of one. The outline variant, not the filled
+// mdi:message-text: every other .step-icon on this same timeline is a
+// thin, linear glyph (ICON_UPDATE/ICON_AUTO_DOWNLOAD/etc.), a solid-
+// filled icon stood out as visually heavier than its neighbors.
+const ICON_MESSAGE_TEXT =
+  "M20,2A2,2 0 0,1 22,4V16A2,2 0 0,1 20,18H6L2,22V4C2,2.89 2.9,2 4,2H20M4,4V17.17L5.17,16H20V4H4M6,7H18V9H6V7M6,11H15V13H6V11Z";
 
 // How long a plain, un-gated entity must stay observed installing before
 // _buildUpdatesList promotes it into the "Installing" section -- direct
@@ -3346,14 +3357,26 @@ class UpdateManagerPanel extends HTMLElement {
     this._defaults = null;
     this._dialogEntityId = null;
     this._dialogLastState = null;
-    // True from the moment "Open update" hands off to HA's own more-info
-    // dialog (see that button's own click handler) until this dialog is
-    // genuinely rebuilt again (_openDetailDialog). This dialog deliberately
-    // stays open underneath HA's own the whole time -- that handoff is
-    // meant to be revealed again by just closing HA's dialog, not chased
-    // after by _updateDialogProgress's own separate "install started,
-    // redirect to HA's dialog" logic, which exists for the different case
-    // of an install starting while this dialog is the one actually showing.
+    // One-shot: true from the moment "Open update" hands off to HA's own
+    // more-info dialog (see that button's own click handler), consumed
+    // (set back to false) by _updateDialogProgress itself the first time
+    // it sees this exact entity's own not-installing-to-installing
+    // transition -- that's the one HA's dialog is already the front-most
+    // UI for, by the user's own explicit click, so no redirect there.
+    // This dialog deliberately stays open underneath HA's own the whole
+    // time -- that handoff is meant to be revealed again by just closing
+    // HA's dialog (or genuinely rebuilt, _openDetailDialog, either of
+    // which also resets this directly, belt and suspenders).
+    //
+    // Deliberately not left set until one of those two resets, the way
+    // this used to work -- found by code review, 2026-12-21: a handoff
+    // that never actually installed (cancelled, or HA's dialog just
+    // closed again without installing) left this stuck true forever,
+    // since neither of those two resets is ever reached either -- nothing
+    // to rebuild, nothing installing to redirect from. A later, unrelated
+    // install of this same entity (auto-install, "Update all", the
+    // rollout queue) then silently never redirected either, while this
+    // same stale dialog was still sitting open.
     this._dialogHandoffActive = false;
     this._dialogActionButtons = [];
     this._installSnapshots = null;
@@ -4668,17 +4691,19 @@ class UpdateManagerPanel extends HTMLElement {
     // completion by then, see its own justCompletedInstall comment).
     const installedVersion = state && state.attributes && state.attributes.installed_version;
     const latestVersion = state && state.attributes && state.attributes.latest_version;
-    // !this._dialogHandoffActive -- this dialog isn't the one visibly
-    // showing right now (see that flag's own comment), so there's nothing
-    // here for this branch to redirect *from*: HA's own dialog is already
-    // the one in front, by the user's own explicit "Open update" choice.
-    if (
-      installing &&
-      !wasInstalling &&
-      !this._dialogHistoryEntry &&
-      !this._dialogHandoffActive &&
-      installedVersion !== latestVersion
-    ) {
+    if (installing && !wasInstalling && !this._dialogHistoryEntry && installedVersion !== latestVersion) {
+      if (this._dialogHandoffActive) {
+        // Consumed here, not just checked -- this dialog isn't the one
+        // visibly showing right now (see that flag's own comment), so
+        // there's nothing for this one transition to redirect *from*:
+        // HA's own dialog is already the one in front, by the user's own
+        // explicit "Open update" choice. One-shot: clearing it now (not
+        // leaving it set) is what stops a later, unrelated install of
+        // this same entity from being silently suppressed too, see that
+        // flag's own comment for the bug this fixed.
+        this._dialogHandoffActive = false;
+        return;
+      }
       this._dialogEl.open = false;
       this._openMoreInfo(this._dialogEntityId);
       return;
@@ -6551,6 +6576,50 @@ class UpdateManagerPanel extends HTMLElement {
     const tierBlockingEntityId = isTierWaiting ? this._tierWaiting.get(entityId) : null;
     const wrap = document.createElement("div");
     wrap.className = "timeline";
+    // set_custom_message's own free-text slot (services.py), direct user
+    // feedback, 2026-12-22: shown at the very top of the card, above the
+    // real timeline, not below it -- a step-shaped block reusing .step-
+    // icon/.step-content/.step-title/.step-detail for the same look, but
+    // with no .step-line element at all (this isn't a link in the real
+    // chain below it, so there's nothing to connect it to), followed by
+    // its own full-width <hr> divider before the first real step begins.
+    // Never pushed into `steps`, so it plays no part in that array's own
+    // .last/.done look-ahead passes further down.
+    if (u.custom_message) {
+      const block = document.createElement("div");
+      // .last too, not just .step -- same "no connector below, so no
+      // reserved min-height/padding for one" treatment .last already
+      // gives a real last step (see .step:not(.last) rules further down):
+      // this block has no .step-line of its own either way, regardless
+      // of where it sits.
+      block.className = "step last";
+      const start = document.createElement("div");
+      start.className = "step-start";
+      const icon = document.createElement("ha-svg-icon");
+      icon.className = "step-icon";
+      icon.path = ICON_MESSAGE_TEXT;
+      start.appendChild(icon);
+      block.appendChild(start);
+      const content = document.createElement("div");
+      content.className = "step-content";
+      const title = document.createElement("div");
+      title.className = "step-title";
+      title.textContent = tr.dialog_custom_message_heading;
+      content.appendChild(title);
+      const detail = document.createElement("div");
+      detail.className = "step-detail";
+      detail.textContent = u.custom_message;
+      content.appendChild(detail);
+      block.appendChild(content);
+      wrap.appendChild(block);
+      const divider = document.createElement("hr");
+      // Its own class, not the bare .dialog-content hr rule everyone else
+      // uses (that one is margin: 0 on purpose) -- this divider sits
+      // inside the timeline card itself, between this block and the real
+      // timeline below it, so it gets its own breathing room instead.
+      divider.className = "custom-message-divider";
+      wrap.appendChild(divider);
+    }
     // Prefers the real-firmware-version classification over the raw-integer
     // one whenever it's known (see coordinator.py's own version_size_real):
     // a genuine "x.y.z" comparison is more accurate than two incomparable
@@ -9053,9 +9122,9 @@ class UpdateManagerPanel extends HTMLElement {
     // Deliberately doesn't close this dialog first: HA's own more-info
     // dialog opens on top of it, so closing that one again is meant to
     // reveal this one still sitting underneath, now showing whatever
-    // changed in the meantime. this._dialogHandoffActive is reset back to
-    // false once this dialog is genuinely rebuilt again (_openDetailDialog)
-    // -- see that flag's own comment.
+    // changed in the meantime. this._dialogHandoffActive is a one-shot
+    // flag, consumed by _updateDialogProgress itself the first time it
+    // sees this -- see that flag's own comment.
     openBtn.addEventListener("click", () => {
       this._dialogHandoffActive = true;
       this._openMoreInfo(entityId);
@@ -12088,6 +12157,13 @@ class UpdateManagerPanel extends HTMLElement {
       .step.last .step-line { display: none; }
       .step-content { margin-top: 2px; }
       .step:not(.last) .step-content { padding-bottom: 16px; }
+      /* The custom-message block's own divider (_buildTimeline, between
+         that block and the real steps below it) -- .dialog-content
+         hr.custom-message-divider, not just .custom-message-divider:
+         needs a higher specificity than the plain .dialog-content hr
+         rule above (which this overrides on purpose, margin: 0 there)
+         to win regardless of declaration order. */
+      .dialog-content hr.custom-message-divider { margin: var(--ha-space-3, 12px) 0; }
       /* Experiment, easy to revert (just restore the plain
          "padding-top: var(--ha-space-3, 12px)" declaration this replaced,
          and go back to unconditionally drawing Release notes' own leading

@@ -20,7 +20,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
-from .const import DOMAIN, SERVICE_GET_RELEASE_NOTES
+from .const import DOMAIN
 from .firmware_version_discovery import backfill_real_versions_for_entry
 from .firmware_version_registry import FirmwareVersionManager
 from .github_release_notes import parse_release_url
@@ -53,11 +53,14 @@ async def _async_release_notes(hass: HomeAssistant, entity_id: str, to_version: 
     Updates tab (services.py's own full native/GitHub-compiled/zigbee-OTA
     fallback chain) but nothing at all once logged here to History, back
     when this only ever tried the bare native call, with none of that
-    fallback. Routed through the real get_release_notes service
-    (hass.services.async_call), same reasoning ai_safety_check.py already
-    uses this exact service for: services.py's own handler is a closure,
-    not a separately importable function, and this way both callers of
-    that one real pipeline can never quietly drift apart again.
+    fallback. Routed through the exact same pipeline the get_release_notes
+    service itself uses (UpdateManagerData.get_release_notes, set once by
+    services.py's own async_setup_services), same reasoning
+    ai_safety_check.py already uses this for -- not hass.services.
+    async_call, which would make this routine, internal History logging
+    look like outside use of a service that's actually deprecated, see
+    services.py's own module docstring and runtime_data.py's own matching
+    field comment.
 
     Returns the full response dict (notes/owner/repo), not just notes, so
     a caller can apply the same GitHub-vs-native persist decision
@@ -66,14 +69,18 @@ async def _async_release_notes(hass: HomeAssistant, entity_id: str, to_version: 
     path (this cache is always empty right after a restart, so this is
     the common path then, not a rare corner case) used to always persist
     full text regardless of source, reverting that decision silently."""
+    # Deferred, not a top-level import: runtime_data.py itself imports
+    # InstallLog from this very module, so a module-level import back
+    # from here would be a genuine circular import (runtime_data ->
+    # install_log -> runtime_data), not just a style preference.
+    from .runtime_data import get_data
+
+    data = get_data(hass)
+    if data is None or data.get_release_notes is None:
+        _LOGGER.debug("Couldn't fetch release notes for %s: Update Manager isn't fully set up yet", entity_id)
+        return None
     try:
-        result = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_GET_RELEASE_NOTES,
-            {"entity_id": entity_id, "to_version": to_version},
-            blocking=True,
-            return_response=True,
-        )
+        result = await data.get_release_notes(entity_id, to_version)
     except Exception:
         _LOGGER.debug("Couldn't fetch release notes for %s", entity_id, exc_info=True)
         return None

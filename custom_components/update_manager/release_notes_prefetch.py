@@ -23,8 +23,8 @@ from typing import TYPE_CHECKING, Callable
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
-from .const import ATTR_TO_VERSION, DOMAIN, SERVICE_GET_RELEASE_NOTES
 from .release_notes_cache import ReleaseNotesCache
+from .runtime_data import get_data
 
 if TYPE_CHECKING:
     from .coordinator import UpdateManagerCoordinator
@@ -127,16 +127,28 @@ class ReleaseNotesPrefetcher:
 
     async def _async_prefetch(self, entity_id: str, to_version: str | None, delay: float) -> None:
         try:
+            # Straight to the same pipeline the get_release_notes service
+            # itself calls (UpdateManagerData.get_release_notes, set once
+            # by services.py's own async_setup_services) -- not hass.
+            # services.async_call, which would make this routine, internal
+            # prefetch look like outside use of a service that's actually
+            # deprecated, see services.py's own module docstring and
+            # runtime_data.py's own matching field comment.
+            #
+            # Inside this try, not before it -- found by review: a return
+            # before the try/finally below would skip clear_fetching,
+            # permanently stuck-marking this entity as still fetching
+            # (_on_recompute's own is_fetching guard) for the rest of this
+            # session, same failure mode the except clause below already
+            # guards against for every other kind of failure here.
+            data = get_data(self.hass)
+            if data is None or data.get_release_notes is None:
+                self._retry_not_before[entity_id] = dt_util.utcnow() + _RETRY_COOLDOWN
+                return
             if delay:
                 await asyncio.sleep(delay)
             async with self._semaphore:
-                result = await self.hass.services.async_call(
-                    DOMAIN,
-                    SERVICE_GET_RELEASE_NOTES,
-                    {"entity_id": entity_id, ATTR_TO_VERSION: to_version},
-                    blocking=True,
-                    return_response=True,
-                )
+                result = await data.get_release_notes(entity_id, to_version)
             if result is not None:
                 # services.py's own _async_get_release_notes already wrote
                 # this into the shared cache itself (found by /simplify,

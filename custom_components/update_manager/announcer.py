@@ -382,19 +382,19 @@ def start_announcement(
     anchor: datetime,
     announce_wait: timedelta,
 ) -> PendingAnnouncement:
-    """Builds (or refreshes) a countdown from `anchor` -- the instant this
-    exact version actually became ready (coordinator.py's own ready_since,
-    a pure, already-restart-safe value, same "recomputed fresh, never
+    """Builds a brand-new countdown from `anchor` -- the instant this exact
+    version actually became ready (coordinator.py's own ready_since, a
+    pure, already-restart-safe value, same "recomputed fresh, never
     stored" reasoning as that field's own docstring), not "whenever a tick
-    happened to notice". A pure function of its own inputs: calling this
-    again later with the same anchor and announce_wait always gives back
-    an identical result, so the caller (install_manager.py's own
-    _async_evaluate_one) can safely call this on every tick to refresh an
-    already-existing countdown, not just once when it's first created --
-    nothing here to drift or go stale the way a one-time "now" anchor
-    could, see that call site's own comment for the one case (an is_ready
-    override while genuinely still "waiting") this deliberately isn't
-    applied to."""
+    happened to notice". A pure function of its own inputs, but only ever
+    called once a real announcement is created (decide_action only
+    returns "announce" when existing is None) -- refreshing an
+    already-existing one's execute_at is install_manager.py's own direct
+    `existing._replace(execute_at=...)`, deliberately not a second call
+    here with a later anchor, which would silently re-anchor announced_at
+    itself (found by code review, 2026-12-21: this docstring used to claim
+    the opposite, that re-calling this was how a refresh was meant to
+    happen -- stale, from before that redesign)."""
     return PendingAnnouncement(
         entity_id=entity_id,
         to_version=to_version,

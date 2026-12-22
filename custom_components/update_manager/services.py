@@ -76,12 +76,15 @@ from .addon_upstream_repos import addon_upstream_repo, normalize_addon_version
 from .blog_announcements import BLOG_ANNOUNCEMENT_FETCHERS
 from .changelog_trim import trim_changelog_to_version
 from .const import (
+    ATTR_MESSAGE,
     ATTR_RELEASE_NOTES,
     ATTR_TO_VERSION,
     DOMAIN,
+    MAX_CUSTOM_MESSAGE_LENGTH,
     SERVICE_CANCEL_SCHEDULED_INSTALL,
     SERVICE_GET_DETAILS,
     SERVICE_GET_RELEASE_NOTES,
+    SERVICE_SET_CUSTOM_MESSAGE,
 )
 from .coordinator import home_assistant_component_for_entity
 from .embedded_upstream_release import find_embedded_upstream_release, find_self_reference_repo
@@ -101,10 +104,33 @@ _SERVICE_SCHEMA = vol.Schema(
     }
 )
 
+_CANCEL_SCHEDULED_INSTALL_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+    }
+)
+
+_SET_CUSTOM_MESSAGE_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_ENTITY_ID): cv.entity_id,
+        # Optional with an empty-string default, not Required: the HA
+        # service-call UI itself refuses to submit a required text field
+        # left blank ("please enter a valid value"), which made clearing
+        # a message (an empty value, see async_set_custom_message's own
+        # docstring) impossible from that UI. Leaving the field out
+        # entirely, in the UI or in a script/automation, now also clears
+        # it the same way an explicit "" always did.
+        # Capped at MAX_CUSTOM_MESSAGE_LENGTH (see const.py's own comment
+        # on it): this is shown as its own block above the detail dialog's
+        # timeline, not a scrolling area, so an unbounded message would
+        # just push the real timeline further down the dialog.
+        vol.Optional(ATTR_MESSAGE, default=""): vol.All(str, vol.Length(max=MAX_CUSTOM_MESSAGE_LENGTH)),
+    }
+)
+
 _GET_DETAILS_SCHEMA = vol.Schema(
     {
         vol.Required(ATTR_ENTITY_ID): cv.entity_id,
-        vol.Optional(ATTR_TO_VERSION): str,
         vol.Optional(ATTR_RELEASE_NOTES, default=False): cv.boolean,
     }
 )
@@ -112,14 +138,20 @@ _GET_DETAILS_SCHEMA = vol.Schema(
 
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
-    """Idempotent, same guard other single-instance setup helpers in this
-    project already use -- harmless if async_setup_entry ever runs more
-    than once for this integration's own lifetime (a reload does not
-    re-run this module's import, so re-registering the exact same service
-    callback again would otherwise be silently redundant, not broken, but
-    there's no reason to)."""
-    if hass.services.has_service(DOMAIN, SERVICE_GET_RELEASE_NOTES):
-        return
+    """Always (re)defines this module's own service handlers and makes
+    _async_get_release_notes directly reachable via
+    UpdateManagerData.get_release_notes (set at the bottom of this
+    function) -- that part runs every single time async_setup_entry does,
+    first setup and every reload alike, since entry.runtime_data is itself
+    freshly rebuilt on every one of those too (see __init__.py's own
+    entry.runtime_data = UpdateManagerData(...) call, always just before
+    this function runs, so _get_data(hass) below always resolves).
+
+    Only the actual hass.services.async_register calls themselves are
+    skipped on a reload (checked right before them, not here): a reload
+    doesn't re-run this module's import, so re-registering the exact same
+    callback again would be silently redundant, not broken, but there's
+    no reason to."""
 
     def _data_or_raise() -> UpdateManagerData:
         data = _get_data(hass)
@@ -351,16 +383,26 @@ def async_setup_services(hass: HomeAssistant) -> None:
         )
         return match.release_notes if match else None
 
-    async def _async_get_release_notes(call: ServiceCall) -> ServiceResponse:
+    async def _async_get_release_notes(entity_id: str, to_version: str | None) -> ServiceResponse:
+        """Plain args, not a ServiceCall -- this is the one real pipeline
+        (see this module's own docstring), called from three different
+        places that each shape the request differently: the registered
+        get_release_notes service itself (_async_get_release_notes_service
+        below, adapting a real ServiceCall), _async_get_details's own
+        release_notes=True path (already has both values resolved
+        locally), and now this integration's own internal callers
+        (ai_safety_check.py/install_log.py/release_notes_prefetch.py, via
+        UpdateManagerData.get_release_notes, set once below) -- none of
+        which should have to construct a fake ServiceCall just to reach
+        this."""
         data = _data_or_raise()
-        entity_id = call.data[ATTR_ENTITY_ID]
         cached = _cached_or_raise(data, entity_id)
         release_url = cached.get("release_url")
         from_version = cached.get("installed_version")
         # Defaults to the entity's own current latest_version, not a
         # required field -- see const.py's own ATTR_TO_VERSION comment for
         # why.
-        to_version = call.data.get(ATTR_TO_VERSION) or cached["latest_version"]
+        to_version = to_version or cached["latest_version"]
         # Fast path: release_notes_prefetch.py already ran this exact call,
         # in the background, the moment this entity's pending update first
         # showed up with this exact (from_version, to_version) pair -- see
@@ -555,23 +597,43 @@ def async_setup_services(hass: HomeAssistant) -> None:
         return result
 
     async def _async_cancel_scheduled_install(call: ServiceCall) -> None:
+        """No to_version field -- removed, direct user feedback,
+        2026-12-21: install_manager.py's own _entry_for_version matches
+        self._cancelled by an exact to_version equality check, so passing
+        anything other than the entity's own current latest_version was
+        never anything but a silent no-op (never matches the real,
+        current pending jump decide_action actually checks against) --
+        unlike get_details's own to_version, this one didn't even raise on
+        a mismatch, making it a footgun rather than a real choice. The
+        panel's own Cancel button (websocket_api.py's cancel_
+        pending_install) already always sends the entity's own current
+        to_version for this same reason."""
         data = _data_or_raise()
         entity_id = call.data[ATTR_ENTITY_ID]
-        to_version = call.data.get(ATTR_TO_VERSION)
-        if to_version is None:
-            to_version = _cached_or_raise(data, entity_id)["latest_version"]
+        to_version = _cached_or_raise(data, entity_id)["latest_version"]
         await data.install_manager.async_cancel(entity_id, to_version)
+
+    async def _async_set_custom_message(call: ServiceCall) -> None:
+        """No to_version field, same reasoning as cancel_scheduled_install's
+        own above: always targets the entity's own current latest_version."""
+        data = _data_or_raise()
+        entity_id = call.data[ATTR_ENTITY_ID]
+        to_version = _cached_or_raise(data, entity_id)["latest_version"]
+        await data.install_manager.async_set_custom_message(entity_id, to_version, call.data[ATTR_MESSAGE])
 
     async def _async_get_details(call: ServiceCall) -> ServiceResponse:
         """Broader than get_release_notes: an entity's own status/timeline/
         community/AI-check picture in one call, release notes only on
         request (release_notes=True) since that part alone is the
-        expensive, GitHub-rate-limited path. Unlike get_release_notes'
-        to_version (which accepts any value, purely as a label on the
-        request), this is strict: get_details only ever answers about the
-        entity's own current pending jump, not an arbitrary historical one
-        (that's install_log.py's own territory), so an explicit to_version
-        here must match cached["latest_version"] exactly."""
+        expensive, GitHub-rate-limited path. No to_version field at all --
+        unlike get_release_notes/cancel_scheduled_install, this only ever
+        answers about the entity's own current pending jump, not an
+        arbitrary historical one (that's install_log.py's own territory),
+        so there was never a real choice to make here: an explicit
+        to_version could only ever match cached["latest_version"] anyway
+        (anything else raised), making it pure redundancy for every
+        caller -- removed instead of kept as a no-op assertion, direct
+        user feedback, 2026-12-21."""
         data = _data_or_raise()
         entity_id = call.data[ATTR_ENTITY_ID]
         # export_entry, not the raw cache entry directly: status/
@@ -583,13 +645,6 @@ def async_setup_services(hass: HomeAssistant) -> None:
         # docstring). version_size/installed_version/community_verdict
         # aren't time-sensitive the same way, safe to read off either.
         cached = data.coordinator.export_entry(_cached_or_raise(data, entity_id), dt_util.utcnow())
-        to_version = call.data.get(ATTR_TO_VERSION)
-        if to_version is not None and to_version != cached["latest_version"]:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="invalid_to_version",
-                translation_placeholders={"entity_id": entity_id, "to_version": to_version},
-            )
         to_version = cached["latest_version"]
 
         pending = data.install_manager.pending_for(entity_id)
@@ -628,14 +683,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
             "auto_install": auto_install_at,
             "community_votes": community_votes,
             "ai_safety_check": ai_safety_check,
+            "custom_message": data.install_manager.custom_message(entity_id, to_version),
         }
         if call.data[ATTR_RELEASE_NOTES]:
-            # Same call object, same entity_id/to_version it already read
-            # above -- call.data has no to_version at all if the caller
-            # didn't pass one, which _async_get_release_notes resolves to
-            # cached["latest_version"] itself exactly the same way this
-            # function just did.
-            notes_result = await _async_get_release_notes(call)
+            # Same entity_id/to_version this function already resolved
+            # above (to_version is already cached["latest_version"] by
+            # this point, never None, so there's nothing left for
+            # _async_get_release_notes's own fallback to resolve here).
+            notes_result = await _async_get_release_notes(entity_id, to_version)
             # messages too, not just notes: an entity's own warning/info/
             # error message (e.g. "do not unplug while updating", see this
             # module's own docstring) matters just as much to an automation
@@ -644,20 +699,49 @@ def async_setup_services(hass: HomeAssistant) -> None:
             result["release_notes"] = {"notes": notes_result["notes"], "messages": notes_result["messages"]}
         return result
 
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_RELEASE_NOTES,
-        _async_get_release_notes,
-        schema=_SERVICE_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
-    )
-    hass.services.async_register(
-        DOMAIN, SERVICE_CANCEL_SCHEDULED_INSTALL, _async_cancel_scheduled_install, schema=_SERVICE_SCHEMA
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_GET_DETAILS,
-        _async_get_details,
-        schema=_GET_DETAILS_SCHEMA,
-        supports_response=SupportsResponse.ONLY,
-    )
+    async def _async_get_release_notes_service(call: ServiceCall) -> ServiceResponse:
+        """The actual registered get_release_notes entry point -- adapts
+        a real ServiceCall into _async_get_release_notes's own plain
+        args. Internal callers (UpdateManagerData.get_release_notes, set
+        below) go straight to that plain-arg function instead, skipping
+        this adapter entirely, not because it would behave any
+        differently, but because this is the one place meant for an
+        actual, external caller of the service."""
+        return await _async_get_release_notes(call.data[ATTR_ENTITY_ID], call.data.get(ATTR_TO_VERSION))
+
+    if not hass.services.has_service(DOMAIN, SERVICE_GET_RELEASE_NOTES):
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_GET_RELEASE_NOTES,
+            _async_get_release_notes_service,
+            schema=_SERVICE_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_CANCEL_SCHEDULED_INSTALL,
+            _async_cancel_scheduled_install,
+            schema=_CANCEL_SCHEDULED_INSTALL_SCHEMA,
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_GET_DETAILS,
+            _async_get_details,
+            schema=_GET_DETAILS_SCHEMA,
+            supports_response=SupportsResponse.ONLY,
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SET_CUSTOM_MESSAGE,
+            _async_set_custom_message,
+            schema=_SET_CUSTOM_MESSAGE_SCHEMA,
+        )
+
+    # Always reassigned, even on a reload's otherwise-skipped path above:
+    # entry.runtime_data is a brand new UpdateManagerData instance on
+    # every single async_setup_entry run (see this function's own
+    # docstring), so the previous reload's reference would otherwise be
+    # left dangling on an object nothing points to anymore.
+    data = _get_data(hass)
+    if data is not None:
+        data.get_release_notes = _async_get_release_notes

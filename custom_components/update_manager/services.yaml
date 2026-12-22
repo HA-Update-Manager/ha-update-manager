@@ -19,11 +19,6 @@ cancel_scheduled_install:
         entity:
           filter:
             domain: update
-    to_version:
-      required: false
-      example: "2026.10.0"
-      selector:
-        text:
 get_details:
   fields:
     entity_id:
@@ -32,12 +27,20 @@ get_details:
         entity:
           filter:
             domain: update
-    to_version:
-      required: false
-      example: "2026.10.0"
-      selector:
-        text:
     release_notes:
       required: false
       selector:
         boolean:
+set_custom_message:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            domain: update
+    message:
+      required: false
+      example: "Verified safe: no breaking changes for our setup."
+      selector:
+        text:

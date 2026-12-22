@@ -273,6 +273,14 @@ class InstallManager:
         # for every already-checked update, just to reproduce a result that
         # already existed.
         self._ai_check_results: dict[str, tuple[str, str, str | None, str | None, bool]] = {}
+        # entity_id -> (to_version, message) for set_custom_message's own
+        # "bring your own check" free-text slot (services.py), shown in the
+        # detail dialog's own timeline. Same shape/pruning/persistence as
+        # self._cancelled/self._ai_check_results above (see those two for
+        # why): one slot per entity_id, not per ever-seen version, so it's
+        # always about whatever's currently pending, never a stale one left
+        # over once a newer version supersedes it.
+        self._custom_messages: dict[str, tuple[str, str]] = {}
         # Set by _async_announce/_async_remove/the stale-cancellation prune
         # during a tick, so _async_tick can save once at the end instead of
         # once per changed entity -- see _async_tick's own comment.
@@ -436,6 +444,10 @@ class InstallManager:
             )
             for entity_id, entry in data.get("ai_check_results", {}).items()
         }
+        self._custom_messages = {
+            entity_id: (entry["to_version"], entry["message"])
+            for entity_id, entry in data.get("custom_messages", {}).items()
+        }
 
     async def _async_save(self) -> None:
         await self._store.async_save(
@@ -465,6 +477,10 @@ class InstallManager:
                         "notable": notable,
                     }
                     for entity_id, (to_version, status, reason, reason_code, notable) in self._ai_check_results.items()
+                },
+                "custom_messages": {
+                    entity_id: {"to_version": to_version, "message": message}
+                    for entity_id, (to_version, message) in self._custom_messages.items()
                 },
             }
         )
@@ -541,6 +557,32 @@ class InstallManager:
         actually worth showing a person, not just logging."""
         result = self._entry_for_version(self._ai_check_results, entity_id, to_version)
         return (result[1], result[2], result[3], result[4]) if result is not None else None
+
+    def custom_message(self, entity_id: str, to_version: str) -> str | None:
+        """set_custom_message's own free-text slot for this exact entity/
+        version, or None if none was ever set (or it's since moved on to a
+        newer to_version). Mirrors is_cancelled/cancelled_reason/
+        ai_check_result above, read by services.py's own get_details."""
+        entry = self._entry_for_version(self._custom_messages, entity_id, to_version)
+        return entry[1] if entry is not None else None
+
+    async def async_set_custom_message(self, entity_id: str, to_version: str, message: str) -> None:
+        """to_version comes from the caller (services.py's own
+        set_custom_message, always the entity's own current
+        latest_version -- no to_version field on that service at all, see
+        const.py's own ATTR_TO_VERSION comment for why), mirroring
+        async_cancel's own to_version parameter exactly: a caller-supplied
+        value, not re-derived in here. The last call always wins; an
+        empty message removes the entry outright rather than storing
+        empty text -- there's nothing meaningful an empty custom message
+        could add by existing at all, so it's simpler to just not keep it
+        around."""
+        if message:
+            self._custom_messages[entity_id] = (to_version, message)
+        else:
+            self._custom_messages.pop(entity_id, None)
+        self._dirty = True
+        await self._async_save()
 
     @property
     def all_pending(self) -> list[PendingAnnouncement]:
@@ -859,7 +901,11 @@ class InstallManager:
         # above (see its own comment): joins this same save condition for
         # the identical reason postponed_moved was added to it.
         ai_check_results_moved = relabel_key(self._ai_check_results, old_entity_id, new_entity_id) is not None
-        if pending is not None or cancelled_moved or postponed_moved or ai_check_results_moved:
+        # self._custom_messages is persisted too, same as the three above
+        # (see its own comment): joins this same save condition for the
+        # identical reason postponed_moved/ai_check_results_moved were.
+        custom_messages_moved = relabel_key(self._custom_messages, old_entity_id, new_entity_id) is not None
+        if pending is not None or cancelled_moved or postponed_moved or ai_check_results_moved or custom_messages_moved:
             self.hass.async_create_task(self._async_save())
         # AutoInstallContext carries no entity_id field of its own (only
         # ever looked up via this dict's own key) -- just move it.
@@ -901,19 +947,22 @@ class InstallManager:
             # postponed marker in memory forever. Found by code review,
             # 2026-11-02.
             #
-            # self._cancelled/self._ai_check_results included the same way,
-            # found by review, 2026-11-28: once an entity is fully removed
-            # (async_prune_removed_entities pops it out of coordinator.cache,
-            # and it was never in self._pending/self._postponed either),
-            # it would otherwise drop out of this set entirely and never
-            # reach _async_evaluate_one's own stale-entry pruning below
-            # again, leaking both dicts' entries for that entity forever.
+            # self._cancelled/self._ai_check_results/self._custom_messages
+            # included the same way, found by review, 2026-11-28 (the
+            # third joined 2026-12-21, same reasoning): once an entity is
+            # fully removed (async_prune_removed_entities pops it out of
+            # coordinator.cache, and it was never in self._pending/
+            # self._postponed either), it would otherwise drop out of this
+            # set entirely and never reach _async_evaluate_one's own
+            # stale-entry pruning below again, leaking that dict's entry
+            # for that entity forever.
             entity_ids = (
                 set(self._coordinator.cache)
                 | set(self._pending)
                 | set(self._postponed)
                 | set(self._cancelled)
                 | set(self._ai_check_results)
+                | set(self._custom_messages)
             )
             self._dirty = False
             # Reset once per tick, under the same lock, see
@@ -1083,12 +1132,14 @@ class InstallManager:
         # A stale cancellation (the entity has since moved to a different
         # target version) has no effect either way -- prune it so it
         # doesn't linger in storage forever. Same pruning for the AI safety
-        # check's own non-cancelling result, same "no longer the relevant
-        # version" reasoning, now persisted the same way (see
-        # self._ai_check_results's own comment for why).
+        # check's own non-cancelling result and set_custom_message's own
+        # free-text slot, same "no longer the relevant version" reasoning,
+        # both persisted the same way (see self._ai_check_results/
+        # self._custom_messages's own comments for why).
         cancelled_entry = self._prune_if_stale(self._cancelled, entity_id, current_to_version)
         cancelled_to_version = cancelled_entry[0] if cancelled_entry is not None else None
         self._prune_if_stale(self._ai_check_results, entity_id, current_to_version)
+        self._prune_if_stale(self._custom_messages, entity_id, current_to_version)
 
         # cached["auto_install_excluded"] (coordinator.py's own
         # _is_excluded_from_auto_install) covers Core/Supervisor/HAOS too --
