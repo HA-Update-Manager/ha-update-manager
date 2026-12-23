@@ -131,7 +131,7 @@ rules:
     comment: >-
       This rule's own real text (contributors.home-assistant.io, verified
       2026-11-09) is written for a core integration's own page on
-      home-assistant.io, which a HACS-distributed custom integration like
+      home-assistant.io, which a Marketplace-distributed custom integration like
       this one never has at all -- "a handful" of YAML automation examples
       somewhere discoverable, not necessarily that one specific place. The Wiki's
       "Automating Update Manager" page (linked from the README) already
@@ -149,7 +149,7 @@ rules:
     status: exempt
     comment: >-
       No physical devices involved -- covers whatever update. entities already
-      exist on the system (HACS, Core/Supervisor/OS, Zigbee firmware, add-ons).
+      exist on the system (HACS/Marketplace, Core/Supervisor/OS, Zigbee firmware, add-ons).
   docs-supported-functions:
     status: done
     comment: >-
