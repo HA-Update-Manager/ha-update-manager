@@ -114,3 +114,26 @@ class TestTrimChangelogToVersion:
         )
         result = changelog_trim.trim_changelog_to_version(notes, "3.0.0", "1.0.0")
         assert result == "## 1.0.0\n\nOldest.\n## 2.0.0\n\nMiddle.\n\n## 3.0.0\n\nNewest.\n\n"
+
+    def test_downgrade_keeps_each_versions_own_sub_headings_intact(self):
+        """Found live, 2026-12-22: a Keep-a-Changelog-style file has its
+        own "### Added"/"### Fixed" sub-headings nested inside each
+        version's own "## x.y.z" section. A downgrade used to mistake the
+        first sub-heading after to_version's own heading for the boundary
+        of its section (any heading at all, regardless of depth, used to
+        count), truncating to_version's own content there, and also split
+        every version's own sub-headings into their own chunks before
+        reversing, scrambling the reading order within a single version
+        along with the real cross-version reordering this is supposed to
+        do."""
+        notes = (
+            "## 3.0.0\n\n### Added\n\nThing A.\n\n### Fixed\n\nThing B.\n\n"
+            "## 2.0.0\n\n### Fixed\n\nThing C.\n\n"
+            "## 1.0.0\n\n### Added\n\nThing D.\n"
+        )
+        result = changelog_trim.trim_changelog_to_version(notes, "3.0.0", "1.0.0")
+        assert result == (
+            "## 1.0.0\n\n### Added\n\nThing D.\n"
+            "## 2.0.0\n\n### Fixed\n\nThing C.\n\n"
+            "## 3.0.0\n\n### Added\n\nThing A.\n\n### Fixed\n\nThing B.\n\n"
+        )

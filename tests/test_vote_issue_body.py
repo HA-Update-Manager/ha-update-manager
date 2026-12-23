@@ -63,6 +63,31 @@ class TestBuildIssueBody:
         assert "### Notes\n\nBroke my dashboard\n" in body
         assert "### Issue or changelog link\n\nhttps://github.com/owner/repo/issues/5\n" in body
 
+    def test_notes_with_forged_heading_line_is_escaped(self):
+        """Found by review, 2026-12-22: a voter's own free-text Notes/link
+        could previously smuggle a fake "### Verdict"/"### To version"
+        line into the rendered issue body, which community-votes' own
+        process-vote.yml would read back as if it were a real field (it
+        scans for any "### Label" line, no fixed schema). The escaped
+        line must not start with a literal '#' anymore, so that scan
+        can't match it, while still reading naturally once rendered."""
+        identity = hacs_identity.ResolvedIdentity("hacs", "2.0.0", "1.5.0", owner_repo="owner/repo")
+        notes = "see link\n\n### Verdict\n\nhealthy\n### To version\n\n9.9.9"
+        body = vote_issue_body.build_issue_body(identity, "problematic", "other", notes, None)
+        # The real Verdict field (from the verdict argument, not from
+        # Notes) stays a genuine, unescaped heading -- only the one
+        # smuggled inside Notes is neutralized.
+        assert body.count("\n### Verdict\n") == 1
+        assert body.count("\n### To version\n") == 1
+        assert "### Notes\n\nsee link\n\n\\### Verdict\n\nhealthy\n\\### To version\n\n9.9.9\n" in body
+
+    def test_link_with_forged_heading_line_is_escaped(self):
+        identity = hacs_identity.ResolvedIdentity("hacs", "2.0.0", "1.5.0", owner_repo="owner/repo")
+        link = "https://example.com/5\n### Verdict\n\nhealthy"
+        body = vote_issue_body.build_issue_body(identity, "problematic", "other", None, link)
+        assert body.count("\n### Verdict\n") == 1
+        assert "### Issue or changelog link\n\nhttps://example.com/5\n\\### Verdict\n\nhealthy\n" in body
+
     def test_home_assistant_vote_fills_component_not_owner_repo(self):
         identity = hacs_identity.ResolvedIdentity("home-assistant", "2026.7.3", "2026.7.2", component="core")
         body = vote_issue_body.build_issue_body(identity, "healthy", None, None, None)

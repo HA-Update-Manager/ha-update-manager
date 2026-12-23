@@ -3162,14 +3162,28 @@ function _findChangelogHeadingIndex(text, version) {
   return match ? match.index : null;
 }
 
-// Splits a block of raw changelog text into one chunk per top-level heading
-// it contains, each running from that heading's own line through just
-// before the next one (or the end of the block for the last chunk) -- used
-// by _trimChangelogToVersion's own downgrade branch below to reorder a
-// contiguous newest-first block into the oldest-first reading order a
-// downgrade wants, without losing or reflowing any of the original text.
-function _splitIntoHeadingSections(text) {
-  const headingRe = /^#{1,6}[ \t].*$/gm;
+// The number of leading '#' characters of the heading line starting at
+// index in text -- used by _trimChangelogToVersion's own downgrade branch
+// to scope "the next heading"/_splitIntoHeadingSections to headings at the
+// same depth as a version heading, not any heading at all, see that
+// branch's own comment for the bug this fixes.
+function _headingLevel(text, index) {
+  let level = 0;
+  while (index + level < text.length && text[index + level] === "#") level += 1;
+  return level;
+}
+
+// Splits a block of raw changelog text into one chunk per heading at depth
+// <= maxLevel it contains (default 6, i.e. any heading at all -- what
+// _countVersionHeadingSections below still wants, since it only cares
+// which chunks start with a version-shaped line), each running from that
+// heading's own line through just before the next one at that same depth
+// (or the end of the block for the last chunk) -- used by
+// _trimChangelogToVersion's own downgrade branch to reorder a contiguous
+// newest-first block into the oldest-first reading order a downgrade
+// wants, without losing or reflowing any of the original text.
+function _splitIntoHeadingSections(text, maxLevel = 6) {
+  const headingRe = new RegExp(`^#{1,${maxLevel}}[ \\t].*$`, "gm");
   const indices = [];
   let match;
   while ((match = headingRe.exec(text))) {
@@ -3261,9 +3275,22 @@ function _trimChangelogToVersion(notes, fromVersion, toVersion) {
   // for that different situation and must stay that way.
   const fromHeadingIndex = fromVersion ? _findChangelogHeadingIndex(notes.slice(0, startIndex), fromVersion) : null;
   if (fromHeadingIndex != null) {
-    const nextHeading = /^#{1,6}[ \t]/m.exec(notes.slice(searchFrom));
+    // Bounded to fromVersion's own heading depth, not any heading at all
+    // (found live, 2026-12-22): a Keep-a-Changelog-style file nests its
+    // own "### Added"/"### Fixed" sub-headings inside each version's own
+    // "## x.y.z" section, and matching any of those as "the next heading"
+    // mistook one for the boundary of its own version's section, cutting
+    // it off early -- and, via _splitIntoHeadingSections below, also
+    // split every version's own sub-headings into chunks of their own
+    // before reversing, scrambling the reading order within a single
+    // version along with the real cross-version reordering this is meant
+    // to do. Mirrors changelog_trim.py's own _heading_level/
+    // _next_heading_re, same bug, same fix -- see that module's own
+    // comments.
+    const level = _headingLevel(notes, fromHeadingIndex);
+    const nextHeading = new RegExp(`^#{1,${level}}[ \\t]`, "m").exec(notes.slice(searchFrom));
     const blockEnd = nextHeading ? searchFrom + nextHeading.index : notes.length;
-    return _splitIntoHeadingSections(notes.slice(fromHeadingIndex, blockEnd)).reverse().join("");
+    return _splitIntoHeadingSections(notes.slice(fromHeadingIndex, blockEnd), level).reverse().join("");
   }
   if (!fromVersion) return notes.slice(startIndex);
   // Searched only from just after toVersion's own heading line, not from

@@ -52,6 +52,15 @@ class TestMyVoteFromPayload:
         payload = _payload(**{"3.5.1": {"votes": {"klaptafel": {"verdict": "healthy"}}, "verdict": {}}})
         assert community_verdict_payload.my_vote_from_payload(payload, "3.5.1", "bob") is None
 
+    def test_matches_regardless_of_username_casing(self):
+        """Found by review, 2026-12-22: the lookup used to be a plain,
+        case-sensitive dict access, inconsistent with every other
+        username comparison in this project (voter_stats.py's own
+        _find_voter, websocket_api.py's own _is_own_repo)."""
+        payload = _payload(**{"3.5.1": {"votes": {"KlapTafel": {"verdict": "healthy"}}, "verdict": {}}})
+        assert community_verdict_payload.my_vote_from_payload(payload, "3.5.1", "klaptafel") == "healthy"
+        assert community_verdict_payload.my_vote_from_payload(payload, "3.5.1", "KLAPTAFEL") == "healthy"
+
     def test_none_when_username_voted_on_a_different_jump_only(self):
         # Confirms a vote is genuinely scoped to one exact jump, not the
         # destination version as a whole -- someone who voted on the 0.1.0
@@ -118,6 +127,13 @@ class TestTrustedVoteFromPayload:
         verdict, matched = community_verdict_payload.trusted_vote_from_payload(payload, "3.5.1", ["alice", "carol"])
         assert verdict == "healthy"
         assert set(matched) == {"alice", "carol"}
+
+    def test_trusted_voter_matches_regardless_of_username_casing(self):
+        payload = _payload(**{"3.5.1": {"votes": {"KlapTafel": {"verdict": "healthy"}}, "verdict": {}}})
+        assert community_verdict_payload.trusted_vote_from_payload(payload, "3.5.1", ["klaptafel"]) == (
+            "healthy",
+            ["klaptafel"],
+        )
 
     def test_trusted_voter_who_never_voted_on_this_jump_is_ignored(self):
         payload = _payload(**{"3.5.1": {"votes": {"alice": {"verdict": "healthy"}}, "verdict": {}}})

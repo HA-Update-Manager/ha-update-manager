@@ -497,16 +497,30 @@ class InstallManager:
         return postponed[1] if postponed is not None else None
 
     def _prune_if_stale(
-        self, table: dict[str, tuple[Any, ...]], entity_id: str, current_to_version: str
+        self, table: dict[str, tuple[Any, ...]], entity_id: str, current_to_version: str | None
     ) -> tuple[Any, ...] | None:
-        """Removes entity_id's entry from table (self._cancelled or
-        self._ai_check_results, both keyed [0] by to_version) if it's for a
-        different version than current_to_version -- it's no longer
-        relevant either way, so prune it instead of letting it linger in
-        storage forever. Returns the surviving entry, or None if there
-        wasn't one or it was just pruned."""
+        """Removes entity_id's entry from table (self._cancelled,
+        self._ai_check_results, or self._custom_messages, all keyed [0] by
+        to_version) if it's for a different version than
+        current_to_version -- it's no longer relevant either way, so prune
+        it instead of letting it linger in storage forever. Returns the
+        surviving entry, or None if there wasn't one or it was just pruned.
+
+        current_to_version is None whenever _async_evaluate_one's own
+        caller has no coordinator.cache entry for this entity_id at all
+        yet -- found live, 2026-12-22, right after a restart: an entity
+        this method visits only because it's still a key in one of these
+        three dicts (not yet in coordinator.cache, which can take a moment
+        to repopulate per entity) compared its real entry[0] against None
+        and saw them as different, pruning a cancellation/AI-check-result/
+        custom-message the user never actually moved on from -- the
+        underlying update reappeared moments later, once the cache caught
+        up, with the pruned record gone. None here means "not reported in
+        yet", not "moved to a different version", so nothing is pruned on
+        its strength alone; a real prune only ever happens once a genuine,
+        known current_to_version disagrees with what's stored."""
         entry = table.get(entity_id)
-        if entry is not None and entry[0] != current_to_version:
+        if entry is not None and current_to_version is not None and entry[0] != current_to_version:
             del table[entity_id]
             self._dirty = True
             return None

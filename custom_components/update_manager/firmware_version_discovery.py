@@ -48,7 +48,7 @@ from homeassistant.helpers import device_registry as dr
 
 from .device_identity import resolve_zigbee_manufacturer_model_id
 from .firmware_version_registry import FirmwareVersionManager
-from .zigbee import device_for_entity, is_zigbee2mqtt_device
+from .zigbee import device_for_entity
 from .zigbee_ota_release_notes import parse_zigbee_ota_version
 
 # (manufacturer, model_id, raw_version, real_version, model_name). model_name
@@ -235,22 +235,30 @@ def real_versions_for_entity(
     latest_raw = parse_zigbee_ota_version(latest_version)
     installed_version_real = _real_version_for_raw(installed_raw, cached_table)
     latest_version_real = _real_version_for_raw(latest_raw, cached_table)
-    # Validated once, shared by both the submission decision below and
-    # installed_version_real's own live preference right after -- found
-    # live, 2026-11-24, checking the real data already submitted before
-    # this guard existed -- several Zigbee2MQTT-managed devices
-    # (Aqara/Lidl among them) report their own sw_version as Zigbee2MQTT's
-    # own bridge version string ("Zigbee2MQTT 2.14.3", not a per-device OTA
-    # version at all) whenever Z2M hasn't actually learned one for that
-    # specific device yet, and a handful of devices briefly report a
-    # literal "-1" installed_version (an update entity's own "not yet
-    # known" sentinel, not a real OTA integer). Neither is this device's
-    # own real firmware version. _looks_like_real_version's own shape check
-    # already rejects the bridge-version string (it doesn't start with a
-    # digit); installed_raw > 0 additionally rejects the sentinel (a real
-    # Zigbee OTA file_version is an unsigned 32-bit value, never negative
-    # or zero).
-    sw_version = device.sw_version if is_zigbee2mqtt_device(hass, device) else None
+    # Read for any Zigbee device _resolve_model_table above already
+    # confirmed is one (ZHA or Zigbee2MQTT, see that function's own
+    # docstring) -- not gated to Zigbee2MQTT specifically anymore (found
+    # by review, 2026-12-22: it used to be, via is_zigbee2mqtt_device,
+    # which made installed_version_real's own live preference and the
+    # whole submission feature below dead code for every ZHA device,
+    # nothing in this project's own identity resolution treats the two
+    # networks differently otherwise). Validated once, shared by both the
+    # submission decision below and installed_version_real's own live
+    # preference right after -- found live, 2026-11-24, checking the real
+    # data already submitted before this guard existed -- several
+    # Zigbee2MQTT-managed devices (Aqara/Lidl among them) report their own
+    # sw_version as Zigbee2MQTT's own bridge version string ("Zigbee2MQTT
+    # 2.14.3", not a per-device OTA version at all) whenever Z2M hasn't
+    # actually learned one for that specific device yet, and a handful of
+    # devices briefly report a literal "-1" installed_version (an update
+    # entity's own "not yet known" sentinel, not a real OTA integer).
+    # Neither is this device's own real firmware version.
+    # _looks_like_real_version's own shape check already rejects the
+    # bridge-version string (it doesn't start with a digit); installed_raw
+    # > 0 additionally rejects the sentinel (a real Zigbee OTA file_version
+    # is an unsigned 32-bit value, never negative or zero) -- both general
+    # checks, not specific to how either network's own quirk was found.
+    sw_version = device.sw_version
     sw_version_valid = (
         bool(sw_version)
         and installed_raw is not None

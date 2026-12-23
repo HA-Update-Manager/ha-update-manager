@@ -29,6 +29,23 @@ MAX_OTHER_JUMPS = 5
 MAX_PROBLEMATIC_REASONS = 5
 
 
+def _lookup_vote(votes: dict[str, Any], username: str) -> dict[str, Any] | None:
+    """votes[username], matched case-insensitively (and with a leading
+    '@' stripped from both sides) instead of a plain, exact dict lookup --
+    found by review, 2026-12-22: every other username comparison in this
+    project already normalizes case this way (voter_stats.py's own
+    _find_voter, websocket_api.py's own _is_own_repo), but this module's
+    own lookups didn't, so a trusted voter configured with different
+    casing than their own vote's stored username (e.g. a GitHub username
+    typed as "KlapTafel" here, stored as "klaptafel" in the payload) never
+    matched at all, silently dropping their override with no error."""
+    normalized = username.lstrip("@").lower()
+    for stored_username, entry in votes.items():
+        if str(stored_username).lstrip("@").lower() == normalized:
+            return entry
+    return None
+
+
 def verdict_from_payload(payload: dict[str, Any] | None, from_version: str) -> dict[str, Any] | None:
     """My own jump's aggregate verdict from an already-fetched to_version
     payload, or None if that jump has no votes at all yet."""
@@ -43,7 +60,7 @@ def my_vote_from_payload(payload: dict[str, Any] | None, from_version: str, user
     if not payload:
         return None
     votes = payload.get("jumps", {}).get(from_version, {}).get("votes", {})
-    entry = votes.get(username)
+    entry = _lookup_vote(votes, username)
     return entry.get("verdict") if entry else None
 
 
@@ -64,7 +81,11 @@ def trusted_vote_from_payload(
     if not trusted_voters or not payload:
         return None, []
     votes = payload.get("jumps", {}).get(from_version, {}).get("votes", {})
-    voted = {username: votes[username]["verdict"] for username in trusted_voters if username in votes}
+    voted = {}
+    for username in trusted_voters:
+        entry = _lookup_vote(votes, username)
+        if entry is not None:
+            voted[username] = entry["verdict"]
     problematic = [username for username, verdict in voted.items() if verdict == "problematic"]
     if problematic:
         return "problematic", problematic

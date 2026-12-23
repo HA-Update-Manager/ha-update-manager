@@ -20,11 +20,39 @@ positional read), only human readability of the rendered issue.
 """
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from .hacs_identity import ResolvedIdentity
 
 Verdict = Literal["healthy", "problematic"]
+
+# Matches an ATX heading's own leading '#'s (1-6, followed by whitespace or
+# end of line) anywhere a line starts with one -- see
+# _escape_markdown_headings's own docstring for why this needs neutralizing
+# in free-text voter input before it goes into an issue body.
+_HEADING_LINE_START_RE = re.compile(r"^(#{1,6})(?=\s|$)", re.MULTILINE)
+
+
+def _escape_markdown_headings(value: str) -> str:
+    """Neutralizes any line that would itself read as a markdown ATX
+    heading, by escaping its own leading '#'s -- found by review,
+    2026-12-22: free-text voter input (notes/link) used to be
+    interpolated into this issue's body completely unescaped, and
+    community-votes' own process-vote.yml parses the rendered body by
+    scanning for "### Label" lines with no fixed schema at all (this
+    module's own docstring), rather than reading a structured format --
+    the exact same header-injection class this module already closed for
+    reason_category (REASON_CATEGORIES' own comment), just never applied
+    to notes/link. A line inside a voter's own Notes field reading
+    "### Verdict\\n\\nhealthy" would forge a field that script reads back
+    as if it were the real one. A backslash before a line's own leading
+    '#'s stops a markdown renderer from treating it as a heading at all
+    (GitHub shows the text exactly as typed, backslash itself hidden),
+    and, the actual point here, means the raw line no longer starts with
+    a literal '#' either, so it can't match that scanner's own line-start
+    pattern anymore."""
+    return _HEADING_LINE_START_RE.sub(lambda m: "\\" + m.group(1), value)
 
 # The real Issue Form's own reason_category dropdown options (verified
 # against community-votes' vote.yml, see this module's own docstring),
@@ -106,7 +134,7 @@ def build_issue_body(
                 "Reason category",
                 reason_category if verdict == "problematic" else "(not applicable, verdict is healthy)",
             ),
-            _field("Notes", notes),
-            _field("Issue or changelog link", link),
+            _field("Notes", _escape_markdown_headings(notes) if notes else notes),
+            _field("Issue or changelog link", _escape_markdown_headings(link) if link else link),
         ]
     )

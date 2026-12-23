@@ -749,6 +749,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     rollout_manager.async_start()
     release_notes_prefetcher.async_start()
 
+    # Registered right here, the moment all five managers above have
+    # actually started (not at the very end of this function) -- found by
+    # review, 2026-12-22: everything below this point (device registry,
+    # websocket/service/panel setup, async_forward_entry_setups) can still
+    # raise, and used to leave these five managers' own listeners/timers
+    # completely unregistered for cleanup until then. A raise in any of
+    # that (e.g. a transient ConfigEntryNotReady from a platform) used to
+    # exit this function with nothing to undo them; Home Assistant's own
+    # automatic retry then built a brand-new set of managers on top of the
+    # still-running leaked ones, compounding on every retry for the life
+    # of the process.
+    entry.async_on_unload(coordinator.async_stop)
+    entry.async_on_unload(install_manager.async_stop)
+    entry.async_on_unload(staging_skip_manager.async_stop)
+    entry.async_on_unload(rollout_manager.async_stop)
+    entry.async_on_unload(release_notes_prefetcher.async_stop)
+
     entry.runtime_data = UpdateManagerData(
         coordinator=coordinator,
         install_log=install_log,
@@ -791,11 +808,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(update_listener))
-    entry.async_on_unload(coordinator.async_stop)
-    entry.async_on_unload(install_manager.async_stop)
-    entry.async_on_unload(staging_skip_manager.async_stop)
-    entry.async_on_unload(rollout_manager.async_stop)
-    entry.async_on_unload(release_notes_prefetcher.async_stop)
     return True
 
 

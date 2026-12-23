@@ -145,3 +145,15 @@ class TestFindZigbeeOtaReleaseNotes:
 
     def test_empty_index_returns_none(self):
         assert zigbee_ota_release_notes.find_zigbee_ota_release_notes([], "SONOFF", "S60ZBTPF", None, 8194) is None
+
+    def test_malformed_non_dict_entry_is_skipped_not_a_crash(self):
+        """Found by review, 2026-12-22: zigbee_ota_index.py only confirms
+        the remote index's own "firmwares" value is a list, never that
+        every element in it is itself a dict -- a malformed entry (a
+        schema change, or just a bad value from the remote file) used to
+        raise AttributeError here instead of being skipped like any other
+        non-matching entry."""
+        index = [None, "not a dict", 42, _SONOFF_PLUG_V1]
+        match = zigbee_ota_release_notes.find_zigbee_ota_release_notes(index, "SONOFF", "S60ZBTPF", None, 8194)
+        assert match is not None
+        assert match.release_notes == _SONOFF_PLUG_V1["release_notes"]

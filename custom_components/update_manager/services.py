@@ -69,6 +69,7 @@ from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
 
@@ -134,6 +135,75 @@ _GET_DETAILS_SCHEMA = vol.Schema(
         vol.Optional(ATTR_RELEASE_NOTES, default=False): cv.boolean,
     }
 )
+
+# Every field besides entity_id, for each of the four services below whose
+# entity_id selector gets replaced at runtime (see
+# _async_sync_tracked_entity_selectors). Mirrors services.yaml's own fields
+# for these exactly (minus entity_id itself) -- kept here, not read back out
+# of services.yaml, since async_set_service_schema always replaces a
+# service's entire field set, so every field has to be supplied again on
+# every call, not just entity_id. Names/descriptions are never actually
+# shown from here: ha-service-control.ts looks up
+# component.update_manager.services.<service>.fields.<field>.description
+# via translations first (strings.json/translations/*.json, unchanged by
+# any of this), and only falls back to a field's own "description" if that
+# lookup finds nothing -- confirmed against home-assistant/frontend's own
+# source. Only the selector shape actually reaches the UI unconditionally,
+# so that's the only part that has to stay in sync with services.yaml by
+# hand when one of these fields ever changes.
+_TRACKED_SERVICE_EXTRA_FIELDS: dict[str, dict[str, dict]] = {
+    SERVICE_GET_RELEASE_NOTES: {
+        ATTR_TO_VERSION: {"required": False, "selector": {"text": {}}},
+    },
+    SERVICE_CANCEL_SCHEDULED_INSTALL: {},
+    SERVICE_GET_DETAILS: {
+        ATTR_RELEASE_NOTES: {"required": False, "selector": {"boolean": {}}},
+    },
+    SERVICE_SET_CUSTOM_MESSAGE: {
+        ATTR_MESSAGE: {"required": False, "selector": {"text": {}}},
+    },
+}
+
+
+def _entity_id_field(tracked_entity_ids: list[str]) -> dict:
+    """entity_id's own field definition, restricted to exactly the update
+    entities coordinator.cache currently has a pending update for (the
+    same set _cached_or_raise's own lookup already gates every one of
+    these four services on) -- direct user feedback, 2026-12-22: picking
+    from every update.* entity in the house, most of which have nothing
+    pending at all, made the entity picker far less useful than it could
+    be, and any of the four services reject an untracked entity_id outright
+    anyway, so the picker should only ever offer one that would actually
+    work. Falls back to the original, unrestricted domain filter whenever
+    nothing is currently tracked at all, rather than showing an empty,
+    unexplained picker with no valid choice in it."""
+    if not tracked_entity_ids:
+        return {"required": True, "selector": {"entity": {"filter": {"domain": UPDATE_DOMAIN}}}}
+    return {"required": True, "selector": {"entity": {"include_entities": tracked_entity_ids}}}
+
+
+@callback
+def _async_sync_tracked_entity_selectors(hass: HomeAssistant, data: UpdateManagerData, last: list[str | None]) -> None:
+    """Refreshes all four services' entity_id selector to match
+    coordinator.cache's current keys -- registered below as a coordinator
+    listener (fired after every recompute, same hook install_manager.py/
+    release_notes_prefetch.py already use for their own per-entity diffing),
+    plus one immediate call at setup so the picker is already right before
+    the first recompute ever happens.
+
+    last is a single-element list used as a mutable box, not a plain
+    variable: this function is a plain, module-level callback (not a
+    closure), so it has nothing of its own to hold state in between calls,
+    and comparing against the previous list is what keeps this from calling
+    async_set_service_schema (and invalidating HA's own all-descriptions
+    cache) on every single recompute even when nothing actually changed."""
+    tracked_entity_ids = sorted(data.coordinator.cache)
+    if tracked_entity_ids == last[0]:
+        return
+    last[0] = tracked_entity_ids
+    entity_id_field = _entity_id_field(tracked_entity_ids)
+    for service, extra_fields in _TRACKED_SERVICE_EXTRA_FIELDS.items():
+        async_set_service_schema(hass, DOMAIN, service, {"fields": {ATTR_ENTITY_ID: entity_id_field, **extra_fields}})
 
 
 @callback
@@ -673,6 +743,15 @@ def async_setup_services(hass: HomeAssistant) -> None:
             "jump_to": to_version,
             "jump_size": cached["version_size"],
             "status": cached["status"],
+            # Orthogonal to status: some update entities (e.g. firmware
+            # that must be flashed manually) only report that a newer
+            # version exists, with no real install action at all.
+            # auto_install stays null and cancel_scheduled_install is a
+            # silent no-op for one of these (announcer.py gates auto-
+            # install on this same flag), which a caller can't otherwise
+            # tell apart from an ordinary pending update without reading
+            # the raw entity's own supported_features itself.
+            "installable": cached["installable"],
             "available": cached.get("available_since"),
             # coordinator.py's own ready_at and ready_since are
             # complementary, never both set at once (confirmed by reading
@@ -697,9 +776,17 @@ def async_setup_services(hass: HomeAssistant) -> None:
             # messages too, not just notes: an entity's own warning/info/
             # error message (e.g. "do not unplug while updating", see this
             # module's own docstring) matters just as much to an automation
-            # as the notes text itself. owner/repo/release_url deliberately
-            # left out, same scope decided for the rest of get_details.
-            result["release_notes"] = {"notes": notes_result["notes"], "messages": notes_result["messages"]}
+            # as the notes text itself. release_url is the destination
+            # version's own release page, same meaning everywhere else in
+            # this codebase (the dialog, History) regardless of how many
+            # versions this jump actually skips -- notes already covers the
+            # full compiled range on its own, release_url is just where to
+            # read more. owner/repo stay left out, still not asked for.
+            result["release_notes"] = {
+                "notes": notes_result["notes"],
+                "messages": notes_result["messages"],
+                "release_url": notes_result["release_url"],
+            }
         return result
 
     async def _async_get_release_notes_service(call: ServiceCall) -> ServiceResponse:
@@ -748,3 +835,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
     data = _get_data(hass)
     if data is not None:
         data.get_release_notes = _async_get_release_notes
+
+        # A fresh UpdateManagerCoordinator per async_setup_entry run (see
+        # this dataclass's own docstring), so registering again here on
+        # every reload doesn't leak listeners on some older coordinator
+        # instance -- the previous one, and everything that ever
+        # subscribed to it, goes away with it.
+        last_synced_entity_ids: list[str | None] = [None]
+        _async_sync_tracked_entity_selectors(hass, data, last_synced_entity_ids)
+        data.coordinator.async_add_listener(
+            lambda: _async_sync_tracked_entity_selectors(hass, data, last_synced_entity_ids)
+        )

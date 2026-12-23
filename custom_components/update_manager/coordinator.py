@@ -190,6 +190,31 @@ def _is_excluded_from_auto_install(entity_id: str, excluded_entities: frozenset[
     return entity_id in excluded_entities
 
 
+# The only state attributes a real, meaningful change to doesn't justify
+# a fresh _handle_state_changed recompute -- both expected to flicker
+# mid-install (an in-progress percentage counting up, "is an install
+# running at all" toggling), with nothing a fresh recorder lookup would
+# ever answer differently for either one. See _meaningful_state_attributes'
+# own docstring for why this is an exclusion list, not an inclusion one.
+_STATE_CHANGE_NOISE_ATTRIBUTES = frozenset({"in_progress", "update_percentage"})
+
+
+def _meaningful_state_attributes(state: State) -> dict:
+    """state.attributes, minus _STATE_CHANGE_NOISE_ATTRIBUTES -- used by
+    _handle_state_changed to decide whether an event is worth a fresh
+    recompute at all. Deliberately an exclusion list (only the few
+    attributes already known to be harmless noise are named), not an
+    inclusion list of the handful of fields someone happened to think of:
+    an inclusion list silently misses every attribute nobody added to it
+    by hand, which is exactly how this coordinator's own cached
+    "installable"/"native_auto_update" each separately went stale for a
+    real user before being caught (see _handle_state_changed's own
+    docstring). Any future attribute-derived cache field gets the same
+    protection for free this way, without needing its own, separate fix
+    later."""
+    return {k: v for k, v in state.attributes.items() if k not in _STATE_CHANGE_NOISE_ATTRIBUTES}
+
+
 def has_native_auto_update(state: State) -> bool:
     """True when Home Assistant's own per-entity "Auto update" toggle is on
     for this entity (state.attributes["auto_update"]), not anything Update
@@ -591,6 +616,19 @@ class UpdateManagerCoordinator:
         self._available_since_store: Store[dict[str, dict[str, str]]] = Store(
             hass, _AVAILABLE_SINCE_STORAGE_VERSION, _AVAILABLE_SINCE_STORAGE_KEY
         )
+        # One lock per stable key, created on first use and never cleaned
+        # up afterward (found live, 2026-12-22: two state_changed events
+        # for the same entity close together each spawn their own,
+        # unserialized task -- see _handle_state_changed -- and
+        # _async_get_available_since's own read-await-write of
+        # self._available_since[key] raced between them, the slower task's
+        # stale write clobbering the faster one's just-persisted, newer
+        # one). A per-key lock only serializes calls for the *same* entity,
+        # not every entity against every other one the way a single shared
+        # lock would -- cheap either way, a Lock object left behind for an
+        # entity that's since stopped having updates is negligible, same
+        # tradeoff this module already accepts for _min_ha_version_cache.
+        self._available_since_locks: dict[str, asyncio.Lock] = {}
         # entity_id -> this entity's own installed_version, as of the last
         # time we saw it (any refresh, not just an install) -- persisted
         # (unlike self.cache) precisely so a restart has something to
@@ -1443,8 +1481,6 @@ class UpdateManagerCoordinator:
         old_state = event.data["old_state"]
         new_state = event.data["new_state"]
 
-        old_installed = old_state.attributes.get("installed_version") if old_state else None
-        new_installed = new_state.attributes.get("installed_version") if new_state else None
         # No compare-and-fire here anymore (found live, 2026-08-18, right
         # after adding it back below): this used to duplicate every real
         # install into two identical History entries a couple milliseconds
@@ -1457,23 +1493,29 @@ class UpdateManagerCoordinator:
         # docstring), so it alone is enough; this function's only job now
         # is deciding whether anything worth a fresh recompute happened at
         # all.
-        old_latest = old_state.attributes.get("latest_version") if old_state else None
-        new_latest = new_state.attributes.get("latest_version") if new_state else None
-        # auto_update included here too, found live, 2026-11-03: toggling
-        # Home Assistant's own per-entity "Auto update" switch (Settings >
-        # Apps > the app > Info) changes nothing else in this key, so a
-        # live flip of just that one attribute used to compare equal and
-        # get skipped entirely, leaving cached["native_auto_update"] (see
-        # has_native_auto_update) stale until the next unrelated event or
-        # the periodic recheck caught up to it.
-        old_auto_update = has_native_auto_update(old_state) if old_state else None
-        new_auto_update = has_native_auto_update(new_state) if new_state else None
-        old_key = (old_state.state, old_installed, old_latest, old_auto_update) if old_state else None
-        new_key = (new_state.state, new_installed, new_latest, new_auto_update) if new_state else None
+        #
+        # Compares every attribute except _STATE_CHANGE_NOISE_ATTRIBUTES,
+        # not a hand-picked few (found live, 2026-12-22: supported_features
+        # changing on its own, after this entity's own integration finished
+        # reporting its real feature set post-startup, left
+        # cached["installable"] stuck on a stale, wrong value with nothing
+        # to ever refresh it -- not even the 15-minute periodic recheck,
+        # which only re-derives status/timing from what's already cached,
+        # never re-reads supported_features at all). auto_update got the
+        # exact same treatment once already, narrower (found live,
+        # 2026-11-03: toggling Home Assistant's own per-entity "Auto
+        # update" switch changed nothing else this key compared), by
+        # naming that one field specifically -- the same gap was always
+        # going to recur for the next attribute nobody thought to add by
+        # hand, which is exactly what just happened. Comparing everything
+        # except the few attributes already known to be harmless noise
+        # (in_progress/update_percentage, both expected to flicker
+        # mid-install with nothing a fresh recorder lookup would answer
+        # differently) catches any future one of these the same way,
+        # without re-litigating this same bug a third time.
+        old_key = (old_state.state, _meaningful_state_attributes(old_state)) if old_state else None
+        new_key = (new_state.state, _meaningful_state_attributes(new_state)) if new_state else None
         if old_state is not None and new_state is not None and old_key == new_key:
-            # Some other attribute changed (e.g. in_progress toggling
-            # during an install) -- not something a fresh recorder lookup
-            # would answer differently, skip it rather than re-querying.
             return
 
         # An entity's very first state this session (old_state is None),
@@ -1810,6 +1852,15 @@ class UpdateManagerCoordinator:
         been installed has nothing to do with since-when-available, so
         that answer must never depend on install detection at all."""
         key = self._stable_key(entity_id)
+        async with self._available_since_locks.setdefault(key, asyncio.Lock()):
+            return await self._async_get_available_since_locked(key, entity_id, latest_version, size, known_prerelease=known_prerelease)
+
+    async def _async_get_available_since_locked(
+        self, key: str, entity_id: str, latest_version: str, size: Size, *, known_prerelease: bool
+    ) -> AvailableSince:
+        """_async_get_available_since's own body, run with that key's lock
+        already held -- split out only so the lock's own async with block
+        doesn't have to wrap this whole, already long method inline."""
         record = self._available_since.get(key)
         if record is not None:
             stored_max_size: str | None = record.get("max_size")
@@ -1885,10 +1936,16 @@ class UpdateManagerCoordinator:
         that the same as a pre-issue-#17 record, trusting this fresh anchor
         once more and starting to track max_size from whatever size is
         checked next, exactly the clean-slate re-anchor this method is
-        already documented above to be."""
+        already documented above to be. Same per-key lock as
+        _async_get_available_since (see that method's own comment on
+        self._available_since_locks): without it, a reset landing between
+        that method's own read and write for the same key could have its
+        fresh anchor immediately overwritten by the in-flight call's own,
+        now-stale one."""
         key = self._stable_key(entity_id)
-        self._available_since[key] = {"version": to_version, "since": dt_util.utcnow().isoformat()}
-        await self._available_since_store.async_save(self._available_since)
+        async with self._available_since_locks.setdefault(key, asyncio.Lock()):
+            self._available_since[key] = {"version": to_version, "since": dt_util.utcnow().isoformat()}
+            await self._available_since_store.async_save(self._available_since)
 
     def _is_force_ready(self, entity_id: str, latest: str) -> bool:
         record = self._force_ready.get(self._stable_key(entity_id))

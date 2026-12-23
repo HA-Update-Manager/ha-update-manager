@@ -26,8 +26,29 @@ import re
 
 from .semver import strip_version_prefix
 
-_HEADING_LINE_RE = re.compile(r"^#{1,6}[ \t].*$", re.MULTILINE)
-_NEXT_HEADING_RE = re.compile(r"^#{1,6}[ \t]", re.MULTILINE)
+def _heading_level(text: str, index: int) -> int:
+    """The number of leading '#' characters of the heading line starting
+    at index in text (1-6, matching every heading regex in this module's
+    own range) -- used to scope "the next heading"/"split into sections"
+    to headings at the same depth as a version heading, not any heading
+    at all, see _next_heading_re's own docstring for the bug this fixes."""
+    level = 0
+    while index + level < len(text) and text[index + level] == "#":
+        level += 1
+    return level
+
+
+def _next_heading_re(level: int) -> re.Pattern[str]:
+    """Matches a heading line at depth <= level -- found live, 2026-12-22:
+    matching any heading at all (1-6), regardless of the version headings'
+    own depth, mistook a version's own "### Added"/"### Fixed" sub-heading
+    for the boundary of its section whenever that version itself used a
+    shallower heading (e.g. "## 1.2.3"), truncating and scrambling that
+    version's own content well before its real end. A sub-heading nested
+    inside a version's own section is content that belongs to it, not a
+    new section of its own -- only another heading at the same depth (a
+    sibling version) or shallower genuinely ends it."""
+    return re.compile(rf"^#{{1,{level}}}[ \t]", re.MULTILINE)
 
 
 def _find_changelog_heading_index(text: str, version: str | None) -> int | None:
@@ -60,15 +81,19 @@ def _find_changelog_heading_index(text: str, version: str | None) -> int | None:
     return match.start() if match else None
 
 
-def _split_into_heading_sections(text: str) -> list[str]:
-    """Splits a block of raw changelog text into one chunk per top-level
-    heading it contains, each running from that heading's own line through
-    just before the next one (or the end of the block for the last chunk)
-    -- used by trim_changelog_to_version's own downgrade branch below to
-    reorder a contiguous newest-first block into the oldest-first reading
-    order a downgrade wants, without losing or reflowing any of the
-    original text."""
-    indices = [m.start() for m in _HEADING_LINE_RE.finditer(text)]
+def _split_into_heading_sections(text: str, level: int) -> list[str]:
+    """Splits a block of raw changelog text into one chunk per heading at
+    depth <= level it contains (see _next_heading_re's own docstring for
+    why not any heading at all), each running from that heading's own
+    line through just before the next one at that same depth (or the end
+    of the block for the last chunk) -- used by trim_changelog_to_version's
+    own downgrade branch below to reorder a contiguous newest-first block
+    into the oldest-first reading order a downgrade wants, without losing
+    or reflowing any of the original text, including each version's own
+    deeper sub-headings, which stay exactly where they were inside their
+    own version's chunk instead of becoming chunks of their own."""
+    heading_re = re.compile(rf"^#{{1,{level}}}[ \t].*$", re.MULTILINE)
+    indices = [m.start() for m in heading_re.finditer(text)]
     if not indices:
         return [text]
     return [text[start : indices[i + 1] if i + 1 < len(indices) else len(text)] for i, start in enumerate(indices)]
@@ -107,9 +132,10 @@ def trim_changelog_to_version(notes: str | None, from_version: str | None, to_ve
     # just sliced.
     from_heading_index = _find_changelog_heading_index(notes[:start_index], from_version) if from_version else None
     if from_heading_index is not None:
-        next_heading = _NEXT_HEADING_RE.search(notes[search_from:])
+        level = _heading_level(notes, from_heading_index)
+        next_heading = _next_heading_re(level).search(notes[search_from:])
         block_end = search_from + next_heading.start() if next_heading else len(notes)
-        return "".join(reversed(_split_into_heading_sections(notes[from_heading_index:block_end])))
+        return "".join(reversed(_split_into_heading_sections(notes[from_heading_index:block_end], level)))
     if not from_version:
         return notes[start_index:]
     # Searched only from just after to_version's own heading line, not

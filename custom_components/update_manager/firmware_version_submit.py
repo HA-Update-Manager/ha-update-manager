@@ -55,19 +55,40 @@ async def async_has_pending_submission(
     local state needed at all once the live source of truth is checked
     directly.
 
-    A plain REST list of every still-open firmware-version-labeled issue
+    A plain REST list of the 100 most recently created still-open issues
     (not GitHub's own search API, whose index lags behind a just-created
-    issue), scanned for one whose body mentions all three fields in
-    exactly the shape firmware_version_issue_body.py's own _field produces
-    -- cheap and well within normal REST rate limits, since only ever a
-    handful of these are open at any moment (each one normally closes
-    within seconds of being opened). Raises on a genuine fetch failure,
-    same as async_submit_firmware_version itself -- the caller already
-    wraps this in the same try/except."""
+    issue, and not filtered server-side by the "firmware-version" label
+    either -- see below), scanned for one whose own title carries this
+    submission's own "[firmware-version]" prefix (async_submit_firmware_
+    version's own, see that function's own call) and whose body mentions
+    all three fields in exactly the shape firmware_version_issue_body.py's
+    own _field produces. Raises on a genuine fetch failure, same as
+    async_submit_firmware_version itself -- the caller already wraps this
+    in the same try/except.
+
+    Not filtered server-side by label: async_post_community_votes_issue
+    only ever sends title/body, no labels at all, at creation time (a
+    random voter's own GitHub account, not a collaborator on
+    community-votes, generally can't apply one of its labels anyway) --
+    the real "firmware-version" label is attached afterward, by that
+    repo's own automation reacting to the title prefix, not synchronously
+    with creation. Found by review, 2026-12-22: filtering this query on
+    that same label raced that automation -- two submissions for the
+    identical pairing landing within the same short window could both
+    check before either one's own label had been attached yet, each
+    seeing no match and submitting a duplicate. The title prefix is set
+    synchronously, by this exact call, so checking that instead closes
+    the race rather than narrowing it. GitHub's own default sort for this
+    endpoint is newest-created-first, so the one open issue that would
+    actually collide is always near the very top of this list regardless
+    of how many other, unrelated open issues (votes, bug reports) exist
+    on the repo -- no pagination needed for that reason alone."""
     issues = await async_fetch_authenticated_json(
-        hass, access_token, f"{ISSUES_URL}?labels=firmware-version&state=open&per_page=100", treat_404_as_none=False
+        hass, access_token, f"{ISSUES_URL}?state=open&per_page=100", treat_404_as_none=False
     )
     for issue in issues:
+        if not str(issue.get("title") or "").startswith("[firmware-version]"):
+            continue
         body = issue.get("body") or ""
         if (
             f"### Manufacturer\n\n{manufacturer}\n" in body

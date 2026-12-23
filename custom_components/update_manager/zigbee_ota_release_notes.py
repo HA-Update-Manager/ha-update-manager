@@ -90,6 +90,20 @@ def find_zigbee_ota_release_notes(
     manufacturer_lower = manufacturer.lower() if manufacturer else None
     candidates = []
     for entry in index:
+        # zigbee_ota_index.py's own _async_fetch_firmwares only confirms
+        # the remote index's top-level "firmwares" value is a list, not
+        # that every element in it is itself a dict (found by review,
+        # 2026-12-22) -- a malformed entry (a future schema change, or
+        # just a bad value from the remote file) used to raise
+        # AttributeError here and crash get_release_notes for every
+        # entity, not just this one fallback, unlike every other optional
+        # release-notes source in this same pipeline (e.g. services.py's
+        # own _async_release_notes, wrapped in its own try/except for the
+        # exact same "don't let one bad source take the whole call down"
+        # reason). Skipped the same way a real entry with none of this
+        # model's names would be, not an error.
+        if not isinstance(entry, dict):
+            continue
         model_names = entry.get("model_names") or []
         if not any(str(name) == model_id for name in model_names):
             continue
