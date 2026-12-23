@@ -10564,8 +10564,7 @@ class UpdateManagerPanel extends HTMLElement {
       myReason,
       (formData, result) => {
         onVoted?.("problematic", formData);
-        const reasonLabel = tr[_VOTE_REASON_LABEL_KEYS[formData.reason_category]];
-        showConfirmed(tr.community_vote_confirmed_problematic(reasonLabel, result.updated), "problematic", formData);
+        showConfirmed(tr.community_vote_confirmed_problematic(result.updated), "problematic", formData);
       },
       null,
       () => toggleBtn.dispatchEvent(new Event("click"))
@@ -10759,10 +10758,9 @@ class UpdateManagerPanel extends HTMLElement {
       (formData, result) => {
         body.innerHTML = "";
         footer.innerHTML = "";
-        const reasonLabel = tr[_VOTE_REASON_LABEL_KEYS[formData.reason_category]];
         const confirmed = document.createElement("p");
         confirmed.className = "dialog-community-confirmed";
-        confirmed.textContent = tr.community_vote_confirmed_problematic(reasonLabel, result.updated);
+        confirmed.textContent = tr.community_vote_confirmed_problematic(result.updated);
         body.appendChild(confirmed);
         body.appendChild(buildReasonItem(tr, formData));
         onVoted?.();

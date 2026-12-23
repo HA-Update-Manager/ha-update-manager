@@ -350,10 +350,10 @@ export const TRANSLATIONS = {
       if (ownRepoHealthyVote) {
         return "Marked as healthy. As the maintainer, this doesn't count toward the community tally, but thanks!";
       }
-      return updated ? "Vote updated to healthy." : "Marked as healthy. Thanks for helping others decide.";
+      return updated ? "Vote updated to healthy." : "Marked as healthy. Thanks for helping others.";
     },
-    community_vote_confirmed_problematic: (reason, updated) =>
-      updated ? `Vote updated to problematic: ${reason}.` : `Reported: ${reason}. Thanks for the heads-up.`,
+    community_vote_confirmed_problematic: (updated) =>
+      updated ? "Vote updated to problematic." : "Marked as problematic. Thanks for helping others.",
     community_vote_reason_required: "Pick a reason first.",
     vote_field_reason_category: "Reason",
     vote_field_notes: "Notes (optional)",
@@ -820,8 +820,8 @@ export const TRANSLATIONS = {
       }
       return updated ? "Stem gewijzigd naar probleemloos." : "Gemarkeerd als probleemloos. Bedankt dat je anderen hiermee helpt.";
     },
-    community_vote_confirmed_problematic: (reason, updated) =>
-      updated ? `Stem gewijzigd naar problematisch: ${reason}.` : `Gemeld: ${reason}. Bedankt voor de tip.`,
+    community_vote_confirmed_problematic: (updated) =>
+      updated ? "Stem gewijzigd naar problematisch." : "Gemarkeerd als problematisch. Bedankt dat je anderen hiermee helpt.",
     community_vote_reason_required: "Kies eerst een reden.",
     vote_field_reason_category: "Reden",
     vote_field_notes: "Toelichting (optioneel)",
