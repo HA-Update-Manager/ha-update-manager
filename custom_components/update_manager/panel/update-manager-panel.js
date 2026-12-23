@@ -3305,6 +3305,36 @@ class UpdateManagerPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
+    // Bound once here (not a fresh closure per connectedCallback), so
+    // addEventListener/removeEventListener in connectedCallback/
+    // disconnectedCallback below refer to the exact same function --
+    // removeEventListener is a no-op for anything else. Arrow function for
+    // the same reason HA's own url-sync-mixin.ts does this (confirmed
+    // against that real source): `this` has to stay this panel instance,
+    // not the window the event actually fires on.
+    //
+    // Closes the detail dialog on the Android/Companion App back button
+    // (GitHub issue #32) -- pressing it otherwise leaves the panel
+    // entirely, since this dialog is a plain reused <ha-adaptive-dialog>
+    // (not opened via HA's own dialog-manager, which already handles this
+    // for every native HA dialog) with no browser-history entry of its
+    // own. _openDetailDialog pushes a same-URL, dummy entry
+    // ({ umDialogOpen: true }) when it actually opens, not on a same-
+    // entity rebuild; this only has to react when that key goes missing
+    // from history.state while this panel still thinks the dialog is open
+    // -- that's exactly "the back button consumed that entry", regardless
+    // of how many entries or which of HA's own dialogs were stacked above
+    // it meanwhile. Setting .open = false here (not closing any other way)
+    // is the same, already-established way _updateDialogProgress closes
+    // this same dialog from application code elsewhere -- the dialog's own
+    // "closed" listener (_ensureShell) does the rest of the cleanup, and
+    // knows not to call history.back() itself here since the entry this
+    // reacts to is already gone.
+    this._popstateListener = () => {
+      if (this._dialogEntityId != null && !(history.state && history.state.umDialogOpen)) {
+        this._dialogEl.open = false;
+      }
+    };
     this._tab = "updates";
     // tab name -> its own last scrollTop, restored on returning to that tab
     // (see set route below) -- direct user feedback, 2026-08-12: all three
@@ -3565,6 +3595,11 @@ class UpdateManagerPanel extends HTMLElement {
     this._ensureShell();
     this._updateShell();
     this._renderContent();
+    window.addEventListener("popstate", this._popstateListener);
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("popstate", this._popstateListener);
   }
 
   async _initialLoad() {
@@ -4547,6 +4582,20 @@ class UpdateManagerPanel extends HTMLElement {
       // closed, not just while it was open.
       this._dialogApplyScroll = null;
       this._dialogDefaultExpandedReady = null;
+      // Consumes the history entry _openDetailDialog pushed when this
+      // dialog opened -- only if it's still actually there. It's gone
+      // already (history.state has moved past it) when this close was
+      // itself triggered by the back button in the first place (see
+      // this._popstateListener, which flips dialog.open to false but
+      // never touches history itself, the browser already did); calling
+      // history.back() in that case too would consume a second, unrelated
+      // entry and send the user further back than they asked for. Only
+      // checking history.state.umDialogOpen (not also e.g. "was this
+      // dialog the one HA's own more-info dialog stacked on top of, see
+      // _openDetailDialog's own pushState comment") because that's exactly
+      // what survives: HA's own history.replaceState merges new keys
+      // *into* this object rather than replacing it outright.
+      if (history.state && history.state.umDialogOpen) history.back();
     });
     this.shadowRoot.appendChild(dialog);
     this._dialogEl = dialog;
@@ -7494,6 +7543,14 @@ class UpdateManagerPanel extends HTMLElement {
     this._dialogHandoffActive = false;
     const tr = this._tr;
     const dialog = this._dialogEl;
+    // Read before anything below touches the dialog -- distinguishes a
+    // genuine fresh open (push a history entry so the Android back button/
+    // Companion App closes this instead of leaving the panel entirely, see
+    // this._popstateListener) from a same-entity rebuild while it's
+    // already open (_afterDialogAction, a live-verdict disagreement, the
+    // Spook/device-identity/community-verdict reopens below), which must
+    // not push a second entry.
+    const wasAlreadyOpen = dialog.open;
     // Each entity/History-entry gets its own remembered scroll position
     // now (this._dialogScrollPositions), not just "restore it for a
     // same-entity rebuild, reset to the top for anything else" -- direct
@@ -9212,6 +9269,21 @@ class UpdateManagerPanel extends HTMLElement {
       if (bottomSheet) {
         bottomSheet.style.removeProperty("--dialog-transform");
         bottomSheet.style.removeProperty("--dialog-transition");
+      }
+      if (!wasAlreadyOpen) {
+        // A same-URL, dummy history entry -- the exact trick HA's own
+        // dialog-manager uses (make-dialog-manager.ts's showDialog/
+        // history.pushState with no url argument), reimplemented locally
+        // since a custom panel has no access to that internal module (same
+        // reasoning as _navigate's own comment). umDialogOpen deliberately
+        // isn't one of HA's own reserved state keys (dialog/dialogData/
+        // opensDialog, see url-sync-mixin.ts's _popstateChangeListener) --
+        // confirmed against that real source, HA's own global popstate
+        // listener only acts on those three, so this entry is invisible to
+        // it and never collides with its own dialog-closing logic, even
+        // with one of HA's real dialogs (e.g. the "more info" button
+        // below) stacking on top of this one.
+        history.pushState({ umDialogOpen: true }, "");
       }
       dialog.open = true;
       applyDialogScroll(this._dialogScrollContainer());
