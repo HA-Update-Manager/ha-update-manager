@@ -6694,7 +6694,19 @@ class UpdateManagerPanel extends HTMLElement {
       content.appendChild(title);
       const detail = document.createElement("div");
       detail.className = "step-detail";
-      detail.textContent = u.custom_message;
+      // ha-markdown, not textContent: this is the same component the
+      // release-notes block elsewhere in this file already uses (see
+      // insertReleaseNotesSection), so bold/italic/lists render and real
+      // paragraph breaks (a blank line, standard Markdown) are preserved
+      // instead of getting collapsed by the browser's default plain-text
+      // whitespace handling (issue #34/#35). No breaks:true: that would
+      // also turn a single, non-blank-line newline inside otherwise
+      // flowing prose into a visible break, which isn't what either issue
+      // actually asked for or evidenced. A plain string with no Markdown
+      // syntax in it (every message so far) still renders as itself.
+      const markdown = document.createElement("ha-markdown");
+      markdown.content = u.custom_message;
+      detail.appendChild(markdown);
       content.appendChild(detail);
       block.appendChild(content);
       wrap.appendChild(block);
@@ -12408,6 +12420,10 @@ class UpdateManagerPanel extends HTMLElement {
          before it, now redundant with (and inconsistent next to) the
          uniform flex-gap above. */
       .dialog-history ha-markdown { display: block; }
+      /* Same reasoning as .dialog-history's own rule above: ha-markdown
+         defaults to inline, custom_message's own block (issue #34/#35)
+         needs it laid out as a block like any other .step-detail text. */
+      .step-detail ha-markdown { display: block; }
     `;
   }
 }
