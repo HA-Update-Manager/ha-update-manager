@@ -36,6 +36,7 @@ from .announcer import (
     PendingAnnouncement,
     decide_action,
     effective_auto_install_state,
+    needs_manual_action,
     size_auto_install_enabled,
     start_announcement,
 )
@@ -45,8 +46,13 @@ from .const import (
     CONF_ANNOUNCE_HOURS,
     CONF_LARGE_AUTO_INSTALL,
     CONF_MEDIUM_AUTO_INSTALL,
+    CONF_NOTIFY_FAILED_SIDEBAR,
+    CONF_NOTIFY_INSTALLED_SIDEBAR,
+    CONF_NOTIFY_MANUAL_SIDEBAR,
+    CONF_NOTIFY_SCHEDULED_SIDEBAR,
     CONF_SMALL_AUTO_INSTALL,
     DEFAULT_ANNOUNCE_HOURS,
+    DEFAULT_NOTIFY_SETTINGS,
     DOMAIN,
     EVENT_ANNOUNCED,
     EVENT_INSTALL_FAILED,
@@ -59,18 +65,10 @@ from .github_auth import GitHubAuthManager
 from .github_release_notes import parse_release_url
 from .min_ha_version_fetch import async_fetch_min_ha_version
 from .rollout_manager import RolloutManager
-from .semver import ha_core_version_satisfies, min_ha_version_required
+from .semver import failure_reason_for, ha_core_version_satisfies, min_ha_version_required
+from .update_status import categorize_updates
 
 _LOGGER = logging.getLogger(__name__)
-
-# Marketplace's own one-time, per-admin "first-run warning" gate: until any
-# admin opens its panel and accepts it, update.install fails with this
-# translation_key for every context-less call (ours included), regardless
-# of which update it's for. No min-version-style structured detail to
-# extract here, just a reason to label this specific failure with a
-# clearer message than the generic one (see _FAILED_NOTIFICATION_STRINGS's
-# own "item_warning_not_accepted").
-_MARKETPLACE_WARNING_NOT_ACCEPTED_KEY = "warning_not_accepted"
 
 
 def install_service_data(hass: HomeAssistant, entity_id: str) -> dict[str, Any]:
@@ -87,17 +85,6 @@ def install_service_data(hass: HomeAssistant, entity_id: str) -> dict[str, Any]:
     if supported_features & UpdateEntityFeature.BACKUP:
         service_data["backup"] = True
     return service_data
-
-
-def failure_reason_for(exception: BaseException) -> str | None:
-    """The specific, labeled reason for a failed install's "Failed updates"
-    notification, or None for the generic case. Shared by
-    _async_run_install's own except-branch below and websocket_api.py's
-    _async_run_manual_install, found duplicated verbatim by code review,
-    2026-11-02, one shared place to extend if a third labeled reason is
-    ever added."""
-    key = getattr(exception, "translation_key", None)
-    return key if key == _MARKETPLACE_WARNING_NOT_ACCEPTED_KEY else None
 
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}_pending_installs"
@@ -211,6 +198,47 @@ _FAILED_NOTIFICATION_STRINGS = {
     },
 }
 
+# self._recently_installed's own cap -- see that attribute's own comment for
+# why a cap (not a time window or a listener for "user dismissed this") is
+# this category's own resolution rule, unlike Scheduled/Failed/Stuck.
+_MAX_RECENTLY_INSTALLED = 20
+_INSTALLED_NOTIFICATION_ID = f"{DOMAIN}_recently_installed"
+_INSTALLED_NOTIFICATION_STRINGS = {
+    "en": {
+        "title": "Installed updates",
+        "body": "Update Manager installed {count} update{plural}:\n\n{items}",
+        "item": "* **{name}** to version {to_version}",
+    },
+    "nl": {
+        "title": "Geïnstalleerde updates",
+        "body": "Update Manager heeft {count} update{plural} geïnstalleerd:\n\n{items}",
+        "item": "* **{name}** naar versie {to_version}",
+    },
+}
+
+_MANUAL_ACTION_NOTIFICATION_ID = f"{DOMAIN}_needs_manual_action"
+# Phrased without a count-agreeing verb on purpose (unlike _NOTIFICATION_
+# STRINGS/_FAILED_NOTIFICATION_STRINGS above, which get away with "Update
+# Manager wants to install"/"kon ... niet installeren" because their own
+# subject is "Update Manager", not {count}) -- "needs"/"wordt" would need a
+# second plural variant for {count} > 1, and English "need"/Dutch "worden"
+# wouldn't quietly read as a typo the way reusing {plural} for a verb would.
+_MANUAL_ACTION_NOTIFICATION_STRINGS = {
+    "en": {
+        "title": "Needs manual install",
+        "body": "Not auto-installing ({count} update{plural}):\n\n{items}\n\nInstall in [Update Manager]({url}).",
+        "item": "* **{name}** to version {to_version}",
+    },
+    "nl": {
+        "title": "Handmatige installatie nodig",
+        "body": (
+            "Wordt niet automatisch geïnstalleerd ({count} update{plural}):\n\n{items}\n\n"
+            "Installeer zelf in [Update Manager]({url})."
+        ),
+        "item": "* **{name}** naar versie {to_version}",
+    },
+}
+
 
 def auto_install_rules_from_options(options: dict) -> AutoInstallRules:
     return AutoInstallRules(
@@ -222,7 +250,16 @@ def auto_install_rules_from_options(options: dict) -> AutoInstallRules:
     )
 
 
-def _friendly_name(hass: HomeAssistant, entity_id: str) -> str:
+def notify_settings_from_options(options: dict) -> dict[str, bool]:
+    """The 10 Settings > Notifications booleans (const.py's own
+    DEFAULT_NOTIFY_SETTINGS), same "extract with a default" shape as
+    auto_install_rules_from_options above -- shared by both InstallManager's
+    own update_notify_settings and RolloutManager's, rather than each
+    re-reading options by hand."""
+    return {key: bool(options.get(key, default)) for key, default in DEFAULT_NOTIFY_SETTINGS.items()}
+
+
+def friendly_name(hass: HomeAssistant, entity_id: str) -> str:
     """A trailing " Update" (HA's own default entity name for the update
     platform, e.g. "Music Assistant Update") reads redundantly right next
     to this module's own "to version X" wording -- "Music Assistant Update
@@ -242,10 +279,22 @@ class InstallManager:
         rules: AutoInstallRules,
         rollout_manager: RolloutManager,
         github_auth_manager: GitHubAuthManager,
+        notify_settings: dict[str, bool] | None = None,
     ) -> None:
         self.hass = hass
         self._coordinator = coordinator
         self._rules = rules
+        # Settings > Notifications dialog (const.py's own DEFAULT_NOTIFY_
+        # SETTINGS/CONF_NOTIFY_* keys). Same "passed in already-derived from
+        # entry.options at construction time" reasoning as rules above --
+        # found by review: this used to default to DEFAULT_NOTIFY_SETTINGS
+        # and rely on async_apply_options to sync it with the real saved
+        # settings, but that only ever runs from a settings save, never
+        # from __init__.py's own async_setup_entry, so every plain restart
+        # silently reset every toggle back to its hardcoded default until
+        # the next save. update_notify_settings below is this attribute's
+        # own update_rules equivalent, for a save while already running.
+        self._notify_settings: dict[str, bool] = notify_settings if notify_settings is not None else dict(DEFAULT_NOTIFY_SETTINGS)
         self._github_auth_manager = github_auth_manager
         # Gates every auto-install dispatch below, a no-op for anything
         # that isn't part of an active multi-device Zigbee rollout (see
@@ -287,6 +336,15 @@ class InstallManager:
         self._dirty = False
         self._unsub_timer = None
         self._unsub_coordinator_listener: Callable[[], None] | None = None
+        # "Needs manual install" is a derived view (needs_manual_action_
+        # entity_ids below), not a dict this class itself mutates the way
+        # self._pending/self._failed are -- so its own Sidebar notification
+        # needs its own direct subscriptions to both of what the sensor
+        # equivalent already needed (UpdateManagerNeedsManualActionSensor):
+        # the coordinator, and rollout_manager's own queue changes (which
+        # don't on their own trigger a coordinator recompute).
+        self._unsub_manual_action_coordinator_listener: Callable[[], None] | None = None
+        self._unsub_manual_action_rollout_listener: Callable[[], None] | None = None
         # Fired whenever self._pending/self._failed change, i.e. right
         # alongside _refresh_pending_notification/_refresh_failed_notification
         # (see pending_entities/failed_entities below for the two sensors
@@ -309,6 +367,18 @@ class InstallManager:
         # time eligibility briefly recovers. Not persisted, same "meaningful
         # only for a live process" reasoning as self._recently_executed above.
         self._recently_announced: dict[str, tuple[str, datetime]] = {}
+        # entity_id -> (from_version, to_version) for the "Installed" Sidebar
+        # notification (settings > Notifications), rebuilt the same
+        # one-notification-total way as self._pending/self._failed above.
+        # Not persisted, unlike those two: this is a plain informational
+        # history, not something anything needs to resume correctly across
+        # a restart, so losing it on restart is an acceptable simplification
+        # rather than growing the Store's own schema for it. Capped at
+        # _MAX_RECENTLY_INSTALLED (oldest evicted first) since, unlike
+        # Scheduled/Failed/Stuck, nothing here ever naturally resolves back
+        # out on its own -- re-inserting the same entity_id (a later install)
+        # moves it to the end instead of appearing twice.
+        self._recently_installed: dict[str, tuple[str, str]] = {}
         # How many EVENT_ANNOUNCED fires this tick has already staggered --
         # reset once per _async_tick, right before its own gather (see that
         # method's own comment), then read-and-incremented by
@@ -613,6 +683,19 @@ class InstallManager:
         # up to 5 minutes, since decide_action only got a chance to notice
         # the new "skipped" status on the next timer tick.
         self._unsub_coordinator_listener = self._coordinator.async_add_listener(self._on_recompute)
+        self._unsub_manual_action_coordinator_listener = self._coordinator.async_add_listener(
+            self._refresh_manual_action_notification
+        )
+        self._unsub_manual_action_rollout_listener = self._rollout_manager.async_add_change_listener(
+            self._refresh_manual_action_notification
+        )
+        self._refresh_manual_action_notification()
+        # Found by review: self._recently_installed is never persisted
+        # (see its own comment), so it's always empty right after a
+        # restart -- without this, a stale "Installed updates" notification
+        # still showing from before the restart was never dismissed, only
+        # ever overwritten by the next real install.
+        self._refresh_installed_notification()
         # Found live, 2026-11-04: a reload/restart only ever reaches this
         # method itself, then waits for the first of the above to actually
         # fire, up to 5 minutes, for anything that depends on re-evaluating
@@ -630,6 +713,19 @@ class InstallManager:
         reasoning. The next periodic tick (at most 5 minutes away) picks
         this up naturally."""
         self._rules = rules
+
+    def update_notify_settings(self, settings: dict[str, bool]) -> None:
+        """Same reasoning as update_rules above, for the Settings >
+        Notifications dialog. Re-applies the Sidebar toggles against their
+        current, live contents right away -- a toggle flipped off should
+        dismiss (or on, show) its notification immediately, not wait for
+        the next unrelated change to one of self._pending/self._failed/
+        self._recently_installed."""
+        self._notify_settings = settings
+        self._refresh_pending_notification()
+        self._refresh_failed_notification()
+        self._refresh_installed_notification()
+        self._refresh_manual_action_notification()
 
     async def async_set_master_enabled(self, enabled: bool) -> None:
         """Applied immediately, not left to the next periodic tick (up to 5
@@ -829,17 +925,56 @@ class InstallManager:
         for listener in self._listeners:
             listener()
 
+    def needs_manual_action_entity_ids(self) -> set[str]:
+        """The exact "ready, but won't auto-install" subset
+        sensor.py's own UpdateManagerNeedsManualActionSensor shows --
+        moved here (rather than kept as that sensor's own private
+        computation) since this class already holds every input it needs
+        (self._coordinator, self._rules, self._rollout_manager, self.
+        is_cancelled below) and pending_entities/_refresh_pending_
+        notification below both need this same set too: a manual-only
+        entity was never actually counting down to an auto-install, so it
+        belongs in "Needs manual install" alone, not also in "Scheduled"
+        -- found by direct user questioning, 2026-12-26, since self._pending
+        is otherwise the plain, unfiltered announce population (see
+        _async_announce's own comment)."""
+        ready = categorize_updates(list(self._coordinator.cache.values())).get("ready", [])
+        return {
+            u["entity_id"]
+            for u in ready
+            if not (self._rollout_manager.is_queued(u["entity_id"]) or self._rollout_manager.is_in_flight(u["entity_id"]))
+            and (
+                needs_manual_action(
+                    status=u["status"],
+                    version_size=u["version_size"],
+                    auto_install_excluded=bool(u.get("auto_install_excluded")),
+                    trusted_vote=u.get("trusted_vote"),
+                    community_problematic_count=(u.get("community_verdict") or {}).get("problematic_count", 0),
+                    rules=self._rules,
+                    master_enabled=self._coordinator.master_enabled,
+                    auto_install_whitelisted=bool(u.get("auto_install_whitelisted")),
+                    native_auto_update=bool(u.get("native_auto_update")),
+                )
+                or self.is_cancelled(u["entity_id"], u["latest_version"])
+            )
+        }
+
     def pending_entities(self) -> list[dict[str, Any]]:
-        """The current self._pending contents, in the same shape
-        sensor.py's own UpdateManagerPendingInstallsSensor exposes as its
-        `entities` attribute, as plain dicts rather than PendingAnnouncement
+        """The current self._pending contents, minus
+        needs_manual_action_entity_ids above (a manual-only entity has its
+        own "Needs manual install" toggle/sensor instead, see that
+        method's own comment), in the same shape sensor.py's own
+        UpdateManagerPendingInstallsSensor exposes as its `entities`
+        attribute, as plain dicts rather than PendingAnnouncement
         NamedTuples, so that attribute stays JSON-serializable the same way
         UpdateManagerNeedsManualActionSensor's own `entities` already is.
         Sorted by execute_at, same order _refresh_pending_notification's
         own notification already reads in."""
+        manual = self.needs_manual_action_entity_ids()
         return [
             {"entity_id": p.entity_id, "to_version": p.to_version, "execute_at": p.execute_at.isoformat()}
             for p in sorted(self._pending.values(), key=lambda p: p.execute_at)
+            if p.entity_id not in manual
         ]
 
     def failed_entities(self) -> list[dict[str, Any]]:
@@ -861,6 +996,12 @@ class InstallManager:
         if self._unsub_coordinator_listener is not None:
             self._unsub_coordinator_listener()
             self._unsub_coordinator_listener = None
+        if self._unsub_manual_action_coordinator_listener is not None:
+            self._unsub_manual_action_coordinator_listener()
+            self._unsub_manual_action_coordinator_listener = None
+        if self._unsub_manual_action_rollout_listener is not None:
+            self._unsub_manual_action_rollout_listener()
+            self._unsub_manual_action_rollout_listener = None
 
     async def async_cancel(self, entity_id: str, to_version: str, *, reason: str | None = None) -> None:
         """Cancels auto-install for this exact target version -- callable
@@ -1409,7 +1550,7 @@ class InstallManager:
         result = await async_run_ai_safety_check(
             self.hass,
             entity_id=entity_id,
-            update_name=_friendly_name(self.hass, entity_id),
+            update_name=friendly_name(self.hass, entity_id),
             from_version=from_version,
             to_version=to_version,
             ai_task_entity_id=ai_task_entity_id,
@@ -1444,16 +1585,24 @@ class InstallManager:
         pending. Sorted by execute_at so the soonest one reads first,
         regardless of the order entities happened to be announced in.
         Also fires _listeners, the same trigger sensor.py's own
-        UpdateManagerPendingInstallsSensor refreshes from."""
+        UpdateManagerPendingInstallsSensor refreshes from. Excludes
+        needs_manual_action_entity_ids, same reasoning as pending_entities
+        above -- a manual-only entity was never actually counting down to
+        an auto-install, so it no longer shows up here either."""
         self._fire_listeners()
-        pending = sorted(self._pending.values(), key=lambda p: p.execute_at)
-        if not pending:
+        manual = self.needs_manual_action_entity_ids()
+        pending = sorted((p for p in self._pending.values() if p.entity_id not in manual), key=lambda p: p.execute_at)
+        # The Sidebar toggle only ever gates this notification itself, never
+        # _fire_listeners above -- sensor.py's own UpdateManagerPendingInstalls
+        # Sensor keeps showing the real picture regardless of whether the
+        # user wants a Sidebar notification for it too.
+        if not pending or not self._notify_settings.get(CONF_NOTIFY_SCHEDULED_SIDEBAR, True):
             persistent_notification.async_dismiss(self.hass, _PENDING_NOTIFICATION_ID)
             return
         strings = localized_strings(self.hass, _NOTIFICATION_STRINGS)
         items = "\n".join(
             strings["item"].format(
-                name=_friendly_name(self.hass, p.entity_id),
+                name=friendly_name(self.hass, p.entity_id),
                 to_version=p.to_version,
                 when=dt_util.as_local(p.execute_at).strftime("%d-%m-%Y %H:%M"),
             )
@@ -1903,13 +2052,13 @@ class InstallManager:
         the same trigger sensor.py's own UpdateManagerFailedInstallsSensor
         refreshes from."""
         self._fire_listeners()
-        if not self._failed:
+        if not self._failed or not self._notify_settings.get(CONF_NOTIFY_FAILED_SIDEBAR, True):
             persistent_notification.async_dismiss(self.hass, _FAILED_NOTIFICATION_ID)
             return
         strings = localized_strings(self.hass, _FAILED_NOTIFICATION_STRINGS)
         items = "\n".join(
             strings.get(f"item_{reason}", strings["item"]).format(
-                name=_friendly_name(self.hass, entity_id), to_version=to_version
+                name=friendly_name(self.hass, entity_id), to_version=to_version
             )
             for entity_id, (to_version, reason) in self._failed.items()
         )
@@ -1920,4 +2069,87 @@ class InstallManager:
             ),
             title=strings["title"],
             notification_id=_FAILED_NOTIFICATION_ID,
+        )
+
+    def record_installed(self, entity_id: str, from_version: str, to_version: str) -> None:
+        """Called from __init__.py's own install-listener, the one unified
+        place an install is confirmed done (see that function's own
+        EVENT_INSTALLED comment) -- adds entity_id to self._recently_installed
+        (replacing any older entry for the same entity_id, moving it to the
+        end) and rebuilds the "Installed updates" Sidebar notification from
+        it. Capped at _MAX_RECENTLY_INSTALLED, oldest evicted first, same
+        reasoning as that constant's own comment."""
+        self._recently_installed.pop(entity_id, None)
+        self._recently_installed[entity_id] = (from_version, to_version)
+        while len(self._recently_installed) > _MAX_RECENTLY_INSTALLED:
+            self._recently_installed.pop(next(iter(self._recently_installed)))
+        self._refresh_installed_notification()
+
+    @callback
+    def _refresh_installed_notification(self) -> None:
+        """Same one-notification-total reasoning as _refresh_pending_
+        notification/_refresh_failed_notification above, for self.
+        _recently_installed. Unlike those two, nothing in a live, running
+        process ever resolves this back to empty on its own (see that
+        attribute's own comment) -- "dismissed" only happens because the
+        toggle itself is off, or because a restart reset self.
+        _recently_installed back to empty too (that attribute is
+        deliberately not persisted; async_start's own call to this method
+        is what dismisses a now-stale notification left over from before
+        that restart)."""
+        if not self._recently_installed or not self._notify_settings.get(CONF_NOTIFY_INSTALLED_SIDEBAR, False):
+            persistent_notification.async_dismiss(self.hass, _INSTALLED_NOTIFICATION_ID)
+            return
+        strings = localized_strings(self.hass, _INSTALLED_NOTIFICATION_STRINGS)
+        items = "\n".join(
+            strings["item"].format(name=friendly_name(self.hass, entity_id), to_version=to_version)
+            for entity_id, (_, to_version) in self._recently_installed.items()
+        )
+        persistent_notification.async_create(
+            self.hass,
+            strings["body"].format(
+                count=len(self._recently_installed),
+                plural="" if len(self._recently_installed) == 1 else "s",
+                items=items,
+            ),
+            title=strings["title"],
+            notification_id=_INSTALLED_NOTIFICATION_ID,
+        )
+
+    @callback
+    def _refresh_manual_action_notification(self) -> None:
+        """Same one-notification-total reasoning as the other _refresh_*_
+        notification methods above, for needs_manual_action_entity_ids's
+        own current contents -- a derived view, not a dict this class
+        mutates itself, see async_start's own comment for why this has its
+        own direct coordinator/rollout_manager subscriptions rather than
+        being driven by _fire_listeners like the others."""
+        manual_ids = self.needs_manual_action_entity_ids()
+        if not manual_ids or not self._notify_settings.get(CONF_NOTIFY_MANUAL_SIDEBAR, False):
+            persistent_notification.async_dismiss(self.hass, _MANUAL_ACTION_NOTIFICATION_ID)
+            return
+        strings = localized_strings(self.hass, _MANUAL_ACTION_NOTIFICATION_STRINGS)
+        entries = [
+            (entity_id, cached["latest_version"])
+            for entity_id in sorted(manual_ids)
+            if (cached := self._coordinator.cache.get(entity_id)) is not None
+        ]
+        # manual_ids can briefly outrun self._coordinator.cache (e.g. a
+        # cache rebuild mid-refresh) -- found by review: without this,
+        # that gap produced a "Not auto-installing (0 updates):" notification
+        # with no items at all instead of just skipping this refresh.
+        if not entries:
+            persistent_notification.async_dismiss(self.hass, _MANUAL_ACTION_NOTIFICATION_ID)
+            return
+        items = "\n".join(
+            strings["item"].format(name=friendly_name(self.hass, entity_id), to_version=to_version)
+            for entity_id, to_version in entries
+        )
+        persistent_notification.async_create(
+            self.hass,
+            strings["body"].format(
+                count=len(entries), plural="" if len(entries) == 1 else "s", items=items, url=_PANEL_UPDATES_URL
+            ),
+            title=strings["title"],
+            notification_id=_MANUAL_ACTION_NOTIFICATION_ID,
         )

@@ -33,8 +33,9 @@ from .device import device_info as update_manager_device_info
 from .firmware_version_registry import FirmwareVersionManager
 from .github_auth import GitHubAuthManager
 from .install_log import InstallLog
-from .install_manager import InstallManager, auto_install_rules_from_options
+from .install_manager import InstallManager, auto_install_rules_from_options, notify_settings_from_options
 from .my_votes import MyVotesManager
+from .notification_dispatcher import NotificationDispatcher
 from .panel import async_register_update_manager_panel
 from .release_notes_cache import ReleaseNotesCache
 from .release_notes_prefetch import ReleaseNotesPrefetcher
@@ -238,10 +239,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # reference to it (see rollout_manager.py's own docstring: gates every
     # install dispatch, and staging_skip.py hides a queued entry the same
     # way it already hides a plain "waiting" one).
-    rollout_manager = RolloutManager(hass, coordinator, entry.entry_id)
+    notify_settings = notify_settings_from_options(options)
+    rollout_manager = RolloutManager(hass, coordinator, entry.entry_id, notify_settings)
     release_notes_prefetcher = ReleaseNotesPrefetcher(hass, coordinator, release_notes_cache)
     install_manager = InstallManager(
-        hass, coordinator, auto_install_rules_from_options(options), rollout_manager, github_auth_manager
+        hass, coordinator, auto_install_rules_from_options(options), rollout_manager, github_auth_manager, notify_settings
     )
     staging_skip_manager = StagingSkipManager(hass, coordinator, rollout_manager)
     # The reverse direction: only wireable once install_manager exists, see
@@ -553,6 +555,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
             )
 
         hass.async_create_task(_async_log_install())
+        # Same "this is the one unified place an install is confirmed done"
+        # reasoning as the EVENT_INSTALLED fire right below -- feeds the
+        # Settings > Notifications "Installed updates" Sidebar notification
+        # (install_manager.py's own self._recently_installed), auto or
+        # manual, retroactive or live alike.
+        install_manager.record_installed(entity_id, old_version, new_version)
         # See const.py's own EVENT_ANNOUNCED docstring for the events
         # design overall. Fired for every completed install, auto or
         # manual alike -- same "this is the one unified place an install
@@ -748,6 +756,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     staging_skip_manager.async_start(bool(options.get(CONF_HIDE_POSTPONED, True)))
     rollout_manager.async_start()
     release_notes_prefetcher.async_start()
+    # Settings > Notifications' own Logbook half -- the Sidebar half is
+    # already live by this point too, gated directly inside install_manager/
+    # rollout_manager (see async_apply_options below, which both of this
+    # function's own calls already route through).
+    notification_dispatcher = NotificationDispatcher(hass, coordinator, install_manager, rollout_manager)
+    notification_dispatcher.async_start()
 
     # Registered right here, the moment all five managers above have
     # actually started (not at the very end of this function) -- found by
@@ -765,6 +779,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     entry.async_on_unload(staging_skip_manager.async_stop)
     entry.async_on_unload(rollout_manager.async_stop)
     entry.async_on_unload(release_notes_prefetcher.async_stop)
+    entry.async_on_unload(notification_dispatcher.async_stop)
 
     entry.runtime_data = UpdateManagerData(
         coordinator=coordinator,

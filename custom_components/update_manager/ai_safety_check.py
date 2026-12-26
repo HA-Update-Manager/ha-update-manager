@@ -67,7 +67,7 @@ async def async_run_ai_safety_check(
     ai_task_entity_id: str,
 ) -> AiSafetyCheckResult:
     """update_name is already the caller's own cleaned-up friendly name
-    (install_manager.py's own _friendly_name, same "Update" suffix strip
+    (install_manager.py's own friendly_name, same "Update" suffix strip
     the panel already applies). Not re-derived here, this module has no
     opinion of its own on display names."""
     # Straight to the same pipeline the get_release_notes service itself

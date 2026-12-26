@@ -21,6 +21,9 @@
             },
             "failed_installs": {
                 "default": "mdi:alert-circle-outline"
+            },
+            "stuck_installs": {
+                "default": "mdi:progress-alert"
             }
         },
         "switch": {

@@ -231,3 +231,44 @@ DEFAULT_WAIT_DAYS: dict[str, int | bool] = {
     CONF_LARGE_AUTO_INSTALL: False,
     CONF_ANNOUNCE_HOURS: DEFAULT_ANNOUNCE_HOURS,
 }
+
+# Per-category sidebar persistent notification preference (Settings >
+# Notifications dialog). Mobile app isn't here: that channel stays entirely
+# blueprint-driven (its own 4-5 toggles live in notifications.yaml's own
+# input block). Activity logging isn't configurable at all (see
+# notification_dispatcher.py): it's a passive, historical record with no
+# interruption, so it always happens, unconditionally, for every category.
+# "scheduled"/"manual"/"installed"/"failed"/"stuck" match the blueprint's own
+# notify_* input names (minus the notify_ prefix and "_action"/"_failed"
+# suffixes) and the panel dialog's own category keys -- one vocabulary across
+# all three surfaces, not three slightly different ones.
+CONF_NOTIFY_SCHEDULED_SIDEBAR = "notify_scheduled_sidebar"
+CONF_NOTIFY_MANUAL_SIDEBAR = "notify_manual_sidebar"
+CONF_NOTIFY_INSTALLED_SIDEBAR = "notify_installed_sidebar"
+CONF_NOTIFY_FAILED_SIDEBAR = "notify_failed_sidebar"
+CONF_NOTIFY_STUCK_SIDEBAR = "notify_stuck_sidebar"
+
+# Scheduled/Failed/Stuck default to sidebar-on, matching what the existing
+# "Scheduled updates"/"Failed updates"/"Updates that didn't finish" persistent
+# notifications already did before this setting existed -- nothing changes
+# for anyone until they open this dialog themselves. Installed/Needs-manual-
+# install default to sidebar-off: neither had a persistent notification
+# before this feature, so "off" is the one choice that changes nothing for
+# an existing install.
+DEFAULT_NOTIFY_SETTINGS: dict[str, bool] = {
+    CONF_NOTIFY_SCHEDULED_SIDEBAR: True,
+    CONF_NOTIFY_MANUAL_SIDEBAR: False,
+    CONF_NOTIFY_INSTALLED_SIDEBAR: False,
+    CONF_NOTIFY_FAILED_SIDEBAR: True,
+    CONF_NOTIFY_STUCK_SIDEBAR: True,
+}
+
+# Must match panel/update-manager-panel.js's own
+# NOTIFICATIONS_BLUEPRINT_SOURCE_URL exactly -- websocket_api.py matches a
+# user's own saved blueprint file against this to find out whether it's the
+# one this project ships (a saved blueprint's own file path can't be
+# assumed, see that handler's own comment), and the panel's own "Import the
+# blueprint" link points my.home-assistant.io's redirect at this same URL.
+NOTIFICATIONS_BLUEPRINT_SOURCE_URL = (
+    "https://github.com/HA-Update-Manager/ha-update-manager/blob/main/blueprints/automation/update_manager/notifications.yaml"
+)

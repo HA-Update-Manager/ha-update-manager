@@ -55,11 +55,11 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .announcer import AutoInstallContext
-from .const import DOMAIN, localized_strings
+from .const import CONF_NOTIFY_STUCK_SIDEBAR, DEFAULT_NOTIFY_SETTINGS, DOMAIN, localized_strings
 from .coordinator import UpdateManagerCoordinator, home_assistant_component_for_entity
 from .entity_rename import relabel_key
 from .install_tiers import FIRST_GATED_RANK, TIER_RANK, tier_for_entity
-from .semver import min_ha_version_required
+from .semver import failure_reason_for, min_ha_version_required
 from .zigbee import device_for_entity, is_zigbee_entity, zigbee_network_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -402,7 +402,13 @@ class _QueuedEntry:
 
 
 class RolloutManager:
-    def __init__(self, hass: HomeAssistant, coordinator: UpdateManagerCoordinator, config_entry_id: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        coordinator: UpdateManagerCoordinator,
+        config_entry_id: str,
+        notify_settings: dict[str, bool] | None = None,
+    ) -> None:
         self.hass = hass
         self._coordinator = coordinator
         self._config_entry_id = config_entry_id
@@ -462,6 +468,12 @@ class RolloutManager:
         # clears this the moment a later attempt (auto or manual) actually
         # succeeds, restart or not.
         self._stalled: set[str] = set()
+        # Settings > Notifications dialog -- same "passed in already-
+        # derived from entry.options at construction time" reasoning as
+        # install_manager.py's own self._notify_settings, see that
+        # attribute's own comment for why this can't just default to
+        # DEFAULT_NOTIFY_SETTINGS and wait for async_apply_options.
+        self._notify_settings: dict[str, bool] = notify_settings if notify_settings is not None else dict(DEFAULT_NOTIFY_SETTINGS)
         # Told about by __init__.py so a queue-dispatched auto-install still
         # gets correctly attributed in install_log.py, see
         # set_recently_executed_setter's own docstring.
@@ -477,8 +489,12 @@ class RolloutManager:
         # handle_manual_install_failure deliberately doesn't (a one-off
         # manual click shouldn't silently turn into an ongoing automatic
         # retry loop).
-        self._handle_install_failure: Callable[[str, str], None] | None = None
-        self._handle_manual_install_failure: Callable[[str, str], None] | None = None
+        # Callable[..., None], not Callable[[str, str], None]: both also
+        # take an optional reason= keyword (install_manager.py's own
+        # handle_install_failure/handle_manual_install_failure), which the
+        # dispatch below now passes alongside entity_id/to_version.
+        self._handle_install_failure: Callable[..., None] | None = None
+        self._handle_manual_install_failure: Callable[..., None] | None = None
         # Same wiring pattern as the two above, see set_postponed_handler's
         # own docstring: a queued install can also fail with "needs a newer
         # HA Core", same as the two non-queued paths (install_manager.py's
@@ -507,6 +523,13 @@ class RolloutManager:
         # -- see async_add_change_listener's own docstring for why this
         # exists (staging_skip.py's own re-evaluation trigger).
         self._change_listeners: list[Callable[[], None]] = []
+        # Its own list, not folded into self._change_listeners above: that
+        # one's documented contract is specifically queue/tier-blocked
+        # changes (staging_skip.py's own re-evaluation trigger), and
+        # self._stalled is neither -- fired from _refresh_stalled_
+        # notification instead, for sensor.py's own
+        # UpdateManagerStuckInstallsSensor.
+        self._stalled_listeners: list[Callable[[], None]] = []
         # A private copy, not a read of self._coordinator.master_enabled
         # directly -- see async_set_master_enabled's own docstring for why:
         # install_manager.py's and staging_skip.py's own versions of this
@@ -578,7 +601,7 @@ class RolloutManager:
         that calls into this module first)."""
         self._mark_recently_executed = setter
 
-    def set_failure_handler(self, handler: Callable[[str, str], None]) -> None:
+    def set_failure_handler(self, handler: Callable[..., None]) -> None:
         """install_manager.py's own handle_install_failure does the exact
         cleanup/notification a failed install already needs (see
         _async_run_install's own except-branch): found by review, a queued
@@ -590,7 +613,7 @@ class RolloutManager:
         half."""
         self._handle_install_failure = handler
 
-    def set_manual_failure_handler(self, handler: Callable[[str, str], None]) -> None:
+    def set_manual_failure_handler(self, handler: Callable[..., None]) -> None:
         """Same as set_failure_handler above, for a queued entry that was a
         manual click (not entry.is_auto) rather than auto-install's own
         doing -- install_manager.py's own handle_manual_install_failure,
@@ -697,6 +720,31 @@ class RolloutManager:
             self._change_listeners.remove(listener)
 
         return _remove
+
+    def async_add_stalled_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Registers a callback fired whenever self._stalled changes (see
+        _refresh_stalled_notification below), same async_add_listener
+        shape install_manager.py's own pending/failed sets already use."""
+        self._stalled_listeners.append(listener)
+
+        def _remove() -> None:
+            self._stalled_listeners.remove(listener)
+
+        return _remove
+
+    def stalled_entities(self) -> list[dict[str, Any]]:
+        """Same reasoning as install_manager.py's own pending_entities/
+        failed_entities, for sensor.py's own UpdateManagerStuckInstallsSensor.
+        self._stalled only ever holds entity_id (see its own comment, no
+        version tracked alongside it), so to_version is looked up fresh
+        from the coordinator's cache rather than stored a second time."""
+        return [
+            {
+                "entity_id": entity_id,
+                "to_version": (self._coordinator.cache.get(entity_id) or {}).get("latest_version"),
+            }
+            for entity_id in sorted(self._stalled)
+        ]
 
     def async_start(self) -> None:
         self._unsub_install_listener = self._coordinator.async_add_install_listener(self._on_install_completed)
@@ -1567,6 +1615,14 @@ class RolloutManager:
                     return True
         return False
 
+    def update_notify_settings(self, settings: dict[str, bool]) -> None:
+        """Same reasoning as install_manager.py's own update_notify_settings
+        -- re-applies the Stuck Sidebar toggle against self._stalled's
+        current contents right away, not just on the next thing that
+        happens to add/remove from it."""
+        self._notify_settings = settings
+        self._refresh_stalled_notification()
+
     async def async_set_master_enabled(self, enabled: bool) -> None:
         """Direct user feedback, 2026-08-12: while the master pause switch
         is off, anything still shown "waiting for" its own turn in a queue
@@ -1814,8 +1870,11 @@ class RolloutManager:
         self._stalled's own complete, current contents, same
         one-notification-total reasoning as install_manager.py's own
         _refresh_pending_notification. Dismissed entirely once nothing is
-        left stalled."""
-        if not self._stalled:
+        left stalled. Also fires _stalled_listeners, the same trigger
+        sensor.py's own UpdateManagerStuckInstallsSensor refreshes from."""
+        for listener in list(self._stalled_listeners):
+            listener()
+        if not self._stalled or not self._notify_settings.get(CONF_NOTIFY_STUCK_SIDEBAR, True):
             persistent_notification.async_dismiss(self.hass, _STALLED_NOTIFICATION_ID)
             return
         strings = localized_strings(self.hass, _STALLED_NOTIFICATION_STRINGS)
@@ -1928,12 +1987,23 @@ class RolloutManager:
                 )
                 await self._mark_postponed(entry.entity_id, entry.to_version, required_version)
             else:
-                _LOGGER.exception("Update Manager's queued install failed for %s", entry.entity_id)
+                # Same second classification the other two install paths
+                # already apply (Marketplace's own one-time "accept the
+                # warning" gate) -- found missing from this one, direct
+                # user report, 2026-12-26: the exact gap min_ha_version_
+                # required's own docstring above already describes finding
+                # and fixing once for that *other* classification, just not
+                # yet for this one.
+                reason = failure_reason_for(exception)
+                if reason is not None:
+                    _LOGGER.debug("Update Manager's queued install for %s failed: %s", entry.entity_id, reason)
+                else:
+                    _LOGGER.exception("Update Manager's queued install failed for %s", entry.entity_id)
                 failure_handler = (
                     self._handle_install_failure if entry.is_auto else self._handle_manual_install_failure
                 )
                 if failure_handler is not None:
-                    failure_handler(entry.entity_id, entry.to_version)
+                    failure_handler(entry.entity_id, entry.to_version, reason=reason)
             # Advances past it immediately if it was a Zigbee queue's own
             # front entry -- a no-op for anything else (never entered
             # self._queues at all). notify=False: the branch above already

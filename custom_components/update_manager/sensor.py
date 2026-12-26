@@ -27,11 +27,10 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .announcer import needs_manual_action
 from .const import DOMAIN
 from .coordinator import UpdateManagerCoordinator
 from .device import device_info
-from .install_manager import InstallManager, auto_install_rules_from_options
+from .install_manager import InstallManager
 from .rollout_manager import RolloutManager
 from .runtime_data import UpdateManagerConfigEntry
 from .update_status import STATUSES, categorize_updates, icon_for_status
@@ -53,6 +52,7 @@ async def async_setup_entry(
             UpdateManagerNeedsManualActionSensor(config_entry, coordinator, rollout_manager, install_manager),
             UpdateManagerPendingInstallsSensor(config_entry, install_manager),
             UpdateManagerFailedInstallsSensor(config_entry, install_manager),
+            UpdateManagerStuckInstallsSensor(config_entry, rollout_manager),
         ]
     )
 
@@ -132,7 +132,6 @@ class UpdateManagerNeedsManualActionSensor(SensorEntity):
         rollout_manager: RolloutManager,
         install_manager: InstallManager,
     ) -> None:
-        self._entry = entry
         self._coordinator = coordinator
         self._rollout_manager = rollout_manager
         self._install_manager = install_manager
@@ -163,55 +162,16 @@ class UpdateManagerNeedsManualActionSensor(SensorEntity):
         return icon_for_status("needs_manual_action", self._attr_native_value)
 
     def _refresh_from_coordinator(self) -> None:
-        # self._entry.options read fresh here, not cached at __init__ time:
-        # a settings save re-applies rules in place (see websocket_api.py's
-        # own async_apply_options) without reloading this platform, but
-        # does call coordinator.async_update_rules -> _fire_listeners(),
-        # which is exactly what triggers this method to run again -- so a
-        # freshly-read value here is all that's needed to stay in sync, no
-        # separate listener of its own required.
-        ready = categorize_updates(list(self._coordinator.cache.values())).get("ready", [])
-        rules = auto_install_rules_from_options(self._entry.options)
-        bucket = [
-            u
-            for u in ready
-            # Already in motion (queued behind a sibling, or genuinely the
-            # one being dispatched right now), same "is_queued or
-            # is_in_flight" pair install_manager.py's own three-guard
-            # pattern already checks before ever re-evaluating an entity.
-            # A manually-dispatched (Update All) Zigbee queue entry has
-            # auto_install_enabled=False (it was never eligible by the usual
-            # rules, that's why it was dispatched manually in the first
-            # place), so needs_manual_action below read it as still needing
-            # a click the entire time it sat in the queue, confirmed live
-            # 2026-11-08, when there was genuinely nothing left to do.
-            # Direct indexing, not .get(): entity_id/status/version_size
-            # are always set on every coordinator.cache entry (see that
-            # module's own cache-shape comment), never actually missing --
-            # .get()'s own Optional return type was the only reason mypy
-            # flagged these three as possibly None.
-            if not (self._rollout_manager.is_queued(u["entity_id"]) or self._rollout_manager.is_in_flight(u["entity_id"]))
-            # needs_manual_action alone only reflects the *configured* rules
-            # (size/whitelist/trusted-vote); it has no way to know a version
-            # that was otherwise eligible got its one scheduled install
-            # cancelled afterward (AI safety check, or a plain manual
-            # cancel) -- either way nothing is actually going to install it
-            # now, so it belongs in this bucket too.
-            and (
-                needs_manual_action(
-                    status=u["status"],
-                    version_size=u["version_size"],
-                    auto_install_excluded=bool(u.get("auto_install_excluded")),
-                    trusted_vote=u.get("trusted_vote"),
-                    community_problematic_count=(u.get("community_verdict") or {}).get("problematic_count", 0),
-                    rules=rules,
-                    master_enabled=self._coordinator.master_enabled,
-                    auto_install_whitelisted=bool(u.get("auto_install_whitelisted")),
-                    native_auto_update=bool(u.get("native_auto_update")),
-                )
-                or self._install_manager.is_cancelled(u["entity_id"], u["latest_version"])
-            )
-        ]
+        # install_manager.py's own needs_manual_action_entity_ids: moved
+        # there, 2026-12-26, since pending_entities/_refresh_pending_
+        # notification need this exact same set too (to keep a manual-only
+        # entity out of "Scheduled"), and InstallManager already holds
+        # every input that computation needs. This sensor is now just a
+        # thin, JSON-friendly view over it, same as
+        # UpdateManagerPendingInstallsSensor/UpdateManagerFailedInstallsSensor
+        # already are over install_manager's own other sets.
+        manual_ids = self._install_manager.needs_manual_action_entity_ids()
+        bucket = [u for u in self._coordinator.cache.values() if u["entity_id"] in manual_ids]
         self._attr_native_value = len(bucket)
         self._attr_extra_state_attributes = {
             "entities": [
@@ -293,5 +253,48 @@ class UpdateManagerFailedInstallsSensor(SensorEntity):
 
     def _refresh(self) -> None:
         entities = self._install_manager.failed_entities()
+        self._attr_native_value = len(entities)
+        self._attr_extra_state_attributes = {"entities": entities}
+
+
+# Same reasoning as UpdateManagerFailedInstallsSensor above, for
+# rollout_manager.py's own "didn't finish"/Stuck notification (self._stalled)
+# -- added alongside the Notifications settings feature (2026-12-26) so
+# "Stuck" has the same sensor-backed, automatable picture Scheduled/Failed/
+# Needs manual install already had, rather than being the one category with
+# no sensor mirror at all. Reads rollout_manager directly, same as
+# UpdateManagerPendingInstallsSensor/UpdateManagerFailedInstallsSensor read
+# install_manager: self._stalled is rollout_manager's own state, not derived
+# from the coordinator's cache.
+class UpdateManagerStuckInstallsSensor(SensorEntity):
+    _attr_should_poll = False
+    _attr_native_unit_of_measurement = "updates"
+    _attr_has_entity_name = True
+    _attr_translation_key = "stuck_installs"
+
+    def __init__(self, entry: UpdateManagerConfigEntry, rollout_manager: RolloutManager) -> None:
+        self._rollout_manager = rollout_manager
+        self._attr_unique_id = f"{DOMAIN}_stuck_installs"
+        self._attr_device_info = device_info(entry)
+        self._refresh()
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self._rollout_manager.async_add_stalled_listener(self._handle_update))
+
+    @callback
+    def _handle_update(self) -> None:
+        self._refresh()
+        if self.hass.is_running:
+            self.async_write_ha_state()
+
+    @property
+    def icon(self) -> str | None:
+        """Same "calm icon once the count is 0" treatment as
+        failed_installs above."""
+        return icon_for_status("stuck_installs", self._attr_native_value)
+
+    def _refresh(self) -> None:
+        entities = self._rollout_manager.stalled_entities()
         self._attr_native_value = len(entities)
         self._attr_extra_state_attributes = {"entities": entities}

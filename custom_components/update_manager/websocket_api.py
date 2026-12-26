@@ -20,10 +20,13 @@ import logging
 from datetime import timedelta
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, TypeVar, cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
+from homeassistant.components.automation import automations_with_blueprint
+from homeassistant.components.blueprint import DOMAIN as _BLUEPRINT_DOMAIN
+from homeassistant.components.blueprint.models import Blueprint
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
@@ -46,8 +49,10 @@ from .const import (
     CONF_SMALL_WAIT_DAYS,
     CONF_TRUSTED_VOTERS,
     CONF_WHITELISTED_ENTITIES,
+    DEFAULT_NOTIFY_SETTINGS,
     DEFAULT_WAIT_DAYS,
     DOMAIN,
+    NOTIFICATIONS_BLUEPRINT_SOURCE_URL,
     WEEKDAY_READY_OPTION_KEYS,
 )
 from .community_verdict import (
@@ -76,7 +81,12 @@ from .github_release_notes import (
 from .hacs_identity import ResolvedIdentity, corrected_release_url
 from .install_log_retention import DEFAULT_PAGE_POLICY, entries_to_keep_full_notes
 from .zigbee import device_for_entity, zigbee2mqtt_device_url
-from .install_manager import auto_install_rules_from_options, failure_reason_for, install_service_data
+from .install_manager import (
+    auto_install_rules_from_options,
+    failure_reason_for,
+    install_service_data,
+    notify_settings_from_options,
+)
 from .my_votes import Verdict
 from .release_notes_prefetch import _MAX_CONCURRENT_GITHUB_FETCHES
 from .runtime_data import UpdateManagerData, get_data as _get_data, get_entry as _get_entry
@@ -129,6 +139,9 @@ async def async_apply_options(hass: HomeAssistant, options: dict) -> None:
     )
     data.install_manager.update_rules(auto_install_rules_from_options(options))
     data.community_verdict_manager.set_trusted_voters(trusted_voters_from_options(options))
+    notify_settings = notify_settings_from_options(options)
+    data.install_manager.update_notify_settings(notify_settings)
+    data.rollout_manager.update_notify_settings(notify_settings)
 
     async def _apply_staging_skip() -> None:
         await data.staging_skip_manager.async_update_enabled(options.get(CONF_HIDE_POSTPONED, True))
@@ -834,6 +847,57 @@ async def _handle_blog_announcement(hass: HomeAssistant, connection: websocket_a
 @websocket_api.async_response
 @websocket_api.websocket_command(
     {
+        vol.Required("type"): "update_manager/notifications_blueprint_usage",
+    }
+)
+async def _handle_notifications_blueprint_usage(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """How many of the user's own automations already use this project's
+    own Notifications blueprint, so the panel can show a link to those
+    instead of (or next to) the plain "import it" link once it's already
+    in use.
+
+    A user's own saved blueprint file can land at any path at all (direct
+    user feedback, first version of this feature hardcoded
+    "update_manager/notifications.yaml", our own repo's path, which only
+    ever matched a dev checkout of this very project -- confirmed against
+    home-assistant/core's own real importer.py: a URL import's own
+    *suggested* filename is "<github-owner>/<file-basename>.yaml", not the
+    source repo's folder structure, and that's only ever a suggestion the
+    user can freely rename before saving). So this finds the right path by
+    matching on metadata instead of guessing one: every loaded "automation"
+    blueprint's own source_url (set from the exact URL it was originally
+    imported from, confirmed against blueprint/models.py) is compared
+    against our own known, published source URL, and whichever file
+    actually matches is the one automations_with_blueprint is asked about,
+    using that file's own real, current path."""
+    usage_count = 0
+    list_url = None
+    domain_blueprints = hass.data.get(_BLUEPRINT_DOMAIN, {}).get("automation")
+    if domain_blueprints is not None:
+        # Same "best-effort UI hint, never worth failing the dialog over"
+        # reasoning as async_spook_blueprint_info's own try/except around
+        # this exact same call: a single corrupt/unreadable blueprint file
+        # elsewhere shouldn't turn this into an unhandled server-side
+        # error instead of just resolving with usage_count 0.
+        try:
+            blueprints = await domain_blueprints.async_get_blueprints()
+        except Exception:  # noqa: BLE001 - best-effort UI hint, never worth failing the dialog over
+            blueprints = {}
+        for path, blueprint in blueprints.items():
+            if not isinstance(blueprint, Blueprint):
+                continue  # A BlueprintException/None entry: a file that failed to load/validate.
+            if blueprint.metadata.get("source_url") != NOTIFICATIONS_BLUEPRINT_SOURCE_URL:
+                continue
+            usage_count = len(automations_with_blueprint(hass, path))
+            list_url = f"/config/automation/dashboard?blueprint={quote(path)}"
+            break
+    connection.send_result(msg["id"], {"usage_count": usage_count, "list_url": list_url})
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
         vol.Required("type"): "update_manager/spook_blueprint_source",
         vol.Required("entity_id"): str,
     }
@@ -1299,7 +1363,7 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
         msg["id"],
         {
             "options": options,
-            "defaults": DEFAULT_WAIT_DAYS,
+            "defaults": {**DEFAULT_WAIT_DAYS, **DEFAULT_NOTIFY_SETTINGS},
         },
     )
 
@@ -1353,6 +1417,12 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
                     vol.Required(time_key): vol.Any("", vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$"))
                     for _, time_key in WEEKDAY_READY_OPTION_KEYS
                 },
+                # 10 generated entries (2 channels x 5 categories, see
+                # const.py's own DEFAULT_NOTIFY_SETTINGS), same "generated
+                # from the dict of keys" convention as the weekday entries
+                # above rather than 10 separately imported CONF_NOTIFY_*
+                # names.
+                **{vol.Required(key): bool for key in DEFAULT_NOTIFY_SETTINGS},
             },
             extra=vol.REMOVE_EXTRA,
         )
@@ -1798,6 +1868,7 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_github_release_notes)
     websocket_api.async_register_command(hass, _handle_blog_announcement)
     websocket_api.async_register_command(hass, _handle_spook_blueprint_source)
+    websocket_api.async_register_command(hass, _handle_notifications_blueprint_usage)
     websocket_api.async_register_command(hass, _handle_device_identity)
     websocket_api.async_register_command(hass, _handle_install_log)
     websocket_api.async_register_command(hass, _handle_cancel_pending_install)

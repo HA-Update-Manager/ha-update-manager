@@ -435,6 +435,46 @@ function tabForPath(relativePath) {
 // costs more than it saves).
 const SIZES = ["small", "medium", "large"];
 
+// Settings > Notifications' own 5 subsections, in this exact order for
+// consistency with the blueprint's own input order (notifications.yaml) --
+// the two "ready, not yet acted on" categories first, then the three
+// post-attempt outcomes, found live to read more logically than grouping
+// by channel or alphabetically.
+const NOTIFICATION_CATEGORIES = [
+  {
+    labelKey: "notifications_category_scheduled",
+    descKey: "notifications_category_scheduled_desc",
+    sidebarKey: "notify_scheduled_sidebar",
+  },
+  {
+    labelKey: "notifications_category_manual",
+    descKey: "notifications_category_manual_desc",
+    sidebarKey: "notify_manual_sidebar",
+  },
+  {
+    labelKey: "notifications_category_installed",
+    descKey: "notifications_category_installed_desc",
+    sidebarKey: "notify_installed_sidebar",
+  },
+  {
+    labelKey: "notifications_category_failed",
+    descKey: "notifications_category_failed_desc",
+    sidebarKey: "notify_failed_sidebar",
+  },
+  {
+    labelKey: "notifications_category_stuck",
+    descKey: "notifications_category_stuck_desc",
+    sidebarKey: "notify_stuck_sidebar",
+  },
+];
+
+// Same URL as notifications.yaml's own blueprint.source_url -- the "My Home
+// Assistant" blueprint_import redirect accepts a plain GitHub blob URL
+// directly (confirmed against real community blueprint READMEs, all of
+// which link this exact redirect this same way).
+const NOTIFICATIONS_BLUEPRINT_SOURCE_URL =
+  "https://github.com/HA-Update-Manager/ha-update-manager/blob/main/blueprints/automation/update_manager/notifications.yaml";
+
 // Monday..Sunday, matching const.py's own WEEKDAY_READY_OPTION_KEYS order
 // (and so datetime.weekday() on the backend) -- the postponement schedule's
 // own per-day rows are built from this the same way per-size sections are
@@ -490,6 +530,9 @@ function knownSettingsFields() {
   }
   for (const day of WEEKDAYS) {
     names.push(`${day}_ready_enabled`, `${day}_ready_time`);
+  }
+  for (const category of NOTIFICATION_CATEGORIES) {
+    names.push(category.sidebarKey);
   }
   return names;
 }
@@ -9616,8 +9659,36 @@ class UpdateManagerPanel extends HTMLElement {
   // change, so a caller that needs this to react live to another row's
   // own value re-calls this same logic itself (see the AI entity-picker
   // row below) instead of that happening automatically here.
-  _buildSettingsRow(tr, { headingText, descriptionText, selector, key, coerce = (v) => v, disabled = false, disabledReason = null }) {
+  // draft: the Notifications dialog's own 5 toggle rows (see
+  // _openNotificationsModal) want the same checkbox-row shape as every
+  // autosaving row elsewhere, but deferred to its own Save button instead
+  // -- same reasoning _openListModal's own draft-until-Save already uses
+  // for its one field. Reads/writes a plain local object instead of the
+  // live, shared this._formData (found by review: writing noAutosave
+  // edits straight into this._formData still left them exposed to an
+  // unrelated field's own autosave timer firing while the modal was still
+  // open, persisting an unsaved toggle the user never confirmed).
+  // slim: ha-settings-row's own built-in [slim] attribute (confirmed
+  // against its real source), for a tight group of rows (the Notifications
+  // dialog's own category rows, Auto-update's own size toggles).
+  // Found live: slim alone didn't fix the actual visual gap direct user
+  // feedback (screenshots) flagged, because the real culprit is a level
+  // deeper -- ha-selector-boolean.ts's own shadow CSS hardcodes a 56px
+  // min-height on its internal ha-switch, with no exposed CSS hook at all
+  // (confirmed against its real source), so nothing outside that
+  // component's own shadow root can ever shrink it. For a slim boolean row
+  // specifically, this renders a bare <ha-switch> directly instead of
+  // going through <ha-selector>, the same minimal element ha-selector-
+  // boolean itself wraps internally, just without that forced height --
+  // now a genuine, direct slotted child of this row, so ha-settings-row's
+  // own ::slotted(ha-switch) padding rule (zeroed by slim) finally applies
+  // too. Left as ha-selector for every non-slim boolean row on this page
+  // (the lone master switch, hide_postponed, etc.) -- nothing flagged
+  // those, and switching them over too would add this same ::slotted
+  // padding somewhere it was never accounted for before.
+  _buildSettingsRow(tr, { headingText, descriptionText, selector, key, coerce = (v) => v, disabled = false, disabledReason = null, draft = null, slim = false }) {
     const row = document.createElement("ha-settings-row");
+    row.slim = slim;
     row.classList.toggle("settings-row-disabled", disabled);
     const heading = document.createElement("span");
     heading.slot = "heading";
@@ -9627,6 +9698,23 @@ class UpdateManagerPanel extends HTMLElement {
     descriptionEl.slot = "description";
     descriptionEl.textContent = disabled ? disabledReason : descriptionText;
     if (descriptionEl.textContent) row.appendChild(descriptionEl);
+    const store = draft || this._formData;
+    if (selector.boolean && slim) {
+      const switchEl = document.createElement("ha-switch");
+      switchEl.checked = coerce(store[key]);
+      switchEl.disabled = disabled;
+      switchEl.addEventListener("change", (e) => {
+        const value = e.target.checked;
+        if (draft) {
+          draft[key] = value;
+        } else {
+          this._formData = { ...this._formData, [key]: value };
+        }
+        if (!draft) this._scheduleAutosave();
+      });
+      row.appendChild(switchEl);
+      return row;
+    }
     const control = document.createElement("ha-selector");
     control.hass = this._hass;
     control.selector = selector;
@@ -9639,7 +9727,7 @@ class UpdateManagerPanel extends HTMLElement {
     // _formData), so this is safe everywhere.
     control.required = false;
     control.disabled = disabled;
-    control.value = coerce(this._formData[key]);
+    control.value = coerce(store[key]);
     control.addEventListener("value-changed", (e) => {
       // undefined -> null (direct user feedback, 2026-11-26, a real "Settings
       // saved" failure): a single, clearable entity selector (the AI
@@ -9655,9 +9743,13 @@ class UpdateManagerPanel extends HTMLElement {
       // field's own value-changed already passes through, instead of
       // coercing it separately in each call site that happens to need it.
       const value = e.detail.value === undefined ? null : e.detail.value;
-      this._formData = { ...this._formData, [key]: value };
+      if (draft) {
+        draft[key] = value;
+      } else {
+        this._formData = { ...this._formData, [key]: value };
+      }
       control.value = value;
-      this._scheduleAutosave();
+      if (!draft) this._scheduleAutosave();
     });
     row.appendChild(control);
     return row;
@@ -9867,6 +9959,12 @@ class UpdateManagerPanel extends HTMLElement {
     // see _scheduleAutosave), direct user feedback: a separate Save button
     // added nothing over saving on every edit directly.
 
+    // Its own small card, not folded into Auto-update above: 10 toggles
+    // across 5 categories is its own self-contained concern, opened in a
+    // dialog rather than shown inline (same "compact row + modal" shape as
+    // _buildListSummary above, see _openNotificationsModal).
+    wrap.appendChild(this._buildNotificationsCard(tr));
+
     wrap.appendChild(this._buildCommunityCard(tr));
 
     // Always last, below every card -- same "Slideshow Card vX.Y.Z" link
@@ -9961,6 +10059,165 @@ class UpdateManagerPanel extends HTMLElement {
     const version = this._panel && this._panel.config && this._panel.config.integration_version;
     link.textContent = version ? `Update Manager v${version}` : "Update Manager";
     return link;
+  }
+
+  // "Notifications": Sidebar toggles for 5 categories (install_manager.py's/
+  // rollout_manager.py's own self._notify_settings), plus a pointer at the
+  // separate mobile-app blueprint. Activity logging isn't configurable here
+  // at all -- it always happens, see notification_dispatcher.py. Its own
+  // small card rather than a row folded into Auto-update above it: this is
+  // its own self-contained concern, same rhythm as every other card on this
+  // page.
+  _buildNotificationsCard(tr) {
+    const card = document.createElement("ha-card");
+    card.outlined = true;
+    card.header = tr.notifications_section_title;
+
+    const body = document.createElement("div");
+    body.className = "card-content";
+
+    const row = document.createElement("ha-settings-row");
+    const heading = document.createElement("span");
+    heading.slot = "heading";
+    heading.textContent = tr.notifications_section_desc;
+    row.appendChild(heading);
+    const configureBtn = document.createElement("ha-button");
+    configureBtn.appearance = "plain";
+    configureBtn.size = "s";
+    configureBtn.textContent = tr.notifications_configure_button;
+    configureBtn.addEventListener("click", () => this._openNotificationsModal(tr));
+    row.appendChild(configureBtn);
+    body.appendChild(row);
+
+    card.appendChild(body);
+    return card;
+  }
+
+  // The modal _buildNotificationsCard's own Configure button opens. Same
+  // "its own dedicated ha-dialog, snapshot-and-revert-unless-Save" shape as
+  // _openListModal above -- the only real difference is 5 plain boolean
+  // rows instead of one list field, so there's a real Save button in the
+  // footer (not autosave-per-row, see _buildSettingsRow's own draft param).
+  // All 5 keys live in a local draft object, not this._formData, while
+  // the modal is open (found by review: writing straight into this._
+  // formData left an unsaved toggle exposed to an unrelated field's own
+  // autosave timer firing while this modal was still open) -- only merged
+  // into this._formData right when Save is actually pressed.
+  _openNotificationsModal(tr) {
+    const modal = document.createElement("ha-dialog");
+    modal.headerTitle = tr.notifications_section_title;
+
+    const keys = NOTIFICATION_CATEGORIES.map((c) => c.sidebarKey);
+    const draft = Object.fromEntries(keys.map((key) => [key, this._formData[key]]));
+
+    // .card-content, same as every ha-card's own body elsewhere on this
+    // page (see _buildAutoInstallCard) -- reuses its own generic 16px/24px
+    // spacing as-is. .notifications-body on top of that tightens a
+    // category's own label+description so they read as one unit (same "a
+    // label and its own description read as one unit" reasoning
+    // .field-label + .hint already uses elsewhere on this page). See that
+    // rule's own CSS comment.
+    const body = document.createElement("div");
+    body.className = "card-content notifications-body";
+
+    // A real ha-alert, not a muted .hint paragraph -- direct user feedback,
+    // 2026-12-26: this is more likely to matter to someone than any single
+    // category row below it, so it reads at least as prominent as those,
+    // not less. alertType "info" gets its own default icon for free, same
+    // as every other plain ha-alert on this page (see e.g. the paused
+    // banner above) -- no custom icon slot needed.
+    const blueprintAlert = document.createElement("ha-alert");
+    blueprintAlert.alertType = "info";
+    blueprintAlert.title = tr.notifications_blueprint_title;
+    const blueprintAlertBody = document.createElement("span");
+    blueprintAlertBody.textContent = tr.notifications_blueprint_intro;
+    blueprintAlert.appendChild(blueprintAlertBody);
+    body.appendChild(blueprintAlert);
+    body.appendChild(document.createElement("hr")).className = "divider";
+
+    const blueprintImportUrl = `https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=${encodeURIComponent(
+      NOTIFICATIONS_BLUEPRINT_SOURCE_URL
+    )}`;
+    const addImportButton = () => {
+      const importBtn = document.createElement("ha-button");
+      importBtn.slot = "action";
+      importBtn.textContent = tr.notifications_blueprint_import_link;
+      importBtn.addEventListener("click", () => window.open(blueprintImportUrl, "_blank", "noopener"));
+      blueprintAlert.appendChild(importBtn);
+    };
+
+    // Shown immediately, not just as a fallback once the lookup below
+    // settles -- found by review: this used to only ever get added inside
+    // that lookup's own .then()/.catch(), so the alert briefly showed no
+    // button at all (looking half-rendered) on any connection with real
+    // latency. Removed again if the lookup finds an existing automation.
+    addImportButton();
+
+    // Direct user feedback, confirmed against HA's own real frontend
+    // source (src/panels/config/blueprint/ha-blueprint-overview.ts's own
+    // usage-count loader): two clear scenarios, not a hybrid of both --
+    // once at least one automation already uses this blueprint, the whole
+    // alert switches to "it's already set up, go edit it" (title, body,
+    // and a plain "Edit" button alike), not just the button. Import is
+    // pointless at that point, so it's replaced entirely, not demoted.
+    // Stays as the original "you don't have this yet" copy and Import
+    // button on a failed lookup or when the count is genuinely 0 (nothing
+    // to edit yet).
+    this._hass
+      .callWS({ type: "update_manager/notifications_blueprint_usage" })
+      .then((result) => {
+        if (result && result.usage_count) {
+          blueprintAlert.title = tr.notifications_blueprint_title_configured;
+          blueprintAlertBody.textContent = tr.notifications_blueprint_intro_configured;
+          blueprintAlert.querySelector('ha-button[slot="action"]').remove();
+          const editBtn = document.createElement("ha-button");
+          editBtn.slot = "action";
+          editBtn.textContent = tr.notifications_blueprint_edit_link;
+          editBtn.addEventListener("click", () => this._navigate(result.list_url));
+          blueprintAlert.appendChild(editBtn);
+        }
+      })
+      .catch(() => {});
+
+    NOTIFICATION_CATEGORIES.forEach((category, index) => {
+      if (index > 0) body.appendChild(document.createElement("hr")).className = "divider";
+      const label = document.createElement("p");
+      label.className = "subsection-label subsection-gap";
+      label.textContent = tr[category.labelKey];
+      body.appendChild(label);
+      const desc = document.createElement("p");
+      desc.className = "hint";
+      desc.textContent = tr[category.descKey];
+      body.appendChild(desc);
+      body.appendChild(
+        this._buildSettingsRow(tr, {
+          headingText: tr.notifications_channel_sidebar,
+          selector: { boolean: {} },
+          key: category.sidebarKey,
+          coerce: (v) => !!v,
+          draft,
+          slim: true,
+        })
+      );
+    });
+    modal.appendChild(body);
+
+    const saveBtn = document.createElement("ha-button");
+    saveBtn.slot = "footer";
+    saveBtn.textContent = tr.save;
+    saveBtn.addEventListener("click", () => {
+      // Only merged into the live, shared this._formData right here, not
+      // on every toggle -- see this method's own comment above for why.
+      this._formData = { ...this._formData, ...draft };
+      this._saveSettingsNow();
+      modal.open = false;
+    });
+    modal.appendChild(saveBtn);
+
+    modal.addEventListener("closed", () => modal.remove());
+
+    this.shadowRoot.appendChild(modal);
+    modal.open = true;
   }
 
   // Account linking only: just "is a GitHub account linked or not", voting
@@ -11079,6 +11336,7 @@ class UpdateManagerPanel extends HTMLElement {
     autoInstallRowsLabel.textContent = tr.auto_install_sizes_label;
     body.appendChild(autoInstallRowsLabel);
     const autoInstallRows = document.createElement("div");
+    autoInstallRows.className = "tight-rows";
     for (const size of SIZES) {
       autoInstallRows.appendChild(
         this._buildSettingsRow(tr, {
@@ -11086,6 +11344,12 @@ class UpdateManagerPanel extends HTMLElement {
           selector: { boolean: {} },
           key: `${size}_auto_install`,
           coerce: (v) => !!v,
+          // Direct user feedback (screenshot): the same drifting-switch
+          // misalignment the Notifications dialog's own Sidebar rows had,
+          // same cause -- a boolean ha-selector's own internal
+          // control, uncontained by this method's own now-zeroed .content
+          // padding (see .card-content ha-settings-row's own CSS comment).
+          slim: true,
         })
       );
     }
@@ -11537,6 +11801,31 @@ class UpdateManagerPanel extends HTMLElement {
          same .hint -- same gap, same reasoning: butted directly against
          the reason text otherwise, direct user feedback, 2026-12-03. */
       .ai-check-retry-btn { margin-top: var(--ha-space-4, 16px); }
+      /* Direct user feedback (screenshot), 2026-12-26: the dialog's
+         generic .card-content spacing (16px between any two siblings, 24px
+         above .subsection-gap) read as airy/un-HA-like once repeated
+         across 5 categories -- tightened for this specific adjacent pair.
+         Since extended to every other closely-related row group on this
+         page too (see .tight-rows below). */
+      .notifications-body .subsection-label + .hint { margin-top: var(--ha-space-1, 4px); }
+      /* Direct user feedback: the Auto-install card's own Small/Medium/
+         Large rows (_buildAutoInstallCard's own .tight-rows wrapper) are a
+         closely-related group of adjacent rows, same zero-margin treatment
+         as elsewhere on this page, shared selector, not duplicated per
+         call site. */
+      .tight-rows ha-settings-row + ha-settings-row { margin-top: 0; }
+      /* Direct user feedback: .card-content's own 16px/16px/16px padding
+         (left/right/bottom, see its own rule above) is meant for a card's
+         body, sitting inside an already-padded ha-card -- stacked on top
+         of ha-dialog's own native content padding here, it gave this
+         dialog a different horizontal gutter than every other modal on
+         this page (_openListModal/_openAiCheckReasonModal), which append
+         their own content directly with no such wrapper. Zeroed back to
+         ha-dialog's own native padding alone, same as those two -- only
+         the vertical *inter-child* spacing rules above (.card-content > *,
+         .subsection-gap) are what this dialog actually needed from
+         .card-content, not its own padding box too. */
+      .notifications-body { padding: 0; }
       /* A manually-drawn field label (see _buildAutoInstallCard), for a
          field whose own ha-form label had to be suppressed so a hint
          could sit between it and its control. Normal weight, not bold/

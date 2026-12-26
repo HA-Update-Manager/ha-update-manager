@@ -65,6 +65,9 @@ _CALM_ICONS = {
     # normal, neutral state most of the time, not something worth a
     # special reassuring icon the way zero failures/zero blocked are.
     "failed_installs": "mdi:check-circle-outline",
+    # sensor.py's own UpdateManagerStuckInstallsSensor, same reasoning as
+    # failed_installs above.
+    "stuck_installs": "mdi:check-circle-outline",
 }
 
 

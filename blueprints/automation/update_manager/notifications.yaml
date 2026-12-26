@@ -1,5 +1,5 @@
 blueprint:
-  name: "Update Manager: notifications"
+  name: "Update Manager: Notifications"
   description: >-
     One notification setup for Update Manager, matching the built-in "Scheduled updates"/"Failed
     updates" persistent notifications closely enough to safely replace them: a scheduled auto-install
@@ -22,6 +22,11 @@ blueprint:
       default: true
       selector:
         boolean: {}
+    notify_manual_action:
+      name: Notify when something needs a manual install
+      default: true
+      selector:
+        boolean: {}
     notify_installed:
       name: Notify when something gets installed
       default: true
@@ -32,8 +37,8 @@ blueprint:
       default: true
       selector:
         boolean: {}
-    notify_manual_action:
-      name: Notify when something needs a manual install
+    notify_stuck:
+      name: Notify when an update gets stuck
       default: true
       selector:
         boolean: {}
@@ -65,6 +70,9 @@ trigger:
   - trigger: state
     entity_id: sensor.update_manager_needs_manual_action
     id: needs_manual_action
+  - trigger: state
+    entity_id: sensor.update_manager_stuck_installs
+    id: stuck_changed
   - trigger: event
     event_type: mobile_app_notification_action
     id: notification_action
@@ -75,6 +83,7 @@ variables:
   notify_installed: !input notify_installed
   notify_install_failed: !input notify_install_failed
   notify_manual_action: !input notify_manual_action
+  notify_stuck: !input notify_stuck
 
 action:
   - choose:
@@ -147,19 +156,13 @@ action:
                   else:
                     - action: "{{ notify_target }}"
                       data:
-                        title: "Update Manager"
+                        title: "Update Manager: Scheduled update"
                         message: >-
                           {{ state_attr(repeat.item.entity_id, 'friendly_name') | regex_replace("\\s*Update$", "") }}
                           to version {{ repeat.item.to_version }} in
                           {{ as_datetime(repeat.item.execute_at) | time_until }}
                           (on {{ as_timestamp(repeat.item.execute_at) | timestamp_custom('%d-%m-%Y %H:%M') }}).
                         data:
-                          # subtitle: iOS/macOS, shows between title and message.
-                          # subject: Android, may replace long content instead
-                          # (device-dependent) rather than add a line the same way
-                          # -- not a true equivalent, just the closest Android has.
-                          subtitle: "Scheduled update"
-                          subject: "Scheduled update"
                           url: /update-manager/updates
                           clickAction: /update-manager/updates
                           group: update_manager_scheduled
@@ -196,7 +199,7 @@ action:
             then:
               - action: "{{ notify_target }}"
                 data:
-                  title: "Update Manager"
+                  title: "Update Manager: Update installed"
                   message: >-
                     {{ device_name }} updated from {{ trigger.event.data.from_version }} to
                     {{ trigger.event.data.to_version }}
@@ -206,8 +209,6 @@ action:
                     (installed manually)
                     {%- endif %}.
                   data:
-                    subtitle: "Update installed"
-                    subject: "Update installed"
                     url: /update-manager/history
                     clickAction: /update-manager/history
                     tag: "update_manager_installed_{{ trigger.event.data.entity_id }}"
@@ -269,7 +270,7 @@ action:
                   else:
                     - action: "{{ notify_target }}"
                       data:
-                        title: "Update Manager"
+                        title: "Update Manager: Update failed"
                         message: >-
                           {{ state_attr(repeat.item.entity_id, 'friendly_name') | regex_replace("\\s*Update$", "") }}
                           {% if repeat.item.reason == "warning_not_accepted" -%}
@@ -279,8 +280,6 @@ action:
                           Assistant logs, or install it manually.
                           {%- endif %}
                         data:
-                          subtitle: "Update failed"
-                          subject: "Update failed"
                           url: /update-manager/updates
                           clickAction: /update-manager/updates
                           tag: "update_manager_failed_{{ repeat.item.entity_id }}"
@@ -343,13 +342,11 @@ action:
                   else:
                     - action: "{{ notify_target }}"
                       data:
-                        title: "Update Manager"
+                        title: "Update Manager: Needs manual install"
                         message: >-
                           {{ state_attr(repeat.item.entity_id, 'friendly_name') | regex_replace("\\s*Update$", "") }}:
                           {{ repeat.item.installed_version }} → {{ repeat.item.latest_version }}
                         data:
-                          subtitle: "Ready, but won't auto-install"
-                          subject: "Ready, but won't auto-install"
                           tag: "update_manager_manual_{{ repeat.item.entity_id }}"
                           url: /update-manager/updates
                           clickAction: /update-manager/updates
@@ -366,6 +363,65 @@ action:
                             - action: "UM_INSTALL_{{ repeat.item.entity_id }}"
                               title: "Install now"
                               authenticationRequired: true
+
+      # Stuck: reads sensor.update_manager_stuck_installs, same bundling/clearing/per-entry-diff
+      # reasoning as the failed_changed branch above. Not obviously a fault (see rollout_manager.py's
+      # own distinction from a real install failure), so this is passive too, same as the others.
+      - conditions:
+          - condition: trigger
+            id: stuck_changed
+          - "{{ notify_stuck }}"
+          # Same restart-burst and reload-unavailable-blip reasoning as the
+          # pending branch above.
+          - "{{ trigger.from_state is not none }}"
+          - "{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}"
+          - "{{ trigger.to_state is not none and trigger.to_state.state not in ['unavailable', 'unknown'] }}"
+        sequence:
+          - variables:
+              before: "{{ trigger.from_state.attributes.entities | default([]) }}"
+              before_ids: "{{ before | map(attribute='entity_id') | list }}"
+              after: "{{ trigger.to_state.attributes.entities | default([]) }}"
+              after_ids: "{{ after | map(attribute='entity_id') | list }}"
+          - repeat:
+              for_each: "{{ before_ids | reject('in', after_ids) | list }}"
+              sequence:
+                - action: "{{ notify_target }}"
+                  data:
+                    message: "clear_notification"
+                    data:
+                      tag: "update_manager_stuck_{{ repeat.item }}"
+          - repeat:
+              for_each: "{{ after }}"
+              sequence:
+                - if: >-
+                    {{ before
+                       | selectattr('entity_id', 'eq', repeat.item.entity_id)
+                       | selectattr('to_version', 'eq', repeat.item.to_version)
+                       | list | count > 0 }}
+                  then: []
+                  else:
+                    - action: "{{ notify_target }}"
+                      data:
+                        title: "Update Manager: Update stuck"
+                        message: >-
+                          {{ state_attr(repeat.item.entity_id, 'friendly_name') | regex_replace("\\s*Update$", "") }}
+                          got stuck installing version {{ repeat.item.to_version }}. This won't cancel the
+                          install itself, which may still finish on its own.
+                        data:
+                          tag: "update_manager_stuck_{{ repeat.item.entity_id }}"
+                          url: /update-manager/updates
+                          clickAction: /update-manager/updates
+                          group: update_manager_stuck
+                          channel: "Update Manager"
+                          notification_icon: "mdi:update"
+                          # A plain, distinct color, not tied to any particular
+                          # verified HA design token (unlike the other three
+                          # above) -- just needs to read as its own, fourth
+                          # category at a glance.
+                          color: "#6a1b9a"
+                          importance: low
+                          push:
+                            interruption-level: passive
 
       # Handles the Install button above. The entity_id lives inside the action id itself
       # (UM_INSTALL_update.xxx), not a separate data field: the Companion App only echoes other data

@@ -33,6 +33,9 @@
             },
             "failed_installs": {
                 "name": "Mislukte installaties"
+            },
+            "stuck_installs": {
+                "name": "Vastzittende installaties"
             }
         },
         "switch": {

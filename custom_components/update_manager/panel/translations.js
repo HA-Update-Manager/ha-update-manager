@@ -440,6 +440,28 @@ export const TRANSLATIONS = {
     // specific to any one size, as opposed to "Update rules" (per size)
     // and "Auto-update" (the auto-install mechanism's own details) below
     // it.
+    notifications_section_title: "Notifications",
+    notifications_section_desc: "Choose what shows up in the Sidebar.",
+    notifications_configure_button: "Configure",
+    notifications_blueprint_title: "Get push notifications on your phone",
+    notifications_blueprint_intro:
+      "Import the Update Manager: Notifications blueprint. Which kinds you get there is set inside the automation itself, separate from the switches below.",
+    notifications_blueprint_import_link: "Import blueprint",
+    notifications_blueprint_title_configured: "Push notifications are set up",
+    notifications_blueprint_intro_configured:
+      "Which kinds you get is set inside the automation itself, separate from the switches below.",
+    notifications_blueprint_edit_link: "Edit",
+    notifications_channel_sidebar: "Sidebar",
+    notifications_category_scheduled: "Auto-install scheduled",
+    notifications_category_scheduled_desc: "An update is counting down to an automatic install.",
+    notifications_category_manual: "Needs manual install",
+    notifications_category_manual_desc: "An update is ready, but won't install itself.",
+    notifications_category_installed: "Installed",
+    notifications_category_installed_desc: "An update finished installing.",
+    notifications_category_failed: "Failed",
+    notifications_category_failed_desc: "An install attempt failed.",
+    notifications_category_stuck: "Stuck",
+    notifications_category_stuck_desc: "An install started but stopped making progress.",
     community_section_title: "Help others",
     community_section_desc:
       "Become part of the community: link your GitHub account to vote on whether an update turned out healthy or problematic.",
@@ -860,6 +882,28 @@ export const TRANSLATIONS = {
     dialog_menu_issue_tracker: "Issues",
     dialog_menu_issue_tracker_count: (n) => `Issues (${n})`,
     paused_banner: "Update Manager staat gepauzeerd. Niets hieronder wordt automatisch geüpdatet, aangekondigd of verborgen.",
+    notifications_section_title: "Meldingen",
+    notifications_section_desc: "Kies wat er in de zijbalk verschijnt.",
+    notifications_configure_button: "Instellen",
+    notifications_blueprint_title: "Pushmeldingen op je telefoon ontvangen",
+    notifications_blueprint_intro:
+      "Importeer de blueprint Update Manager: Notifications. Welke soorten je daar te horen krijgt, stel je in de automatisering zelf in, los van de schakelaars hieronder.",
+    notifications_blueprint_import_link: "Blueprint importeren",
+    notifications_blueprint_title_configured: "Pushmeldingen zijn ingesteld",
+    notifications_blueprint_intro_configured:
+      "Welke soorten je te horen krijgt, stel je in de automatisering zelf in, los van de schakelaars hieronder.",
+    notifications_blueprint_edit_link: "Bewerken",
+    notifications_channel_sidebar: "Zijbalk",
+    notifications_category_scheduled: "Auto-installatie gepland",
+    notifications_category_scheduled_desc: "Een update telt af naar een automatische installatie.",
+    notifications_category_manual: "Handmatige installatie nodig",
+    notifications_category_manual_desc: "Een update is klaar, maar installeert zichzelf niet.",
+    notifications_category_installed: "Geïnstalleerd",
+    notifications_category_installed_desc: "Een update is klaar met installeren.",
+    notifications_category_failed: "Mislukt",
+    notifications_category_failed_desc: "Een installatiepoging is mislukt.",
+    notifications_category_stuck: "Vastgelopen",
+    notifications_category_stuck_desc: "Een installatie is gestart maar maakt geen voortgang meer.",
     community_section_title: "Help anderen",
     community_section_desc:
       "Word onderdeel van de community: koppel je GitHub-account om te stemmen of een update probleemloos of problematisch bleek.",

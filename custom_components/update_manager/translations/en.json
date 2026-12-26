@@ -33,6 +33,9 @@
             },
             "failed_installs": {
                 "name": "Failed installs"
+            },
+            "stuck_installs": {
+                "name": "Stuck installs"
             }
         },
         "switch": {
