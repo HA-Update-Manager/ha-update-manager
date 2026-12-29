@@ -26,6 +26,8 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
@@ -78,6 +80,7 @@ from .install_log_retention import DEFAULT_PAGE_POLICY, entries_to_keep_full_not
 from .zigbee import device_for_entity, zigbee2mqtt_device_url
 from .install_manager import auto_install_rules_from_options, failure_reason_for, install_service_data
 from .my_votes import Verdict
+from .restart_pending import has_restart_issue
 from .release_notes_prefetch import _MAX_CONCURRENT_GITHUB_FETCHES
 from .runtime_data import UpdateManagerData, get_data as _get_data, get_entry as _get_entry
 from .semver import min_ha_version_required, strip_version_prefix
@@ -1439,6 +1442,18 @@ async def _handle_github_unlink(hass: HomeAssistant, connection: websocket_api.A
     connection.send_result(msg["id"])
 
 
+def _is_restart_pending(hass: HomeAssistant, entity_id: str, version: str) -> bool:
+    """Whether `version` is installed but still waiting for a restart. An
+    older version that did run can still be rated."""
+    state = hass.states.get(entity_id)
+    if state is None or state.attributes.get("installed_version") != version:
+        return False
+    entry = er.async_get(hass).async_get(entity_id)
+    if entry is None:
+        return False
+    return has_restart_issue(ir.async_get(hass).issues.values(), entry.platform, entry.unique_id)
+
+
 def _release_url_for_version(hass: HomeAssistant, data: UpdateManagerData, entity_id: str, version: str) -> str | None:
     """The release_url that applies to this exact (entity_id, version) pair,
     the single place that decides this instead of trusting each caller to
@@ -1660,6 +1675,7 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
             "identifiable": identity is not None,
             "my_verdict": my_verdict,
             "own_repo": own_repo,
+            "restart_pending": _is_restart_pending(hass, msg["entity_id"], msg["version"]),
             # Every other jump landing on this same destination version
             # (direct user feedback, 2026-07-24), my own jump excluded --
             # "verdict"/"my_verdict" above already are my own jump, always
@@ -1722,6 +1738,12 @@ async def _handle_vote(hass: HomeAssistant, connection: websocket_api.ActiveConn
     data = _get_data(hass)
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
+        return
+
+    # Enforced here too: an already-open panel can still show the button.
+    # "problematic" stays allowed, an install can break before a restart.
+    if msg["verdict"] == "healthy" and _is_restart_pending(hass, msg["entity_id"], msg["version"]):
+        connection.send_error(msg["id"], "restart_pending", "Restart Home Assistant before marking this update as healthy")
         return
 
     identity = await _resolve_identity_for_version(hass, data, msg["entity_id"], msg["version"])

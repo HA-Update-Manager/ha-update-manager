@@ -6062,7 +6062,7 @@ class UpdateManagerPanel extends HTMLElement {
       const [first, second] = await this._scanVoteNudgeCandidates(2);
       if (isStale()) return;
       _voteNudgePrefetched = second || null;
-      _voteNudgeOutcome = first ? { type: "candidate", entry: first.entry, counts: first.counts } : { type: "none" };
+      _voteNudgeOutcome = first ? { type: "candidate", ...first } : { type: "none" };
       if (_voteNudgeOutcome.type !== "none") {
         card.insertAdjacentElement("afterend", this._buildVoteNudgeSection(tr, _voteNudgeOutcome));
       }
@@ -6091,7 +6091,7 @@ class UpdateManagerPanel extends HTMLElement {
     // report dialog was still open) may have already detached.
     nudgeBody.className = "vote-nudge-body";
     nudgeSection.appendChild(nudgeBody);
-    this._renderVoteNudgeCandidate(nudgeBody, tr, outcome.entry, outcome.counts);
+    this._renderVoteNudgeCandidate(nudgeBody, tr, outcome.entry, outcome.counts, outcome.restartPending);
     return nudgeSection;
   }
 
@@ -6195,7 +6195,7 @@ class UpdateManagerPanel extends HTMLElement {
         // _handle_verdict_for_version -- but never counts toward the
         // public tally) is excluded from `found` here, already marked seen
         // just above like every other resolved outcome.
-        found.push({ entry, counts: result.verdict || { healthy_count: 0, problematic_count: 0 } });
+        found.push({ entry, counts: result.verdict || { healthy_count: 0, problematic_count: 0 }, restartPending: result.restart_pending });
       }
     }
     return found;
@@ -6247,10 +6247,10 @@ class UpdateManagerPanel extends HTMLElement {
     const container = this._contentEl?.querySelector(".vote-nudge-body");
     if (!container) return;
     if (_voteNudgePrefetched) {
-      const { entry, counts } = _voteNudgePrefetched;
+      const { entry, counts, restartPending } = _voteNudgePrefetched;
       _voteNudgePrefetched = null;
-      _voteNudgeOutcome = { type: "candidate", entry, counts };
-      this._renderVoteNudgeCandidate(container, tr, entry, counts);
+      _voteNudgeOutcome = { type: "candidate", entry, counts, restartPending };
+      this._renderVoteNudgeCandidate(container, tr, entry, counts, restartPending);
       this._scanVoteNudgeCandidates(1).then((found) => {
         if (this._tab !== "updates") return;
         _voteNudgePrefetched = found[0] || null;
@@ -6294,7 +6294,18 @@ class UpdateManagerPanel extends HTMLElement {
     }
   }
 
-  _renderVoteNudgeCandidate(container, tr, entry, counts) {
+  // Stands in for "Mark as healthy" while the new version isn't running yet.
+  // Links to Repairs, where HACS offers the restart behind a confirmation.
+  _buildRestartToRateButton(tr) {
+    const button = document.createElement("ha-button");
+    button.appearance = "outlined";
+    button.size = "s";
+    button.textContent = tr.community_vote_restart_first;
+    button.addEventListener("click", () => this._navigate("/config/repairs"));
+    return button;
+  }
+
+  _renderVoteNudgeCandidate(container, tr, entry, counts, restartPending) {
     container.innerHTML = "";
 
     const card = document.createElement("ha-card");
@@ -6349,7 +6360,7 @@ class UpdateManagerPanel extends HTMLElement {
         setTimeout(() => this._advanceVoteNudge(tr), 2000);
       })
     );
-    actions.appendChild(healthyBtn);
+    actions.appendChild(restartPending ? this._buildRestartToRateButton(tr) : healthyBtn);
 
     const reportBtn = document.createElement("ha-button");
     reportBtn.appearance = "filled";
@@ -10337,7 +10348,7 @@ class UpdateManagerPanel extends HTMLElement {
         // compared against that one fixed point.
         const optimisticCounts = optimisticVoteCounts(counts, result.my_verdict, verdict);
         renderInfo(verdict, verdict === "problematic" ? reason : null, optimisticCounts);
-      });
+      }, null, null, null, result.restart_pending);
     })();
 
     return section;
@@ -10441,7 +10452,7 @@ class UpdateManagerPanel extends HTMLElement {
   // always keeps tr.community_vote_problematic_update regardless, that
   // label is about revising your own existing report, not about this
   // particular opening action.
-  _buildVoteControls(container, tr, entityId, version, allowHealthy, myVerdict, myReason, onVoted, actionsRow = null, viewEl = null, toggleLabelOverride = null) {
+  _buildVoteControls(container, tr, entityId, version, allowHealthy, myVerdict, myReason, onVoted, actionsRow = null, viewEl = null, toggleLabelOverride = null, restartPending = false) {
     // Toast for the one-off "it registered" feedback (see this method's own
     // comment above for why that's now safe); container itself is rebuilt
     // with a fresh _buildVoteControls call, not frozen into a confirmation
@@ -10462,14 +10473,16 @@ class UpdateManagerPanel extends HTMLElement {
       if (!container.isConnected) return;
       container.innerHTML = "";
       this._buildVoteControls(
-        container, tr, entityId, version, allowHealthy, verdict, reason, onVoted, actionsRow, viewEl, toggleLabelOverride
+        container, tr, entityId, version, allowHealthy, verdict, reason, onVoted, actionsRow, viewEl, toggleLabelOverride, restartPending
       );
     };
 
     const formContainer = document.createElement("div");
     formContainer.hidden = true;
 
-    if (allowHealthy && myVerdict !== "healthy") {
+    if (allowHealthy && restartPending && myVerdict !== "healthy") {
+      (actionsRow || container).appendChild(this._buildRestartToRateButton(tr));
+    } else if (allowHealthy && myVerdict !== "healthy") {
       const healthyBtn = document.createElement("ha-progress-button");
       healthyBtn.appearance = "filled";
       // Same size as the Updates tab's own vote-nudge card (_renderVoteNudgeCandidate's
