@@ -324,7 +324,6 @@ export const TRANSLATIONS = {
       "Already know this update will cause problems, e.g. from the release notes? Report it before installing, so others are warned before they update too.",
     community_vote_healthy: "Mark as healthy",
     community_vote_restart_first: "Restart Home Assistant to rate this update.",
-    community_vote_restart_open_repairs: "Repairs",
     community_vote_problematic: "Report as problematic",
     // Shown instead of community_vote_problematic once you've already voted
     // problematic on this jump (GitHub issue #7: the button stays visible on
@@ -837,7 +836,6 @@ export const TRANSLATIONS = {
       "Weet je al dat deze update problemen gaat geven, bijvoorbeeld via de release notes? Meld dat vast voordat je 'm installeert, zodat anderen gewaarschuwd zijn voordat ze zelf updaten.",
     community_vote_healthy: "Markeer als probleemloos",
     community_vote_restart_first: "Herstart Home Assistant om deze update te beoordelen.",
-    community_vote_restart_open_repairs: "Reparaties",
     community_vote_problematic: "Meld als problematisch",
     community_vote_problematic_update: "Werk je melding bij",
     community_vote_submit: "Versturen",

@@ -6504,7 +6504,12 @@ class UpdateManagerPanel extends HTMLElement {
       new CustomEvent("hass-notification", {
         detail: {
           message: tr.community_vote_restart_first,
-          action: { text: tr.community_vote_restart_open_repairs, action: () => this._navigate("/config/repairs") },
+          // HA's own "Repairs" label, in the user's own language, rather
+          // than a translation of our own that could drift from it.
+          action: {
+            text: this._hass.localize("ui.panel.config.repairs.caption") || "Repairs",
+            action: () => this._navigate("/config/repairs"),
+          },
         },
         bubbles: true,
         composed: true,
@@ -11016,29 +11021,42 @@ class UpdateManagerPanel extends HTMLElement {
       // child, unlike toggleBtn's own plain ha-button below.
       healthyBtn.iconPath = verdictIcon(false);
       healthyBtn.label = tr.community_vote_healthy;
-      // Installed but not running yet (HACS's own "restart required"
-      // repair issue still active, see websocket_api.py's own
-      // _is_restart_pending): a healthy vote would rate code that never
-      // ran. Greyed out but still tappable, not truly disabled -- direct
-      // user feedback, 2026-12-30: a disabled button swallows the tap, and
-      // the tap is what explains why (_showRestartToRateToast). The
-      // backend rejects such a vote on its own too.
-      if (restartPending) {
-        healthyBtn.classList.add("vote-restart-pending");
-        healthyBtn.setAttribute("aria-disabled", "true");
-      }
-      healthyBtn.addEventListener("click", () => {
-        if (restartPending) {
-          this._showRestartToRateToast(tr);
-          return;
-        }
+      healthyBtn.addEventListener("click", () =>
         _runProgressAction(healthyBtn, async () => {
           const result = await this._submitVote({ entity_id: entityId, version, verdict: "healthy" });
           onVoted?.("healthy", null);
           showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote), "healthy");
+        })
+      );
+      // Installed but not running yet (HACS's own "restart required"
+      // repair issue still active, see websocket_api.py's own
+      // _is_restart_pending): a healthy vote would rate code that never
+      // ran. Truly disabled, so HA draws it with its own disabled style
+      // rather than an approximation -- direct user feedback, 2026-12-30.
+      // A disabled button swallows the tap though, and the tap is what
+      // explains why (_showRestartToRateToast), so a transparent layer on
+      // top catches it instead. The backend rejects such a vote on its own
+      // too.
+      if (restartPending) {
+        healthyBtn.disabled = true;
+        const wrap = document.createElement("span");
+        wrap.className = "vote-restart-pending-wrap";
+        const catcher = document.createElement("span");
+        catcher.className = "vote-restart-pending-catcher";
+        catcher.setAttribute("role", "button");
+        catcher.tabIndex = 0;
+        catcher.setAttribute("aria-label", tr.community_vote_restart_first);
+        catcher.addEventListener("click", () => this._showRestartToRateToast(tr));
+        catcher.addEventListener("keydown", (ev) => {
+          if (ev.key !== "Enter" && ev.key !== " ") return;
+          ev.preventDefault();
+          this._showRestartToRateToast(tr);
         });
-      });
-      (actionsRow || container).appendChild(healthyBtn);
+        wrap.append(healthyBtn, catcher);
+        (actionsRow || container).appendChild(wrap);
+      } else {
+        (actionsRow || container).appendChild(healthyBtn);
+      }
     }
 
     // Always available, regardless of myVerdict -- unlike healthyBtn above
@@ -12407,9 +12425,12 @@ class UpdateManagerPanel extends HTMLElement {
         flex: 1;
       }
       /* "Mark as healthy" while the installed version still needs a restart
-         (see _buildVoteControls): looks disabled, but stays tappable so the
-         tap can explain why (_showRestartToRateToast). */
-      ha-progress-button.vote-restart-pending { opacity: 0.45; }
+         (see _buildVoteControls): the button itself is truly disabled, the
+         transparent catcher on top takes the tap a disabled button would
+         swallow. */
+      .vote-restart-pending-wrap { position: relative; display: inline-flex; }
+      .vote-restart-pending-catcher { position: absolute; inset: 0; cursor: pointer; border-radius: var(--ha-border-radius-pill, 9999px); }
+      .vote-restart-pending-catcher:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
       .vote-nudge-actions ha-progress-button.vote-nudge-icon-only,
       .vote-nudge-actions ha-button.vote-nudge-icon-only {
         --ha-space-1: 0px;
