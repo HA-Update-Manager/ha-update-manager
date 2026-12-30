@@ -639,6 +639,18 @@ def async_setup_services(hass: HomeAssistant) -> None:
             # just gets today's best-effort notes either way, same as
             # before this field existed.
             "degraded": degraded,
+            # Same "read back by release_notes_prefetch.py's own cache,
+            # nothing else cares" reasoning as degraded above -- direct
+            # user feedback, 2026-12-27: the compiled notes now embed each
+            # release's own GitHub download count (issue #37's own
+            # date-under-heading, extended once a download count joined
+            # it), which keeps climbing for as long as that release
+            # exists, unlike the notes text itself. Lets the prefetcher
+            # treat an otherwise-perfectly-fine cached result as worth
+            # refreshing anyway once it's old enough for that number to
+            # plausibly have moved, without needing a live fetch on every
+            # single recompute just to find out it hadn't.
+            "fetched_at": dt_util.utcnow().isoformat(),
         }
         # Written back into the shared pending cache by this one, canonical
         # pipeline itself, not only by release_notes_prefetch.py's own

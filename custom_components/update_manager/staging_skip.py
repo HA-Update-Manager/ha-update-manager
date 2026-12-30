@@ -40,6 +40,20 @@ STORAGE_KEY = f"{DOMAIN}_staging_skip"
 _USER_CLEARED_STORAGE_VERSION = 1
 _USER_CLEARED_STORAGE_KEY = f"{DOMAIN}_staging_skip_user_cleared"
 
+# HA core's own update/entity.py (async_skip, confirmed against its real
+# source, 2026-12-26) raises exactly these two translation_keys, under
+# translation_domain "update", when the entity's own state already moved
+# on from underneath this module's own skip attempt -- not a real failure,
+# see _async_skip's own comment at its call site.
+_BENIGN_SKIP_RACE_KEYS = frozenset({"no_update_available_to_skip", "unknown_version_to_skip"})
+
+
+def _is_benign_skip_race(exception: BaseException) -> bool:
+    return (
+        getattr(exception, "translation_domain", None) == "update"
+        and getattr(exception, "translation_key", None) in _BENIGN_SKIP_RACE_KEYS
+    )
+
 
 class StagingSkipManager:
     def __init__(self, hass: HomeAssistant, coordinator: UpdateManagerCoordinator, rollout_manager: RolloutManager) -> None:
@@ -592,8 +606,26 @@ class StagingSkipManager:
         self._skipped[key] = to_version
         try:
             await self.hass.services.async_call("update", "skip", {"entity_id": entity_id}, blocking=True)
-        except Exception:
-            _LOGGER.exception("Update Manager couldn't skip %s", entity_id)
+        except Exception as exception:
+            if _is_benign_skip_race(exception):
+                # Confirmed against HA core's own update/entity.py
+                # (async_skip, @final, so no integration -- including this
+                # one -- can be the actual cause): these two translation_keys
+                # are raised exactly when installed_version already caught
+                # up to latest_version, or latest_version itself briefly went
+                # missing -- i.e. something else (a real install, often one
+                # this same whitelisted/instant-auto-install entity's own
+                # install_manager.py just triggered, or the integration's
+                # own state refresh) got there first, not anything wrong on
+                # our end. Found live, 2026-12-26: a whitelisted entity's own
+                # instant-install (announcer.py's `instant`) regularly wins
+                # this exact race against this module's own hide-postponed
+                # skip attempt, logging a full ERROR traceback every time for
+                # something the state check right below already handles
+                # correctly on its own.
+                _LOGGER.debug("Update Manager's skip for %s raced with a state change: %s", entity_id, exception)
+            else:
+                _LOGGER.exception("Update Manager couldn't skip %s", entity_id)
             # Found by review: an exception here doesn't necessarily mean
             # nothing happened -- an integration's own async_skip() can
             # legitimately write skipped_version and *then* raise on some

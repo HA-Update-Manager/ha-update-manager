@@ -487,3 +487,29 @@ def min_ha_version_required(exception: BaseException) -> str | None:
         match = _HACS_MIN_HA_VERSION_RE.search(str(exception))
         version = match.group(1) if match else None
     return version if version and is_calendar_version(version) else None
+
+
+# Marketplace's own one-time, per-admin "first-run warning" gate: until any
+# admin opens its panel and accepts it, update.install fails with this
+# translation_key for every context-less call (ours included), regardless
+# of which update it's for. No min-version-style structured detail to
+# extract here, just a reason to label this specific failure with a
+# clearer message than the generic one.
+_MARKETPLACE_WARNING_NOT_ACCEPTED_KEY = "warning_not_accepted"
+
+
+def failure_reason_for(exception: BaseException) -> str | None:
+    """The specific, labeled reason for a failed install's "Failed updates"
+    notification, or None for the generic case.
+
+    Lives here, next to min_ha_version_required, for the exact same reason
+    that one does (see its own docstring): shared by install_manager.py's
+    auto-install path, websocket_api.py's manual-install path, and
+    rollout_manager.py's queued-install path, and rollout_manager.py can't
+    import install_manager.py (which already imports rollout_manager.py)
+    without a circular import. Found missing from the queued-install path
+    specifically by direct user report, 2026-12-26: the exact same gap
+    min_ha_version_required's own docstring already describes finding and
+    fixing once (2026-11-03), just for this other classification instead."""
+    key = getattr(exception, "translation_key", None)
+    return key if key == _MARKETPLACE_WARNING_NOT_ACCEPTED_KEY else None

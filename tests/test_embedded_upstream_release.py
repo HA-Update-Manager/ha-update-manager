@@ -105,6 +105,38 @@ class TestFindEmbeddedUpstreamRelease:
         found = embedded_upstream_release.find_embedded_upstream_release(notes, None, None, None)
         assert found is None
 
+    def test_quinled_firmware_bare_wled_mention_with_no_link(self):
+        """Real confirmed shape, 2026-12-26: QuinLED-Firmware's own release
+        notes just say "WLED vX.Y.Z release for QuinLED boards", no link
+        at all to Aircoookie/WLED's own release."""
+        notes = "## v16.1.0\n\nWLED v16.1.0 release for QuinLED boards"
+        found = embedded_upstream_release.find_embedded_upstream_release(notes, "intermittech", "QuinLED-Firmware", None)
+        assert found == embedded_upstream_release.EmbeddedUpstreamRelease(owner="Aircoookie", repo="WLED", tag=None)
+
+    def test_wrapped_upstream_fallback_is_case_insensitive_on_own_repo(self):
+        notes = "WLED release for QuinLED boards"
+        found = embedded_upstream_release.find_embedded_upstream_release(notes, "Intermittech", "quinled-firmware", None)
+        assert found is not None
+        assert (found.owner, found.repo) == ("Aircoookie", "WLED")
+
+    def test_wrapped_upstream_fallback_requires_the_name_to_appear(self):
+        """Even for a known wrapper repo, no mention of the upstream
+        project's own name at all means no match -- cheap insurance, not
+        an unconditional assumption."""
+        notes = "Fixed a QuinLED-side only bug, nothing upstream changed."
+        found = embedded_upstream_release.find_embedded_upstream_release(notes, "intermittech", "QuinLED-Firmware", None)
+        assert found is None
+
+    def test_wrapped_upstream_fallback_only_applies_to_known_repos(self):
+        notes = "WLED v1.0.0 mentioned here, but this isn't a known wrapper repo."
+        found = embedded_upstream_release.find_embedded_upstream_release(notes, "someone", "unrelated-repo", None)
+        assert found is None
+
+    def test_a_real_link_takes_priority_over_the_wrapped_upstream_fallback(self):
+        notes = "WLED update: [see changes](https://github.com/Koenkk/zigbee2mqtt/releases/tag/2.13.0)"
+        found = embedded_upstream_release.find_embedded_upstream_release(notes, "intermittech", "QuinLED-Firmware", None)
+        assert found == embedded_upstream_release.EmbeddedUpstreamRelease(owner="Koenkk", repo="zigbee2mqtt", tag="2.13.0")
+
 
 class TestFindSelfReferenceRepo:
     def test_returns_none_for_no_notes_or_no_from_version(self):

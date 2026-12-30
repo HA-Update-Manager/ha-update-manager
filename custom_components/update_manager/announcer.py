@@ -202,11 +202,13 @@ def needs_manual_action(
 ) -> bool:
     """True for a "ready" update that won't be auto-installed -- the exact
     set install_manager.py's own periodic tick otherwise leaves for a
-    manual Install click. sensor.py's own UpdateManagerNeedsManualAction
-    sensor is this function's only caller, direct user feedback, 2026-08-15:
-    "Ready to update" already exists but mixes in everything auto-install is
-    about to handle on its own, undercutting its value as "how much do I
-    actually need to do myself right now."
+    manual Install click. Called by install_manager.py's own
+    needs_manual_action_entity_ids (in turn used by sensor.py's own
+    UpdateManagerNeedsManualAction sensor and by the Settings >
+    Notifications "needs manual install" notification), direct user
+    feedback, 2026-08-15: "Ready to update" already exists but mixes in
+    everything auto-install is about to handle on its own, undercutting its
+    value as "how much do I actually need to do myself right now."
 
     Reuses effective_auto_install_state's own eligibility logic above, not
     decide_action further down (that one additionally sequences announce/

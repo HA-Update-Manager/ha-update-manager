@@ -1866,8 +1866,26 @@ class UpdateManagerCoordinator:
             stored_max_size: str | None = record.get("max_size")
             stored_version = record.get("version")
             version_changed = stored_version is not None and stored_version != latest_version
-            new_episode = version_changed and is_new_pending_episode(
-                cast(str, stored_version), latest_version, known_prerelease=known_prerelease
+            # A stored record whose own target has since actually been
+            # installed is always stale, however small the step to
+            # latest_version looks -- found live, 2026-12-27 (issue #17's
+            # own follow-up): _check_and_advance_installed_baseline's own
+            # pop of this record can be deferred past a startup-grace
+            # window (issue #27's own fix, since a live belief during that
+            # window could itself be wrong), but self._last_installed_version
+            # still advances unconditionally the moment that belief is
+            # acted on at all. When it was right, this exact situation --
+            # stored_version now sitting in self._last_installed_version --
+            # can only mean the pop was the thing that got deferred, so
+            # nothing else will ever re-trigger it: the next, genuinely
+            # different pending version would otherwise silently inherit
+            # an anchor/max_size from before an install that already
+            # happened, same regression this whole method exists to avoid,
+            # just reached through a different door.
+            already_installed = stored_version is not None and stored_version == self._last_installed_version.get(key)
+            new_episode = already_installed or (
+                version_changed
+                and is_new_pending_episode(cast(str, stored_version), latest_version, known_prerelease=known_prerelease)
             )
             # None covers both a record persisted before this field existed
             # and async_reset_available_since's own deliberate re-anchor

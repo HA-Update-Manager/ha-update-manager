@@ -33,6 +33,9 @@
             },
             "failed_installs": {
                 "name": "Failed installs"
+            },
+            "stuck_installs": {
+                "name": "Stuck installs"
             }
         },
         "switch": {
@@ -45,6 +48,10 @@
         "github_link_expired": {
             "title": "Update Manager's GitHub link has expired",
             "description": "Your linked GitHub account, used to submit community votes on updates, is no longer valid (it was either revoked or hasn't been used in over 6 months). Open the Update Manager panel's Settings tab and re-link your GitHub account to keep voting.\n\nThis doesn't affect update staging or auto-install, only community voting."
+        },
+        "notify_target_missing": {
+            "title": "A Phone notification target no longer exists",
+            "description": "{target} is set up under Settings > Notifications > Phone, but no longer exists (the device was removed, or the notify group/service was renamed or deleted). Open the Update Manager panel's Settings tab and update the Phone field.\n\nEvery other configured target still gets notified as usual."
         },
         "install_stuck": {
             "title": "An update seems stuck",

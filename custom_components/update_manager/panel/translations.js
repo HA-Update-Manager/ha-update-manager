@@ -441,6 +441,30 @@ export const TRANSLATIONS = {
     // specific to any one size, as opposed to "Update rules" (per size)
     // and "Auto-update" (the auto-install mechanism's own details) below
     // it.
+    notifications_section_title: "Notifications",
+    notifications_section_desc: "Choose what shows up in the Sidebar and on your phone.",
+    notifications_configure_button: "Configure",
+    notifications_blueprint_title_migrating: "Still using the old push-notification blueprint",
+    notifications_blueprint_intro_migrating: (count) =>
+      count === 1
+        ? "You have 1 automation using it. Support for it ends around February 2027. Set up Phone below, then remove the automation, so you don't get everything twice in the meantime."
+        : `You have ${count} automations using it. Support for it ends around February 2027. Set up Phone below, then remove the automation, so you don't get everything twice in the meantime.`,
+    notifications_blueprint_edit_link: "Edit the automation",
+    notifications_channel_sidebar: "Sidebar",
+    notifications_channel_phone: "Phone",
+    notifications_targets_title: "Phone",
+    notifications_targets_hint: "Who would you like to notify when a Phone toggle below is on?",
+    notifications_categories_label: "Notify me when",
+    notifications_category_scheduled: "Auto-install scheduled",
+    notifications_category_scheduled_desc: "An update is counting down to an automatic install.",
+    notifications_category_manual: "Needs manual install",
+    notifications_category_manual_desc: "An update is ready, but won't install itself.",
+    notifications_category_installed: "Installed",
+    notifications_category_installed_desc: "An update finished installing.",
+    notifications_category_failed: "Failed",
+    notifications_category_failed_desc: "An install attempt failed.",
+    notifications_category_stuck: "Stuck",
+    notifications_category_stuck_desc: "An install started but stopped making progress.",
     community_section_title: "Help others",
     community_section_desc:
       "Become part of the community: link your GitHub account to vote on whether an update turned out healthy or problematic.",
@@ -862,6 +886,30 @@ export const TRANSLATIONS = {
     dialog_menu_issue_tracker: "Issues",
     dialog_menu_issue_tracker_count: (n) => `Issues (${n})`,
     paused_banner: "Update Manager staat gepauzeerd. Niets hieronder wordt automatisch geüpdatet, aangekondigd of verborgen.",
+    notifications_section_title: "Meldingen",
+    notifications_section_desc: "Kies wat er in de zijbalk en op je telefoon verschijnt.",
+    notifications_configure_button: "Instellen",
+    notifications_blueprint_title_migrating: "Je gebruikt nog de oude blueprint voor pushmeldingen",
+    notifications_blueprint_intro_migrating: (count) =>
+      count === 1
+        ? "Je hebt 1 automatisering die hem gebruikt. Ondersteuning hiervoor stopt rond februari 2027. Stel hieronder Telefoon in, en verwijder daarna de automatisering, zodat je niet tijdelijk alles dubbel krijgt."
+        : `Je hebt ${count} automatiseringen die hem gebruiken. Ondersteuning hiervoor stopt rond februari 2027. Stel hieronder Telefoon in, en verwijder daarna de automatisering, zodat je niet tijdelijk alles dubbel krijgt.`,
+    notifications_blueprint_edit_link: "Automatisering bewerken",
+    notifications_channel_sidebar: "Zijbalk",
+    notifications_channel_phone: "Telefoon",
+    notifications_targets_title: "Telefoon",
+    notifications_targets_hint: "Wie wil je laten weten als een Telefoon-schakelaar hieronder aan staat?",
+    notifications_categories_label: "Meld me wanneer",
+    notifications_category_scheduled: "Auto-installatie gepland",
+    notifications_category_scheduled_desc: "Een update telt af naar een automatische installatie.",
+    notifications_category_manual: "Handmatige installatie nodig",
+    notifications_category_manual_desc: "Een update is klaar, maar installeert zichzelf niet.",
+    notifications_category_installed: "Geïnstalleerd",
+    notifications_category_installed_desc: "Een update is klaar met installeren.",
+    notifications_category_failed: "Mislukt",
+    notifications_category_failed_desc: "Een installatiepoging is mislukt.",
+    notifications_category_stuck: "Vastgelopen",
+    notifications_category_stuck_desc: "Een installatie is gestart maar maakt geen voortgang meer.",
     community_section_title: "Help anderen",
     community_section_desc:
       "Word onderdeel van de community: koppel je GitHub-account om te stemmen of een update probleemloos of problematisch bleek.",

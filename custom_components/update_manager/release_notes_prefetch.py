@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
@@ -43,6 +43,18 @@ _LOGGER = logging.getLogger(__name__)
 # UX optimization (a cache miss just means one live fetch instead of an
 # instant one), not a consequential action worth an escalating retry policy.
 _RETRY_COOLDOWN = timedelta(minutes=5)
+
+# A successful, non-degraded cached result still gets re-fetched once it's
+# older than this -- direct user feedback, 2026-12-27: the compiled notes
+# now embed each release's own GitHub download count (issue #37), which
+# keeps climbing for as long as that release exists, unlike the notes text
+# itself (which is what this cache was originally built to never have to
+# re-check). A whole day, not something tighter: the notes/date half of
+# this result is genuinely immutable, so this exists only to keep the
+# download count roughly current, not to track it in anything close to
+# real time -- still far gentler on GitHub's rate limit than refetching on
+# every recompute just to see whether a slow-moving number moved at all.
+_DOWNLOAD_COUNT_REFRESH = timedelta(days=1)
 
 # Same "stay gentle on a large instance" reasoning as coordinator.py's own
 # _STARTUP_QUERY_STAGGER -- found by /simplify's own efficiency review,
@@ -92,6 +104,21 @@ class ReleaseNotesPrefetcher:
             self._unsub()
             self._unsub = None
 
+    @staticmethod
+    def _is_stale(result: dict[str, Any], now: datetime) -> bool:
+        """True once `result` is older than _DOWNLOAD_COUNT_REFRESH. A
+        missing/unparseable fetched_at (never expected once every writer
+        sets it, see services.py's own get_release_notes) is treated as
+        not stale rather than raising -- the same fail-open spirit as
+        every other best-effort check in this file."""
+        fetched_at = result.get("fetched_at")
+        if not fetched_at:
+            return False
+        parsed = dt_util.parse_datetime(fetched_at)
+        if parsed is None:
+            return False
+        return now - parsed >= _DOWNLOAD_COUNT_REFRESH
+
     @callback
     def _on_recompute(self) -> None:
         live_entity_ids = self._coordinator.cache.keys()
@@ -100,6 +127,17 @@ class ReleaseNotesPrefetcher:
                 self._cache.evict_pending(entity_id)
                 self._retry_not_before.pop(entity_id, None)
         now = dt_util.utcnow()
+        # A linked GitHub account is what the download count is gated on
+        # in the first place (websocket_api.py's own _release_meta_line,
+        # issue #37) -- direct user feedback, 2026-12-27: an unlinked
+        # instance never shows that number at all, so there's nothing for
+        # this extra staleness-driven refetch to keep current for it
+        # either, and it would only spend that instance's much tighter
+        # unauthenticated GitHub rate limit (60/hour, shared with every
+        # other GitHub call this integration makes) refreshing a number
+        # nobody sees.
+        data = get_data(self.hass)
+        linked = data is not None and data.github_auth_manager.is_linked
         stagger_index = 0
         for entity_id, cached in self._coordinator.cache.items():
             from_version = cached.get("installed_version")
@@ -113,8 +151,12 @@ class ReleaseNotesPrefetcher:
             # became pending got cached here as if it were the final,
             # complete answer, with nothing left to ever retry it. A
             # non-degraded hit still skips entirely, same as before this
-            # existed.
-            if pending_result is not None and not pending_result.get("degraded"):
+            # existed -- unless it's also gone stale (_is_stale, see
+            # _DOWNLOAD_COUNT_REFRESH's own comment) on a linked instance:
+            # a perfectly good result can still be worth refreshing
+            # anyway, just far less urgently than a degraded one.
+            stale = linked and self._is_stale(pending_result, now) if pending_result is not None else False
+            if pending_result is not None and not pending_result.get("degraded") and not stale:
                 continue
             if self._cache.is_fetching(entity_id):
                 continue

@@ -20,10 +20,13 @@ import logging
 from datetime import timedelta
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, TypeVar, cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
+from homeassistant.components.automation import automations_with_blueprint
+from homeassistant.components.blueprint import DOMAIN as _BLUEPRINT_DOMAIN
+from homeassistant.components.blueprint.models import Blueprint
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import entity_registry as er
@@ -42,14 +45,18 @@ from .const import (
     CONF_LARGE_WAIT_DAYS,
     CONF_MEDIUM_AUTO_INSTALL,
     CONF_MEDIUM_WAIT_DAYS,
+    CONF_NOTIFY_TARGETS,
     CONF_SHOW_NOT_INSTALLABLE_UPDATES,
     CONF_SHOW_SKIPPED_UPDATES,
     CONF_SMALL_AUTO_INSTALL,
     CONF_SMALL_WAIT_DAYS,
     CONF_TRUSTED_VOTERS,
     CONF_WHITELISTED_ENTITIES,
+    DEFAULT_NOTIFY_SETTINGS,
+    DEFAULT_NOTIFY_TARGETS,
     DEFAULT_WAIT_DAYS,
     DOMAIN,
+    NOTIFICATIONS_BLUEPRINT_SOURCE_URL,
     WEEKDAY_READY_OPTION_KEYS,
 )
 from .community_verdict import (
@@ -73,13 +80,21 @@ from .github_release_notes import (
     calendar_dot_zero_versions_between,
     find_release_by_version,
     parse_release_url,
+    release_download_count,
+    release_meta_sentence,
     select_release_range,
 )
 from .hacs_identity import ResolvedIdentity, corrected_release_url
 from .install_log_retention import DEFAULT_PAGE_POLICY, entries_to_keep_full_notes
 from .zigbee import device_for_entity, zigbee2mqtt_device_url
-from .install_manager import auto_install_rules_from_options, failure_reason_for, install_service_data
+from .install_manager import (
+    auto_install_rules_from_options,
+    failure_reason_for,
+    install_service_data,
+    notify_settings_from_options,
+)
 from .my_votes import Verdict
+from .notify_phone import notify_targets_from_options
 from .restart_pending import has_restart_issue
 from .release_notes_prefetch import _MAX_CONCURRENT_GITHUB_FETCHES
 from .runtime_data import UpdateManagerData, get_data as _get_data, get_entry as _get_entry
@@ -132,6 +147,11 @@ async def async_apply_options(hass: HomeAssistant, options: dict) -> None:
     )
     data.install_manager.update_rules(auto_install_rules_from_options(options))
     data.community_verdict_manager.set_trusted_voters(trusted_voters_from_options(options))
+    notify_settings = notify_settings_from_options(options)
+    data.install_manager.update_notify_settings(notify_settings)
+    data.rollout_manager.update_notify_settings(notify_settings)
+    data.notification_dispatcher.update_notify_settings(notify_settings)
+    data.notification_dispatcher.update_notify_targets(notify_targets_from_options(options))
 
     async def _apply_staging_skip() -> None:
         await data.staging_skip_manager.async_update_enabled(options.get(CONF_HIDE_POSTPONED, True))
@@ -561,7 +581,13 @@ async def async_fetch_github_release_notes(
                             sections = await _gather_capped(
                                 selected,
                                 lambda release: _async_blog_aware_section(
-                                    hass, owner, repo, release.get("tag_name", ""), release.get("body")
+                                    hass,
+                                    owner,
+                                    repo,
+                                    release.get("tag_name", ""),
+                                    release.get("body"),
+                                    release.get("published_at"),
+                                    release_download_count(release, repo) if access_token else None,
                                 ),
                             )
                             sections = [s for s in sections if s]
@@ -575,7 +601,7 @@ async def async_fetch_github_release_notes(
                     # or its own compile attempt above found nothing usable.
                     if matched is not None:
                         owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(
-                            hass, owner, repo, matched, tag, corrected_url
+                            hass, owner, repo, matched, tag, corrected_url, access_token
                         )
                         return (owner_, repo_, notes_, corrected_url_, bool(from_version))
         except Exception:
@@ -599,7 +625,7 @@ async def async_fetch_github_release_notes(
     # as the matched-release path above, for the same reason -- this is
     # reached whenever from_version/to_version were both absent, or the
     # listing fetch above failed.
-    owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(hass, owner, repo, data, tag, None)
+    owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(hass, owner, repo, data, tag, None, access_token)
     return (owner_, repo_, notes_, corrected_url_, bool(from_version))
 
 
@@ -623,15 +649,30 @@ async def _gather_capped(items: Iterable[_T], fn: Callable[[_T], Awaitable[_R]])
 
 
 async def _async_single_release_result(
-    hass: HomeAssistant, owner: str, repo: str, release: dict[str, Any], tag: str, corrected_url: str | None
+    hass: HomeAssistant,
+    owner: str,
+    repo: str,
+    release: dict[str, Any],
+    tag: str,
+    corrected_url: str | None,
+    access_token: str | None,
 ) -> tuple[str, str, str | None, str | None]:
     """(owner, repo, notes, corrected_url) for a single already-fetched release dict -- shared by
     async_fetch_github_release_notes's own matched-release path and its single-tag fallback, which
     both used to build this same tuple independently. Stays a 4-tuple, unlike its own caller's 5-tuple
     (see that function's own degraded comment) -- whether a single release is a degraded answer or
     the genuinely correct one depends on whether from_version was ever given at all, something this
-    narrower helper has no reason to know about."""
-    notes = await _async_blog_aware_section(hass, owner, repo, release.get("tag_name", tag), release.get("body"))
+    narrower helper has no reason to know about.
+
+    access_token only ever decides whether a download count is computed at
+    all (release_download_count, direct user feedback, 2026-12-27) -- not
+    whether this whole fetch happens, see async_fetch_github_release_notes's
+    own "nice-to-have enrichment" comment for why an unlinked instance still
+    gets everything else here."""
+    downloads = release_download_count(release, repo) if access_token else None
+    notes = await _async_blog_aware_section(
+        hass, owner, repo, release.get("tag_name", tag), release.get("body"), release.get("published_at"), downloads
+    )
     return (owner, repo, notes, corrected_url)
 
 
@@ -708,7 +749,90 @@ async def _async_ensure_releases_present(
     return result
 
 
-async def _async_blog_aware_section(hass: HomeAssistant, owner: str, repo: str, tag_name: str, body: str | None) -> str | None:
+def _release_meta_line(published_at: str | None, downloads: int | None) -> str:
+    """"<div><font color="gray" size="1">...</font></div>" as its own block,
+    placed right after the "## {tag_name}" heading (the heading itself stays
+    unchanged) -- issue #37. It sat before the heading for a while, which the
+    changelog trim then cut off, see _async_blog_aware_section.
+
+    A <div>, not a plain paragraph (a blank line in the markdown, or
+    none -- an ATX heading always ends its own line regardless, so both
+    produce the same two separate blocks): a <div> carries no default top
+    margin of its own in every browser's own UA stylesheet, unlike <p>, so
+    there's nothing of this div's own to collapse against an adjacent
+    heading's own margin -- the closest this can get to "no gap" while still
+    being a separate block. Nesting it *inside* the heading via <br> instead,
+    tried first, removed the gap completely but made it inherit the
+    heading's own bold weight and large size, with no non-CSS way to undo
+    either -- confirmed live, 2026-12-27/28. Placed before the heading
+    instead of after, tried next: this only has a chance of helping the gap
+    above the meta line itself (if ha-markdown's own container resets a
+    first child's own top margin, unconfirmed), not the gap between the meta
+    line and the heading, nor the heading's own normal gap to the body below
+    it -- confirmed live, 2026-12-28, that a plain gap-after-heading
+    placement didn't reduce anything, gap stayed on both sides of the meta
+    line regardless of tag. Neither position can zero every gap while also
+    keeping the text itself small and non-bold -- this is the ceiling for
+    the markdown itself. The panel tightens the heading's own gap above
+    this line from its side instead (_tightenReleaseMetaSpacing), so keep
+    this exact <div><font color="gray" size="1"> shape: that rule matches
+    on it.
+
+    The text itself is one running sentence (release_meta_sentence, e.g.
+    "Released on 7 December 2026 and downloaded 1,234 times.") rather than
+    the earlier "07-12-2026  ↓ 1234" pair of fragments -- direct user
+    feedback. Writing it out also sidesteps the icon problem entirely: an
+    <ha-svg-icon> rendered oversized here (fixed default size, no style
+    attribute survives the sanitizer, confirmed live 2026-12-27) and a
+    colorful emoji clashed with the muted grey.
+
+    <font size="1">, not <small>: kept even now that this line is its own
+    block rather than nested inside the heading (where <small>'s own
+    *relative* "smaller" shrink, ~80% of its parent, was the actual problem
+    -- 80% of a heading-sized parent is still large), simply to not
+    reintroduce a second font-sizing mechanism for no reason; the legacy
+    HTML font `size` attribute (1-7, 3 is a document's own normal/default).
+    size 1 (~10px, x-small) is the smallest this attribute goes, and with
+    no style attribute surviving the sanitizer, the smallest this line can
+    get at all -- direct user feedback, 2026-12-30, asked for exactly that
+    (it used to be size 2, ~13px, matching the old Marketplace pill).
+
+    <font color="gray"> is the one exception to "no style/class attribute
+    survives" -- confirmed against the `xss` library's own default.js that
+    `font` is still whitelisted with a literal, non-CSS `color` attribute,
+    direct user feedback once asked whether color was really impossible. A
+    literal "gray" instead of var(--secondary-text-color): the HTML color
+    attribute predates CSS custom properties and can't resolve one, but a
+    plain mid-gray reads fine against both HA's light and dark themes.
+
+    downloads is only ever computed by a caller that itself decided to
+    (release_download_count, gated on a linked GitHub account -- direct
+    user feedback, 2026-12-27: an unlinked instance keeps today's own
+    Marketplace-sourced pill above the notes instead, so this per-version
+    figure would otherwise just be a second, less precise copy of the
+    exact same number for whichever version happens to be the latest).
+    None here is indistinguishable from "not linked" and from "linked, but
+    GitHub simply listed no assets for this release" -- both mean the same
+    thing to a reader (nothing to show), so this doesn't need to
+    distinguish them. Either half, or the whole line, is simply omitted
+    when its own data is missing/unparseable. The date is converted to the
+    instance's own local timezone first, so a release published late in the
+    evening UTC doesn't show as the next day."""
+    parsed = dt_util.parse_datetime(published_at) if published_at else None
+    released_on = dt_util.as_local(parsed).date() if parsed is not None else None
+    sentence = release_meta_sentence(released_on, downloads)
+    return f'<div><font color="gray" size="1">{sentence}</font></div>' if sentence else ""
+
+
+async def _async_blog_aware_section(
+    hass: HomeAssistant,
+    owner: str,
+    repo: str,
+    tag_name: str,
+    body: str | None,
+    published_at: str | None = None,
+    downloads: int | None = None,
+) -> str | None:
     """"## {tag_name}\n\n{body}", except for a project whose own monthly .0
     releases are better explained by its own release-announcement blog than
     by GitHub's raw PR-list body -- home-assistant/core (async_fetch_core_
@@ -736,7 +860,18 @@ async def _async_blog_aware_section(hass: HomeAssistant, owner: str, repo: str, 
         announcement = await fetch_announcement(hass, tag_name)
         if announcement and announcement.get("intro"):
             body = announcement["intro"]
-    return f"## {tag_name}\n\n{body}" if body else None
+    if not body:
+        return None
+    # Right after the heading, not before it: the panel's own
+    # _trimChangelogToVersion (and changelog_trim.py's mirror) cuts from
+    # toVersion's heading onward, so a line placed *above* a heading was
+    # always cut off for the newest version, and in a multi-version jump
+    # each line ended up at the bottom of the previous version's section
+    # instead -- found live, 2026-12-30, the line had vanished completely.
+    # Below the heading it belongs to its own section and survives any trim;
+    # the gap around it is the same either way (see _release_meta_line).
+    meta = _release_meta_line(published_at, downloads)
+    return f"## {tag_name}\n\n{meta}\n\n{body}" if meta else f"## {tag_name}\n\n{body}"
 
 
 @websocket_api.require_admin
@@ -831,6 +966,94 @@ async def _handle_blog_announcement(hass: HomeAssistant, connection: websocket_a
     fetch_announcement = BLOG_ANNOUNCEMENT_FETCHERS.get((msg["owner"], msg["repo"]))
     result = await fetch_announcement(hass, msg["latest_version"]) if fetch_announcement is not None else None
     connection.send_result(msg["id"], result if result is not None else {"url": None, "intro": None})
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/notifications_blueprint_usage",
+    }
+)
+async def _handle_notifications_blueprint_usage(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """How many of the user's own automations already use this project's
+    own Notifications blueprint, so the panel can show a link to those
+    instead of (or next to) the plain "import it" link once it's already
+    in use.
+
+    A user's own saved blueprint file can land at any path at all (direct
+    user feedback, first version of this feature hardcoded
+    "update_manager/notifications.yaml", our own repo's path, which only
+    ever matched a dev checkout of this very project -- confirmed against
+    home-assistant/core's own real importer.py: a URL import's own
+    *suggested* filename is "<github-owner>/<file-basename>.yaml", not the
+    source repo's folder structure, and that's only ever a suggestion the
+    user can freely rename before saving). So this finds the right path by
+    matching on metadata instead of guessing one: every loaded "automation"
+    blueprint's own source_url (set from the exact URL it was originally
+    imported from, confirmed against blueprint/models.py) is compared
+    against our own known, published source URL, and whichever file
+    actually matches is the one automations_with_blueprint is asked about,
+    using that file's own real, current path."""
+    usage_count = 0
+    list_url = None
+    domain_blueprints = hass.data.get(_BLUEPRINT_DOMAIN, {}).get("automation")
+    if domain_blueprints is not None:
+        # Same "best-effort UI hint, never worth failing the dialog over"
+        # reasoning as async_spook_blueprint_info's own try/except around
+        # this exact same call: a single corrupt/unreadable blueprint file
+        # elsewhere shouldn't turn this into an unhandled server-side
+        # error instead of just resolving with usage_count 0.
+        try:
+            blueprints = await domain_blueprints.async_get_blueprints()
+        except Exception:  # noqa: BLE001 - best-effort UI hint, never worth failing the dialog over
+            blueprints = {}
+        for path, blueprint in blueprints.items():
+            if not isinstance(blueprint, Blueprint):
+                continue  # A BlueprintException/None entry: a file that failed to load/validate.
+            if blueprint.metadata.get("source_url") != NOTIFICATIONS_BLUEPRINT_SOURCE_URL:
+                continue
+            # automations_with_blueprint matches on the static
+            # referenced_blueprint property alone (confirmed against
+            # home-assistant/core's own real source) -- it has no concept
+            # of enabled/disabled, so a disabled automation would
+            # otherwise still count here. Direct user feedback: once the
+            # automation is off, it can never fire again, so it's no
+            # longer a real duplicate-notification risk (the one thing
+            # this count exists to warn about, see this function's own
+            # caller) -- filtered out here, not left for the panel to
+            # second-guess.
+            usage_count = sum(1 for entity_id in automations_with_blueprint(hass, path) if hass.states.is_state(entity_id, "on"))
+            list_url = f"/config/automation/dashboard?blueprint={quote(path)}"
+            break
+    connection.send_result(msg["id"], {"usage_count": usage_count, "list_url": list_url})
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/notify_target_options",
+    }
+)
+async def _handle_notify_target_options(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Populates the panel's own Phone field: every notify *entity* (a
+    device's own Companion App registration, dispatched via notify.
+    send_message) plus every legacy notify *service* (a YAML `notify: -
+    platform: group`/any other BaseNotificationService-based target, which
+    never shows up as an entity at all) -- excluding send_message itself,
+    the entity-based mechanism's own name, never a real target on its own.
+    Same split, same label convention, as ha-notify-dashboard's own
+    near-identical _mirror_dismiss_options, for the same
+    mirror_dismiss_to-shaped reason: an entity selector alone can never
+    show a legacy service, so both kinds need listing here by hand."""
+    entity_options = [{"value": entity_id, "label": entity_id} for entity_id in sorted(hass.states.async_entity_ids("notify"))]
+    service_options = [
+        {"value": service, "label": f"{service} (notify group/service)"}
+        for service in sorted(hass.services.async_services().get("notify", {}))
+        if service != "send_message"
+    ]
+    connection.send_result(msg["id"], {"options": entity_options + service_options})
 
 
 @websocket_api.require_admin
@@ -1302,7 +1525,7 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
         msg["id"],
         {
             "options": options,
-            "defaults": DEFAULT_WAIT_DAYS,
+            "defaults": {**DEFAULT_WAIT_DAYS, **DEFAULT_NOTIFY_SETTINGS, CONF_NOTIFY_TARGETS: DEFAULT_NOTIFY_TARGETS},
         },
     )
 
@@ -1356,6 +1579,13 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
                     vol.Required(time_key): vol.Any("", vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$"))
                     for _, time_key in WEEKDAY_READY_OPTION_KEYS
                 },
+                # 10 generated entries (2 channels x 5 categories, see
+                # const.py's own DEFAULT_NOTIFY_SETTINGS), same "generated
+                # from the dict of keys" convention as the weekday entries
+                # above rather than 10 separately imported CONF_NOTIFY_*
+                # names.
+                **{vol.Required(key): bool for key in DEFAULT_NOTIFY_SETTINGS},
+                vol.Required(CONF_NOTIFY_TARGETS): [str],
             },
             extra=vol.REMOVE_EXTRA,
         )
@@ -1820,6 +2050,8 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_github_release_notes)
     websocket_api.async_register_command(hass, _handle_blog_announcement)
     websocket_api.async_register_command(hass, _handle_spook_blueprint_source)
+    websocket_api.async_register_command(hass, _handle_notifications_blueprint_usage)
+    websocket_api.async_register_command(hass, _handle_notify_target_options)
     websocket_api.async_register_command(hass, _handle_device_identity)
     websocket_api.async_register_command(hass, _handle_install_log)
     websocket_api.async_register_command(hass, _handle_cancel_pending_install)
