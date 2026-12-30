@@ -99,8 +99,9 @@ def get_entry(hass: HomeAssistant) -> UpdateManagerConfigEntry | None:
 
 def get_data(hass: HomeAssistant) -> UpdateManagerData | None:
     """entry.runtime_data for the one entry above, or None before setup has
-    run -- runtime_data itself defaults to None until async_setup_entry
-    assigns it, so this already reads exactly like the old
-    hass.data.get(DOMAIN) it replaces, no extra None-check needed here."""
+    run. Uses getattr because ConfigEntry.runtime_data is not defined until
+    async_setup_entry assigns it (accessing it earlier raises
+    AttributeError, e.g. from a retroactive-install task fired during
+    coordinator.async_start())."""
     entry = get_entry(hass)
-    return entry.runtime_data if entry else None
+    return getattr(entry, "runtime_data", None) if entry else None
