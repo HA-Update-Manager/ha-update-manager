@@ -40,6 +40,39 @@ def _strip_v_prefix(version: str) -> str:
     return re.sub(r"^[vV]", "", version, count=1)
 
 
+# Wrapper firmware projects known to embed another project's firmware
+# wholesale, confirmed case by case (not a general name-matching heuristic):
+# QuinLED-Firmware's own release notes just say "WLED vX.Y.Z release for
+# QuinLED boards", with no link at all to Aircoookie/WLED's own, far more
+# detailed release notes for that same tag -- direct user feedback,
+# 2026-12-26. Keyed by this entity's own (owner, repo), lowercase, so this
+# can never fire for some other, unrelated repo that happens to mention
+# "WLED" in passing; only ever a fallback once the link-based scan above
+# finds nothing at all (a real link, if one existed, would always be a
+# stronger, more specific signal than a bare name).
+_KNOWN_WRAPPED_UPSTREAM: dict[tuple[str, str], tuple[str, str]] = {
+    ("intermittech", "quinled-firmware"): ("Aircoookie", "WLED"),
+}
+
+
+def _find_known_wrapped_upstream(notes: str, own_owner: str | None, own_repo: str | None) -> EmbeddedUpstreamRelease | None:
+    if not own_owner or not own_repo:
+        return None
+    upstream = _KNOWN_WRAPPED_UPSTREAM.get((own_owner.lower(), own_repo.lower()))
+    if upstream is None:
+        return None
+    owner, repo = upstream
+    # Still requires the upstream project's own bare name to actually
+    # appear in this particular release's own notes, as cheap insurance
+    # against a future release from this same wrapper repo that, for
+    # whatever reason, isn't really a rebuild of the upstream project at
+    # that version (a QuinLED-Firmware-side-only hotfix release, say) --
+    # not because the mapping above is itself in doubt.
+    if not re.search(rf"\b{re.escape(repo)}\b", notes, re.IGNORECASE):
+        return None
+    return EmbeddedUpstreamRelease(owner=owner, repo=repo, tag=None)
+
+
 def find_embedded_upstream_release(
     notes: str | None, own_owner: str | None, own_repo: str | None, from_version: str | None
 ) -> EmbeddedUpstreamRelease | None:
@@ -99,6 +132,15 @@ def find_embedded_upstream_release(
         # isn't a real tag at all -- treated the same as no tag.
         normalized_tag = tag if tag and tag.lower() != "latest" else None
         seen.setdefault(key, EmbeddedUpstreamRelease(owner=owner, repo=repo, tag=normalized_tag))
+    if not seen:
+        # No link-based candidate at all, not even an ambiguous one --
+        # only here does the curated wrapper-repo fallback above get a
+        # chance, never when the scan above found something (even
+        # something ambiguous): a real link is always a stronger signal
+        # than a bare name, and an already-ambiguous result shouldn't get
+        # a third guess stacked on top of the two it already couldn't
+        # choose between.
+        return _find_known_wrapped_upstream(notes, own_owner, own_repo)
     if len(seen) != 1:
         return None
     return next(iter(seen.values()))

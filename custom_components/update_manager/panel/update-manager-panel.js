@@ -3077,6 +3077,38 @@ function _findSelfReferenceRepo(notes, fromVersion) {
 // by the get_release_notes service -- keep both in sync by hand whenever
 // either changes; that Python module's own tests cover the confirmed real
 // cases referenced throughout this comment.
+// Wrapper firmware projects known to embed another project's firmware
+// wholesale, confirmed case by case (not a general name-matching
+// heuristic): QuinLED-Firmware's own release notes just say "WLED
+// vX.Y.Z release for QuinLED boards", with no link at all to
+// Aircoookie/WLED's own, far more detailed release notes for that same
+// tag -- direct user feedback, 2026-12-26. Keyed by this entity's own
+// (owner, repo), lowercase, so this can never fire for some other,
+// unrelated repo that happens to mention "WLED" in passing; only ever a
+// fallback once the link-based scan below finds nothing at all (a real
+// link, if one existed, would always be a stronger, more specific signal
+// than a bare name). Mirrored, not shared, in custom_components/
+// update_manager/embedded_upstream_release.py's own
+// _KNOWN_WRAPPED_UPSTREAM -- keep both in sync by hand, same as the rest
+// of this function.
+const _KNOWN_WRAPPED_UPSTREAM = {
+  "intermittech/quinled-firmware": { owner: "Aircoookie", repo: "WLED" },
+};
+
+function _findKnownWrappedUpstream(notes, ownOwner, ownRepo) {
+  if (!ownOwner || !ownRepo) return null;
+  const upstream = _KNOWN_WRAPPED_UPSTREAM[`${ownOwner.toLowerCase()}/${ownRepo.toLowerCase()}`];
+  if (!upstream) return null;
+  // Still requires the upstream project's own bare name to actually
+  // appear in this particular release's own notes, as cheap insurance
+  // against a future release from this same wrapper repo that, for
+  // whatever reason, isn't really a rebuild of the upstream project at
+  // that version -- not because the mapping above is itself in doubt.
+  const nameRe = new RegExp(`\\b${upstream.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+  if (!nameRe.test(notes)) return null;
+  return { owner: upstream.owner, repo: upstream.repo, tag: null };
+}
+
 function _findEmbeddedUpstreamRelease(notes, ownOwner, ownRepo, fromVersion) {
   if (!notes) return null;
   const linkRe = /https?:\/\/[^\s)]+/g;
@@ -3132,6 +3164,15 @@ function _findEmbeddedUpstreamRelease(notes, ownOwner, ownRepo, fromVersion) {
     // fallback kicks in instead.
     const normalizedTag = tag && tag.toLowerCase() !== "latest" ? tag : null;
     if (!seen.has(key)) seen.set(key, { owner, repo, tag: normalizedTag });
+  }
+  if (seen.size === 0) {
+    // No link-based candidate at all, not even an ambiguous one -- only
+    // here does the curated wrapper-repo fallback above get a chance,
+    // never when the scan above found something (even something
+    // ambiguous): a real link is always a stronger signal than a bare
+    // name, and an already-ambiguous result shouldn't get a third guess
+    // stacked on top of the two it already couldn't choose between.
+    return _findKnownWrappedUpstream(notes, ownOwner, ownRepo);
   }
   if (seen.size !== 1) return null;
   return seen.values().next().value;
