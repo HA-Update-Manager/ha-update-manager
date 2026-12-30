@@ -7843,6 +7843,13 @@ class UpdateManagerPanel extends HTMLElement {
       onDeviceIdentityResolved(resolvedIdentity);
     });
     let marketplaceInfo = null;
+    // null until known, see maybeShowMarketplaceDownloads's own comment
+    // right below -- direct user feedback, 2026-12-27: once a GitHub
+    // account is linked, the per-version download counts embedded in the
+    // notes themselves (websocket_api.py's own _release_meta_line) take
+    // over, so this repo-wide Marketplace figure is a linked account's own
+    // less precise duplicate, not an addition to show alongside it.
+    let githubLinked = null;
     // Both assigned later, once the menu/release-notes section below is
     // built, and read by the resolve callback right below, which only
     // runs later still (after this whole synchronous dialog build has
@@ -7871,6 +7878,18 @@ class UpdateManagerPanel extends HTMLElement {
     if (repoLinks.configuration && repoLinks.configuration.marketplace) {
       const parsedForInfo = _parseGithubReleaseUrl(releaseUrlForRepo);
       if (parsedForInfo) {
+        // Shared by both async resolutions below (marketplaceInfo and
+        // githubLinked race each other; either can settle last) -- only
+        // actually applies the pill once both are in: a linked account
+        // suppresses it entirely (see githubLinked's own comment above),
+        // so showing it the instant marketplaceInfo alone resolves, then
+        // having to hide it again a moment later once githubLinked
+        // catches up, would read as the count flickering in and out for
+        // no reason.
+        const maybeShowMarketplaceDownloads = () => {
+          if (githubLinked !== false || !marketplaceInfo || !liveReleaseNotesHeading || toVersionIsPrerelease) return;
+          _applyReleaseNotesDownloads(liveReleaseNotesHeading, marketplaceInfo.downloads);
+        };
         marketplaceInfo = _resolveMarketplaceInfo(this._hass, parsedForInfo.owner, parsedForInfo.repo, (result) => {
           // A full _openDetailDialog re-render used to sit here, firing
           // whenever the Marketplace fetch resolved while the dialog was
@@ -7886,8 +7905,18 @@ class UpdateManagerPanel extends HTMLElement {
             while (issuesMenuItemEl.lastChild !== issuesMenuItemEl.firstChild) issuesMenuItemEl.removeChild(issuesMenuItemEl.lastChild);
             issuesMenuItemEl.append(tr.dialog_menu_issue_tracker_count(result.issues));
           }
-          if (liveReleaseNotesHeading && !toVersionIsPrerelease) _applyReleaseNotesDownloads(liveReleaseNotesHeading, result.downloads);
+          maybeShowMarketplaceDownloads();
         });
+        const onLinkStatusSettled = (status) => {
+          if (isDialogStale()) return;
+          // A failed fetch (status undefined, the .catch below) must not
+          // permanently hide this pill -- fails open to "not linked",
+          // today's own behavior before this check existed, rather than
+          // a transient network blip silently suppressing it forever.
+          githubLinked = !!status && status.status === "linked";
+          maybeShowMarketplaceDownloads();
+        };
+        this._hass.callWS({ type: "update_manager/github_link_status" }).then(onLinkStatusSettled, () => onLinkStatusSettled(undefined));
       }
     }
 
@@ -8480,7 +8509,16 @@ class UpdateManagerPanel extends HTMLElement {
           u.installed_version_display,
           u.latest_version_display,
           linkUrl,
-          !toVersionIsPrerelease && marketplaceInfo && marketplaceInfo.downloads,
+          // githubLinked === false, not just truthy marketplaceInfo --
+          // see maybeShowMarketplaceDownloads's own comment above: a
+          // linked account suppresses this pill in favor of the
+          // per-version counts embedded in the notes themselves. Almost
+          // always still null at this exact synchronous point either way
+          // (the fetch above hasn't resolved yet), same as marketplaceInfo
+          // itself usually is here -- that async callback's own
+          // maybeShowMarketplaceDownloads call is what actually applies
+          // this once both are genuinely known.
+          !toVersionIsPrerelease && githubLinked === false && marketplaceInfo && marketplaceInfo.downloads,
           timelineImmediatelyAboveReleaseNotes
         );
       };

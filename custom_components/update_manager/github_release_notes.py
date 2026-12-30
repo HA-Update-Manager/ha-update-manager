@@ -17,6 +17,7 @@ prefix.
 """
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 from .hacs_identity import _RELEASE_URL_RE
@@ -210,8 +211,62 @@ def compile_release_range(
     selected = select_release_range(releases, from_version, target_tag)
     if selected is None:
         return None
-    sections = [f"## {release.get('tag_name')}\n\n{release.get('body')}" for release in selected if release.get("body")]
+    sections = [
+        f"## {release.get('tag_name')}{_release_date_line(release.get('published_at'))}\n\n{release.get('body')}"
+        for release in selected
+        if release.get("body")
+    ]
     return "\n\n".join(sections) if sections else None
+
+
+def _release_date_line(published_at: str | None) -> str:
+    """Same "<br><small>{date}</small>" treatment as websocket_api.py's own
+    identically-named helper (issue #37) -- not imported from there since
+    that one calls dt_util.as_local, requiring a running hass this module's
+    own docstring deliberately has none of. A plain UTC date instead of a
+    localized one: a release's own calendar date almost never shifts across
+    a timezone this small a difference could matter for, and there's no
+    hass instance here to ask what the right local timezone even is. <br>
+    (not a blank line before <small>) keeps the date inside the same
+    heading element as the version itself -- a real paragraph break here
+    left visible whitespace between them, direct user feedback once seen
+    live."""
+    if not published_at:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    return f"<br><small>{parsed.strftime('%d-%m-%Y')}</small>"
+
+
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def release_meta_sentence(released_on: date | None, downloads: int | None) -> str:
+    """One running sentence combining a release's date and download count,
+    e.g. "Released on 7 December 2026 and downloaded 1,234 times." -- direct
+    user feedback: the earlier "07-12-2026  ↓ 1234" read as two loose
+    fragments. Always English, also direct user feedback. Either half is
+    dropped when its data is missing, the whole sentence ("") when both
+    are. A count of 0 counts as missing: a release with no assets at all
+    sums to 0 too, and "downloaded 0 times" would misstate it (same rule as
+    the panel's own _applyReleaseNotesDownloads). Month spelled out by hand rather than strftime("%B"), which follows
+    the host's own locale and could come out in another language."""
+    date_text = f"{released_on.day} {_MONTHS[released_on.month - 1]} {released_on.year}" if released_on else None
+    count_text = None
+    if downloads:
+        count_text = "once" if downloads == 1 else f"{downloads:,} times"
+    if date_text and count_text:
+        return f"Released on {date_text} and downloaded {count_text}."
+    if date_text:
+        return f"Released on {date_text}."
+    if count_text:
+        return f"Downloaded {count_text}."
+    return ""
 
 
 def find_release_by_version(releases: list[dict[str, Any]], version: str) -> dict[str, Any] | None:

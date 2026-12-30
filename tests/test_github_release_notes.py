@@ -74,6 +74,19 @@ class TestCompileReleaseRange:
         result = github_release_notes.compile_release_range(releases, from_version="1.0.0", target_tag="v3.0.0")
         assert result == "## v3.0.0\n\nthird\n\n## v2.0.0\n\nsecond"
 
+    def test_published_at_shown_as_a_small_line_under_the_heading(self):
+        releases = [
+            {"tag_name": "v3.0.0", "body": "third", "published_at": "2026-12-07T15:30:00Z"},
+            {"tag_name": "v2.0.0", "body": "second"},
+        ]
+        result = github_release_notes.compile_release_range(releases, from_version="1.0.0", target_tag="v3.0.0")
+        assert result == "## v3.0.0<br><small>07-12-2026</small>\n\nthird\n\n## v2.0.0\n\nsecond"
+
+    def test_unparseable_published_at_leaves_heading_unchanged(self):
+        releases = [{"tag_name": "v1.0.0", "body": "first", "published_at": "not-a-date"}]
+        result = github_release_notes.compile_release_range(releases, from_version="0.1.0", target_tag="v1.0.0")
+        assert result == "## v1.0.0\n\nfirst"
+
     def test_target_tag_not_found_returns_none(self):
         releases = [{"tag_name": "v1.0.0", "body": "first"}]
         assert github_release_notes.compile_release_range(releases, from_version="0.1.0", target_tag="v9.9.9") is None
@@ -250,3 +263,33 @@ class TestCalendarDotZeroVersionsBetween:
 
     def test_non_calendar_to_version_returns_empty(self):
         assert github_release_notes.calendar_dot_zero_versions_between("2026.11.3", "v1.2.3") == []
+
+
+class TestReleaseMetaSentence:
+    def test_date_and_downloads_combined(self):
+        from datetime import date
+
+        result = github_release_notes.release_meta_sentence(date(2026, 12, 7), 1234)
+        assert result == "Released on 7 December 2026 and downloaded 1,234 times."
+
+    def test_single_download_reads_once(self):
+        from datetime import date
+
+        result = github_release_notes.release_meta_sentence(date(2026, 1, 15), 1)
+        assert result == "Released on 15 January 2026 and downloaded once."
+
+    def test_date_only(self):
+        from datetime import date
+
+        assert github_release_notes.release_meta_sentence(date(2026, 5, 1), None) == "Released on 1 May 2026."
+
+    def test_downloads_only(self):
+        assert github_release_notes.release_meta_sentence(None, 42) == "Downloaded 42 times."
+
+    def test_zero_downloads_left_out(self):
+        from datetime import date
+
+        assert github_release_notes.release_meta_sentence(date(2026, 5, 1), 0) == "Released on 1 May 2026."
+
+    def test_nothing_known_gives_empty_string(self):
+        assert github_release_notes.release_meta_sentence(None, None) == ""

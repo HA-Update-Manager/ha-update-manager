@@ -76,6 +76,7 @@ from .github_release_notes import (
     calendar_dot_zero_versions_between,
     find_release_by_version,
     parse_release_url,
+    release_meta_sentence,
     select_release_range,
 )
 from .hacs_identity import ResolvedIdentity, corrected_release_url
@@ -571,7 +572,13 @@ async def async_fetch_github_release_notes(
                             sections = await _gather_capped(
                                 selected,
                                 lambda release: _async_blog_aware_section(
-                                    hass, owner, repo, release.get("tag_name", ""), release.get("body")
+                                    hass,
+                                    owner,
+                                    repo,
+                                    release.get("tag_name", ""),
+                                    release.get("body"),
+                                    release.get("published_at"),
+                                    _release_asset_downloads(release) if access_token else None,
                                 ),
                             )
                             sections = [s for s in sections if s]
@@ -585,7 +592,7 @@ async def async_fetch_github_release_notes(
                     # or its own compile attempt above found nothing usable.
                     if matched is not None:
                         owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(
-                            hass, owner, repo, matched, tag, corrected_url
+                            hass, owner, repo, matched, tag, corrected_url, access_token
                         )
                         return (owner_, repo_, notes_, corrected_url_, bool(from_version))
         except Exception:
@@ -609,7 +616,7 @@ async def async_fetch_github_release_notes(
     # as the matched-release path above, for the same reason -- this is
     # reached whenever from_version/to_version were both absent, or the
     # listing fetch above failed.
-    owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(hass, owner, repo, data, tag, None)
+    owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(hass, owner, repo, data, tag, None, access_token)
     return (owner_, repo_, notes_, corrected_url_, bool(from_version))
 
 
@@ -633,15 +640,30 @@ async def _gather_capped(items: Iterable[_T], fn: Callable[[_T], Awaitable[_R]])
 
 
 async def _async_single_release_result(
-    hass: HomeAssistant, owner: str, repo: str, release: dict[str, Any], tag: str, corrected_url: str | None
+    hass: HomeAssistant,
+    owner: str,
+    repo: str,
+    release: dict[str, Any],
+    tag: str,
+    corrected_url: str | None,
+    access_token: str | None,
 ) -> tuple[str, str, str | None, str | None]:
     """(owner, repo, notes, corrected_url) for a single already-fetched release dict -- shared by
     async_fetch_github_release_notes's own matched-release path and its single-tag fallback, which
     both used to build this same tuple independently. Stays a 4-tuple, unlike its own caller's 5-tuple
     (see that function's own degraded comment) -- whether a single release is a degraded answer or
     the genuinely correct one depends on whether from_version was ever given at all, something this
-    narrower helper has no reason to know about."""
-    notes = await _async_blog_aware_section(hass, owner, repo, release.get("tag_name", tag), release.get("body"))
+    narrower helper has no reason to know about.
+
+    access_token only ever decides whether a download count is computed at
+    all (_release_asset_downloads, direct user feedback, 2026-12-27) -- not
+    whether this whole fetch happens, see async_fetch_github_release_notes's
+    own "nice-to-have enrichment" comment for why an unlinked instance still
+    gets everything else here."""
+    downloads = _release_asset_downloads(release) if access_token else None
+    notes = await _async_blog_aware_section(
+        hass, owner, repo, release.get("tag_name", tag), release.get("body"), release.get("published_at"), downloads
+    )
     return (owner, repo, notes, corrected_url)
 
 
@@ -718,7 +740,103 @@ async def _async_ensure_releases_present(
     return result
 
 
-async def _async_blog_aware_section(hass: HomeAssistant, owner: str, repo: str, tag_name: str, body: str | None) -> str | None:
+
+
+def _release_asset_downloads(release: dict[str, Any]) -> int:
+    """Summed across every asset GitHub lists for this one release --
+    confirmed against HACS' own real source (repositories/base.py's own
+    common_update_data: `self.data.downloads = target_asset.download_count`
+    for whichever single asset its own _find_target_asset picks) that this
+    is a single release's own download count, not some repo-wide lifetime
+    total a naive reading of "Marketplace's download count" might assume.
+    HACS itself narrows to one specific asset by filename; summing every
+    asset here instead avoids having to guess which one, among releases
+    this project has never needed to special-case a particular filename
+    for."""
+    return sum(asset.get("download_count", 0) for asset in release.get("assets") or [])
+
+
+def _release_meta_line(published_at: str | None, downloads: int | None) -> str:
+    """"<div><font color="gray" size="1">...</font></div>" as its own block,
+    placed right after the "## {tag_name}" heading (the heading itself stays
+    unchanged) -- issue #37. It sat before the heading for a while, which the
+    changelog trim then cut off, see _async_blog_aware_section.
+
+    A <div>, not a plain paragraph (a blank line in the markdown, or
+    none -- an ATX heading always ends its own line regardless, so both
+    produce the same two separate blocks): a <div> carries no default top
+    margin of its own in every browser's own UA stylesheet, unlike <p>, so
+    there's nothing of this div's own to collapse against an adjacent
+    heading's own margin -- the closest this can get to "no gap" while still
+    being a separate block. Nesting it *inside* the heading via <br> instead,
+    tried first, removed the gap completely but made it inherit the
+    heading's own bold weight and large size, with no non-CSS way to undo
+    either -- confirmed live, 2026-12-27/28. Placed before the heading
+    instead of after, tried next: this only has a chance of helping the gap
+    above the meta line itself (if ha-markdown's own container resets a
+    first child's own top margin, unconfirmed), not the gap between the meta
+    line and the heading, nor the heading's own normal gap to the body below
+    it -- confirmed live, 2026-12-28, that a plain gap-after-heading
+    placement didn't reduce anything, gap stayed on both sides of the meta
+    line regardless of tag. Neither position can zero every gap while also
+    keeping the text itself small and non-bold -- this is the ceiling, not a
+    bug.
+
+    The text itself is one running sentence (release_meta_sentence, e.g.
+    "Released on 7 December 2026 and downloaded 1,234 times.") rather than
+    the earlier "07-12-2026  ↓ 1234" pair of fragments -- direct user
+    feedback. Writing it out also sidesteps the icon problem entirely: an
+    <ha-svg-icon> rendered oversized here (fixed default size, no style
+    attribute survives the sanitizer, confirmed live 2026-12-27) and a
+    colorful emoji clashed with the muted grey.
+
+    <font size="1">, not <small>: kept even now that this line is its own
+    block rather than nested inside the heading (where <small>'s own
+    *relative* "smaller" shrink, ~80% of its parent, was the actual problem
+    -- 80% of a heading-sized parent is still large), simply to not
+    reintroduce a second font-sizing mechanism for no reason; the legacy
+    HTML font `size` attribute (1-7, 3 is a document's own normal/default).
+    size 1 (~10px, x-small) is the smallest this attribute goes, and with
+    no style attribute surviving the sanitizer, the smallest this line can
+    get at all -- direct user feedback, 2026-12-30, asked for exactly that
+    (it used to be size 2, ~13px, matching the old Marketplace pill).
+
+    <font color="gray"> is the one exception to "no style/class attribute
+    survives" -- confirmed against the `xss` library's own default.js that
+    `font` is still whitelisted with a literal, non-CSS `color` attribute,
+    direct user feedback once asked whether color was really impossible. A
+    literal "gray" instead of var(--secondary-text-color): the HTML color
+    attribute predates CSS custom properties and can't resolve one, but a
+    plain mid-gray reads fine against both HA's light and dark themes.
+
+    downloads is only ever computed by a caller that itself decided to
+    (_release_asset_downloads, gated on a linked GitHub account -- direct
+    user feedback, 2026-12-27: an unlinked instance keeps today's own
+    Marketplace-sourced pill above the notes instead, so this per-version
+    figure would otherwise just be a second, less precise copy of the
+    exact same number for whichever version happens to be the latest).
+    None here is indistinguishable from "not linked" and from "linked, but
+    GitHub simply listed no assets for this release" -- both mean the same
+    thing to a reader (nothing to show), so this doesn't need to
+    distinguish them. Either half, or the whole line, is simply omitted
+    when its own data is missing/unparseable. The date is converted to the
+    instance's own local timezone first, so a release published late in the
+    evening UTC doesn't show as the next day."""
+    parsed = dt_util.parse_datetime(published_at) if published_at else None
+    released_on = dt_util.as_local(parsed).date() if parsed is not None else None
+    sentence = release_meta_sentence(released_on, downloads)
+    return f'<div><font color="gray" size="1">{sentence}</font></div>' if sentence else ""
+
+
+async def _async_blog_aware_section(
+    hass: HomeAssistant,
+    owner: str,
+    repo: str,
+    tag_name: str,
+    body: str | None,
+    published_at: str | None = None,
+    downloads: int | None = None,
+) -> str | None:
     """"## {tag_name}\n\n{body}", except for a project whose own monthly .0
     releases are better explained by its own release-announcement blog than
     by GitHub's raw PR-list body -- home-assistant/core (async_fetch_core_
@@ -746,7 +864,18 @@ async def _async_blog_aware_section(hass: HomeAssistant, owner: str, repo: str, 
         announcement = await fetch_announcement(hass, tag_name)
         if announcement and announcement.get("intro"):
             body = announcement["intro"]
-    return f"## {tag_name}\n\n{body}" if body else None
+    if not body:
+        return None
+    # Right after the heading, not before it: the panel's own
+    # _trimChangelogToVersion (and changelog_trim.py's mirror) cuts from
+    # toVersion's heading onward, so a line placed *above* a heading was
+    # always cut off for the newest version, and in a multi-version jump
+    # each line ended up at the bottom of the previous version's section
+    # instead -- found live, 2026-12-30, the line had vanished completely.
+    # Below the heading it belongs to its own section and survives any trim;
+    # the gap around it is the same either way (see _release_meta_line).
+    meta = _release_meta_line(published_at, downloads)
+    return f"## {tag_name}\n\n{meta}\n\n{body}" if meta else f"## {tag_name}\n\n{body}"
 
 
 @websocket_api.require_admin
