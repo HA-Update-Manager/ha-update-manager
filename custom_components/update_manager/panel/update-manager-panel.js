@@ -3551,7 +3551,7 @@ class UpdateManagerPanel extends HTMLElement {
     // very first thing HA's panel resolver calls, in no guaranteed order.
     this._translations = null;
     // See _openEntityFromDeepLink's own comment.
-    this._pendingDeepLinkEntityId = null;
+    this._pendingDeepLink = null;
     this._initialLoadDone = false;
     this._translationsReady = _translationsPromise.then((t) => {
       this._translations = t;
@@ -3682,13 +3682,11 @@ class UpdateManagerPanel extends HTMLElement {
   // it there. The param is always stripped once seen, even on a tab this
   // doesn't open a dialog for (found by review: returning early on tab
   // before ever touching the URL left it stuck in the address bar
-  // indefinitely for a History-tab link, below). Updates only opens a
-  // dialog, not History: a History entry needs its own install-log entry
-  // resolved first (which version, which attempt), not just an entity_id
-  // -- out of scope here, the link still lands on the right tab either
-  // way.
+  // indefinitely). A History link resolves its own install-log entry
+  // first (see _openPendingDeepLink), since an entity_id alone doesn't say
+  // which install to show.
   //
-  // Not opened right away, only remembered (this._pendingDeepLinkEntityId)
+  // Not opened right away, only remembered (this._pendingDeepLink)
   // until _openPendingDeepLink below finds everything the dialog needs
   // actually ready -- found live, 2026-12-30: tapping a notification with
   // the app closed showed a blank screen. On a cold start set route runs
@@ -3699,11 +3697,13 @@ class UpdateManagerPanel extends HTMLElement {
     const params = new URLSearchParams(window.location.search);
     const entityId = params.get("entity_id");
     if (!entityId) return;
+    const toVersion = params.get("to_version");
     params.delete("entity_id");
+    params.delete("to_version");
     const search = params.toString();
     history.replaceState(null, "", window.location.pathname + (search ? `?${search}` : ""));
-    if (this._tab !== "updates") return;
-    this._pendingDeepLinkEntityId = entityId;
+    if (this._tab !== "updates" && this._tab !== "history") return;
+    this._pendingDeepLink = { tab: this._tab, entityId, toVersion };
     this._openPendingDeepLink();
   }
 
@@ -3711,12 +3711,26 @@ class UpdateManagerPanel extends HTMLElement {
   // already loaded: opens immediately) and the end of _initialLoad (a cold
   // start: opens once the first load has finished). Whichever runs once
   // everything is ready opens it, exactly once.
+  //
+  // A History link (an "installed" notification) opens that entity's
+  // newest install-log entry, matching to_version when the link carries
+  // one -- direct user feedback, 2026-12-30: it used to land on the right
+  // tab without opening anything. Nothing opens if no such entry is in
+  // the loaded page; the tab itself is still right.
   _openPendingDeepLink() {
-    const entityId = this._pendingDeepLinkEntityId;
-    if (!entityId || !this._initialLoadDone || !this._translations || !this._dialogEl) return;
-    this._pendingDeepLinkEntityId = null;
-    if (this._tab !== "updates") return;
-    this._openDetailDialog(entityId);
+    const link = this._pendingDeepLink;
+    if (!link || !this._initialLoadDone || !this._translations || !this._dialogEl) return;
+    this._pendingDeepLink = null;
+    if (this._tab !== link.tab) return;
+    if (link.tab === "updates") {
+      this._openDetailDialog(link.entityId);
+      return;
+    }
+    const entries = (this._installLog || []).filter((e) => e.entity_id === link.entityId);
+    const entry =
+      (link.toVersion && entries.find((e) => e.to_version === link.toVersion || e.to_version_display === link.toVersion)) ||
+      entries[0];
+    if (entry) this._openDetailDialog(entry.entity_id, entry);
   }
 
   // Only ever read for its own config.integration_version (see panel.py's

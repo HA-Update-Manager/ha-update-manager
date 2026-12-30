@@ -48,6 +48,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from urllib.parse import urlencode
 
 from homeassistant.components.logbook import async_log_entry
 from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
@@ -218,12 +219,18 @@ class NotificationDispatcher:
     def _phone_enabled(self, category: str) -> bool:
         return bool(self._notify_settings.get(_PHONE_TOGGLE_KEY[category], True))
 
-    def _phone_url(self, category: str, entity_id: str) -> str:
-        tab = "history" if category == "installed" else "updates"
-        return f"/update-manager/{tab}?entity_id={entity_id}"
+    def _phone_url(self, category: str, entity_id: str, to_version: str = "") -> str:
+        # "installed" links to History, which needs to know *which* install
+        # to open (an entity can have several entries), so it also carries
+        # the version that was just installed; the panel then opens the
+        # newest History entry for that entity and version.
+        if category == "installed":
+            query = urlencode({"entity_id": entity_id, **({"to_version": to_version} if to_version else {})})
+            return f"/update-manager/history?{query}"
+        return f"/update-manager/updates?{urlencode({'entity_id': entity_id})}"
 
-    def _phone_data(self, category: str, entity_id: str, tag: str) -> dict:
-        url = self._phone_url(category, entity_id)
+    def _phone_data(self, category: str, entity_id: str, tag: str, to_version: str = "") -> dict:
+        url = self._phone_url(category, entity_id, to_version)
         data: dict = {
             "tag": tag,
             "group": phone_group(category),
@@ -285,7 +292,7 @@ class NotificationDispatcher:
         title = phone_title(category, language)
         message = phone_message(category, language, name=name, **kwargs)
         tag = phone_tag(entity_id)
-        data = self._phone_data(category, entity_id, tag)
+        data = self._phone_data(category, entity_id, tag, kwargs.get("to_version", ""))
         self.hass.async_create_task(self._async_dispatch_send(title, message, data))
 
     @callback
