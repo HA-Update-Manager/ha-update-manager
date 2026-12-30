@@ -6284,7 +6284,7 @@ class UpdateManagerPanel extends HTMLElement {
     // report dialog was still open) may have already detached.
     nudgeBody.className = "vote-nudge-body";
     nudgeSection.appendChild(nudgeBody);
-    this._renderVoteNudgeCandidate(nudgeBody, tr, outcome.entry, outcome.counts, outcome.restartPending);
+    this._renderVoteNudgeCandidate(nudgeBody, tr, outcome.entry, outcome.counts);
     return nudgeSection;
   }
 
@@ -6381,14 +6381,19 @@ class UpdateManagerPanel extends HTMLElement {
       // budget re-querying the same ones indefinitely.
       _voteNudgeSeenEntityIds.add(entry.entity_id);
       if (jumpKey) _voteNudgeSeenJumps.add(jumpKey);
-      if (result.identifiable && !result.my_verdict && !result.own_repo) {
+      // restart_pending: installed but not running yet (HACS's own
+      // "restart required" repair issue still active), so there's nothing
+      // to rate -- left out of the nudge entirely, direct user feedback,
+      // 2026-12-30, same as any other not-yet-rateable entry. Marked seen
+      // above like the rest; a restart reloads the panel anyway.
+      if (result.identifiable && !result.my_verdict && !result.own_repo && !result.restart_pending) {
         // own_repo (direct user feedback, 2026-11-13: nudging someone to
         // vote on their own release is pointless, that vote is accepted
         // server-side -- see websocket_api.py's own
         // _handle_verdict_for_version -- but never counts toward the
         // public tally) is excluded from `found` here, already marked seen
         // just above like every other resolved outcome.
-        found.push({ entry, counts: result.verdict || { healthy_count: 0, problematic_count: 0 }, restartPending: result.restart_pending });
+        found.push({ entry, counts: result.verdict || { healthy_count: 0, problematic_count: 0 } });
       }
     }
     return found;
@@ -6440,10 +6445,10 @@ class UpdateManagerPanel extends HTMLElement {
     const container = this._contentEl?.querySelector(".vote-nudge-body");
     if (!container) return;
     if (_voteNudgePrefetched) {
-      const { entry, counts, restartPending } = _voteNudgePrefetched;
+      const { entry, counts } = _voteNudgePrefetched;
       _voteNudgePrefetched = null;
-      _voteNudgeOutcome = { type: "candidate", entry, counts, restartPending };
-      this._renderVoteNudgeCandidate(container, tr, entry, counts, restartPending);
+      _voteNudgeOutcome = { type: "candidate", entry, counts };
+      this._renderVoteNudgeCandidate(container, tr, entry, counts);
       this._scanVoteNudgeCandidates(1).then((found) => {
         if (this._tab !== "updates") return;
         _voteNudgePrefetched = found[0] || null;
@@ -6487,18 +6492,27 @@ class UpdateManagerPanel extends HTMLElement {
     }
   }
 
-  // Stands in for "Mark as healthy" while the new version isn't running yet.
-  // Links to Repairs, where HACS offers the restart behind a confirmation.
-  _buildRestartToRateButton(tr) {
-    const button = document.createElement("ha-button");
-    button.appearance = "outlined";
-    button.size = "s";
-    button.textContent = tr.community_vote_restart_first;
-    button.addEventListener("click", () => this._navigate("/config/repairs"));
-    return button;
+  // What tapping a greyed-out "Mark as healthy" does while the installed
+  // version isn't running yet (see _buildVoteControls): explain why, with
+  // a shortcut to Repairs, where HACS's own "restart required" issue
+  // offers the restart. A toast rather than a tooltip, direct user
+  // feedback, 2026-12-30: a tooltip never shows on a touchscreen. Repairs
+  // itself, not that one issue: a custom panel can't open HA's own repair
+  // dialog for a specific issue.
+  _showRestartToRateToast(tr) {
+    this.dispatchEvent(
+      new CustomEvent("hass-notification", {
+        detail: {
+          message: tr.community_vote_restart_first,
+          action: { text: tr.community_vote_restart_open_repairs, action: () => this._navigate("/config/repairs") },
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
-  _renderVoteNudgeCandidate(container, tr, entry, counts, restartPending) {
+  _renderVoteNudgeCandidate(container, tr, entry, counts) {
     container.innerHTML = "";
 
     const card = document.createElement("ha-card");
@@ -6553,7 +6567,7 @@ class UpdateManagerPanel extends HTMLElement {
         setTimeout(() => this._advanceVoteNudge(tr), 2000);
       })
     );
-    actions.appendChild(restartPending ? this._buildRestartToRateButton(tr) : healthyBtn);
+    actions.appendChild(healthyBtn);
 
     const reportBtn = document.createElement("ha-button");
     reportBtn.appearance = "filled";
@@ -10987,9 +11001,7 @@ class UpdateManagerPanel extends HTMLElement {
     const formContainer = document.createElement("div");
     formContainer.hidden = true;
 
-    if (allowHealthy && restartPending && myVerdict !== "healthy") {
-      (actionsRow || container).appendChild(this._buildRestartToRateButton(tr));
-    } else if (allowHealthy && myVerdict !== "healthy") {
+    if (allowHealthy && myVerdict !== "healthy") {
       const healthyBtn = document.createElement("ha-progress-button");
       healthyBtn.appearance = "filled";
       // Same size as the Updates tab's own vote-nudge card (_renderVoteNudgeCandidate's
@@ -11004,13 +11016,28 @@ class UpdateManagerPanel extends HTMLElement {
       // child, unlike toggleBtn's own plain ha-button below.
       healthyBtn.iconPath = verdictIcon(false);
       healthyBtn.label = tr.community_vote_healthy;
-      healthyBtn.addEventListener("click", () =>
+      // Installed but not running yet (HACS's own "restart required"
+      // repair issue still active, see websocket_api.py's own
+      // _is_restart_pending): a healthy vote would rate code that never
+      // ran. Greyed out but still tappable, not truly disabled -- direct
+      // user feedback, 2026-12-30: a disabled button swallows the tap, and
+      // the tap is what explains why (_showRestartToRateToast). The
+      // backend rejects such a vote on its own too.
+      if (restartPending) {
+        healthyBtn.classList.add("vote-restart-pending");
+        healthyBtn.setAttribute("aria-disabled", "true");
+      }
+      healthyBtn.addEventListener("click", () => {
+        if (restartPending) {
+          this._showRestartToRateToast(tr);
+          return;
+        }
         _runProgressAction(healthyBtn, async () => {
           const result = await this._submitVote({ entity_id: entityId, version, verdict: "healthy" });
           onVoted?.("healthy", null);
           showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote), "healthy");
-        })
-      );
+        });
+      });
       (actionsRow || container).appendChild(healthyBtn);
     }
 
@@ -12379,6 +12406,10 @@ class UpdateManagerPanel extends HTMLElement {
       .vote-nudge-actions ha-button {
         flex: 1;
       }
+      /* "Mark as healthy" while the installed version still needs a restart
+         (see _buildVoteControls): looks disabled, but stays tappable so the
+         tap can explain why (_showRestartToRateToast). */
+      ha-progress-button.vote-restart-pending { opacity: 0.45; }
       .vote-nudge-actions ha-progress-button.vote-nudge-icon-only,
       .vote-nudge-actions ha-button.vote-nudge-icon-only {
         --ha-space-1: 0px;
