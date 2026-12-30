@@ -293,3 +293,41 @@ class TestReleaseMetaSentence:
 
     def test_nothing_known_gives_empty_string(self):
         assert github_release_notes.release_meta_sentence(None, None) == ""
+
+
+class TestReleaseDownloadCount:
+    @staticmethod
+    def _release(*assets):
+        return {"assets": [{"name": name, "download_count": count} for name, count in assets]}
+
+    def test_card_js_wins_over_many_icon_assets(self):
+        # clock-weather-card v3.2.2, issue #37: the card plus 168 SVG icons.
+        assets = [("clock-weather-card.js", 45742)] + [(f"clear-day-{i}.svg", 45000) for i in range(168)]
+        assert github_release_notes.release_download_count(self._release(*assets), "clock-weather-card") == 45742
+
+    def test_lovelace_prefix_stripped_like_hacs(self):
+        release = self._release(("mushroom.js", 900), ("mushroom.js.map", 5))
+        assert github_release_notes.release_download_count(release, "lovelace-mushroom") == 900
+
+    def test_bundle_and_umd_variants(self):
+        assert github_release_notes.release_download_count(self._release(("card-bundle.js", 7), ("x.svg", 99)), "card") == 7
+        assert github_release_notes.release_download_count(self._release(("card.umd.js", 8), ("x.svg", 99)), "card") == 8
+
+    def test_name_match_is_case_insensitive(self):
+        assert github_release_notes.release_download_count(self._release(("My-Card.js", 3), ("a.png", 50)), "my-card") == 3
+
+    def test_single_zip_for_integration(self):
+        release = self._release(("integration.zip", 1200), ("checksums.txt", 40))
+        assert github_release_notes.release_download_count(release, "some_integration") == 1200
+
+    def test_single_unrelated_asset_gives_none(self):
+        # ViewAssist_Companion_App: its only asset is an .apk HACS never installs.
+        assert github_release_notes.release_download_count(self._release(("vaca-0.14.2.apk", 11845)), "ViewAssist_Companion_App") is None
+
+    def test_ambiguous_assets_give_none(self):
+        release = self._release(("a.js", 10), ("b.js", 20))
+        assert github_release_notes.release_download_count(release, "repo") is None
+
+    def test_no_assets_gives_none(self):
+        assert github_release_notes.release_download_count({"assets": []}, "repo") is None
+        assert github_release_notes.release_download_count({}, "repo") is None

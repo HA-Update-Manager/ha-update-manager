@@ -269,6 +269,42 @@ def release_meta_sentence(released_on: date | None, downloads: int | None) -> st
     return ""
 
 
+def release_download_count(release: dict[str, Any], repo: str) -> int | None:
+    """The download count of the one asset HACS itself would install from
+    this release, or None when that asset can't be told apart -- direct user
+    feedback on issue #37, 2026-12-30: summing every asset showed 7,412,658
+    downloads for clock-weather-card v3.2.2, whose release ships its card
+    (45,742 downloads, the real figure) plus 168 SVG icons that are each
+    fetched about as often. HACS reports one asset's count too (repositories/
+    base.py's _find_target_asset, plugin.py's update_filenames): the
+    hacs.json "filename", else for a card "{repo}.js"/"-bundle.js"/".umd.js".
+
+    Mirrors that without fetching hacs.json (a separate request per release,
+    and the whole point of this line is to reuse what's already fetched):
+    1. a card's own conventional file name, as above, "lovelace-" prefix
+       stripped the way HACS does;
+    2. else the one .zip asset, if there's exactly one (an integration's
+       zip_release).
+    Anything else gives None: no figure at all beats a misleading one. Not
+    even a release's only asset is used as-is: ViewAssist_Companion_App's
+    single asset is an Android .apk HACS never installs, and HACS itself
+    shows no count for it either. A hacs.json "filename" that matches none of these
+    therefore shows nothing, by design."""
+    assets = [a for a in (release.get("assets") or []) if isinstance(a, dict) and a.get("name")]
+    if not assets:
+        return None
+    by_name = {a["name"].lower(): a for a in assets}
+    base = repo.lower()
+    candidates = [f"{base}.js", f"{base.removeprefix('lovelace-')}.js", f"{base}-bundle.js", f"{base}.umd.js"]
+    for name in candidates:
+        if name in by_name:
+            return by_name[name].get("download_count")
+    zips = [a for a in assets if a["name"].lower().endswith(".zip")]
+    if len(zips) == 1:
+        return zips[0].get("download_count")
+    return None
+
+
 def find_release_by_version(releases: list[dict[str, Any]], version: str) -> dict[str, Any] | None:
     """The release whose own tag_name matches `version` once both are
     normalized (strip_version_prefix, same reasoning as compile_release_range

@@ -78,6 +78,7 @@ from .github_release_notes import (
     calendar_dot_zero_versions_between,
     find_release_by_version,
     parse_release_url,
+    release_download_count,
     release_meta_sentence,
     select_release_range,
 )
@@ -583,7 +584,7 @@ async def async_fetch_github_release_notes(
                                     release.get("tag_name", ""),
                                     release.get("body"),
                                     release.get("published_at"),
-                                    _release_asset_downloads(release) if access_token else None,
+                                    release_download_count(release, repo) if access_token else None,
                                 ),
                             )
                             sections = [s for s in sections if s]
@@ -661,11 +662,11 @@ async def _async_single_release_result(
     narrower helper has no reason to know about.
 
     access_token only ever decides whether a download count is computed at
-    all (_release_asset_downloads, direct user feedback, 2026-12-27) -- not
+    all (release_download_count, direct user feedback, 2026-12-27) -- not
     whether this whole fetch happens, see async_fetch_github_release_notes's
     own "nice-to-have enrichment" comment for why an unlinked instance still
     gets everything else here."""
-    downloads = _release_asset_downloads(release) if access_token else None
+    downloads = release_download_count(release, repo) if access_token else None
     notes = await _async_blog_aware_section(
         hass, owner, repo, release.get("tag_name", tag), release.get("body"), release.get("published_at"), downloads
     )
@@ -745,22 +746,6 @@ async def _async_ensure_releases_present(
     return result
 
 
-
-
-def _release_asset_downloads(release: dict[str, Any]) -> int:
-    """Summed across every asset GitHub lists for this one release --
-    confirmed against HACS' own real source (repositories/base.py's own
-    common_update_data: `self.data.downloads = target_asset.download_count`
-    for whichever single asset its own _find_target_asset picks) that this
-    is a single release's own download count, not some repo-wide lifetime
-    total a naive reading of "Marketplace's download count" might assume.
-    HACS itself narrows to one specific asset by filename; summing every
-    asset here instead avoids having to guess which one, among releases
-    this project has never needed to special-case a particular filename
-    for."""
-    return sum(asset.get("download_count", 0) for asset in release.get("assets") or [])
-
-
 def _release_meta_line(published_at: str | None, downloads: int | None) -> str:
     """"<div><font color="gray" size="1">...</font></div>" as its own block,
     placed right after the "## {tag_name}" heading (the heading itself stays
@@ -818,7 +803,7 @@ def _release_meta_line(published_at: str | None, downloads: int | None) -> str:
     plain mid-gray reads fine against both HA's light and dark themes.
 
     downloads is only ever computed by a caller that itself decided to
-    (_release_asset_downloads, gated on a linked GitHub account -- direct
+    (release_download_count, gated on a linked GitHub account -- direct
     user feedback, 2026-12-27: an unlinked instance keeps today's own
     Marketplace-sourced pill above the notes instead, so this per-version
     figure would otherwise just be a second, less precise copy of the
