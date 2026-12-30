@@ -1428,6 +1428,7 @@ function insertReleaseNotesSection(container, before, tr, notes, releaseUrl, fro
     markdown = document.createElement("ha-markdown");
     markdown.content = _decorateReleaseNotes(trimmedNotes, releaseUrl, fromVersion);
     container.insertBefore(markdown, before);
+    _tightenReleaseMetaSpacing(markdown);
   }
   const linkRow = buildReleaseUrlLinkRow(tr, linkUrl || releaseUrl);
   if (linkRow) container.insertBefore(linkRow, before);
@@ -1454,6 +1455,39 @@ function _applyReleaseNotesDownloads(heading, downloads) {
   downloadCount.appendChild(dlIcon);
   downloadCount.append(`${downloads})`);
   heading.appendChild(downloadCount);
+}
+
+// Tightens the gap between a version heading and the small grey
+// "Released on ... and downloaded ... times." line right under it
+// (websocket_api.py's own _release_meta_line) -- direct user feedback on
+// issue #37, 2026-12-30: too roomy. That gap is the browser's own default
+// h2 margin-bottom (~0.83em of a large heading), which ha-markdown exposes
+// no custom property for, and the markdown itself can't carry a style
+// attribute past HA's sanitizer. This panel creates these ha-markdown
+// elements itself, though, so it can add one rule to their own shadow
+// root: only a heading directly followed by that exact meta line is
+// touched, every other heading in the notes keeps its normal spacing. If
+// ha-markdown's internals ever change, this just stops matching and the
+// old spacing comes back; nothing breaks.
+let _releaseMetaSheet = null;
+function _tightenReleaseMetaSpacing(markdown) {
+  customElements
+    .whenDefined("ha-markdown")
+    .then(() => markdown.updateComplete)
+    .then(() => {
+      const root = markdown.shadowRoot;
+      if (!root || !("adoptedStyleSheets" in root)) return;
+      if (!_releaseMetaSheet) {
+        _releaseMetaSheet = new CSSStyleSheet();
+        _releaseMetaSheet.replaceSync(
+          ':is(h1, h2, h3, h4, h5, h6):has(+ div > font[color="gray"][size="1"]) { margin-bottom: 0.2em; }'
+        );
+      }
+      if (!root.adoptedStyleSheets.includes(_releaseMetaSheet)) {
+        root.adoptedStyleSheets = [...root.adoptedStyleSheets, _releaseMetaSheet];
+      }
+    })
+    .catch(() => {});
 }
 
 // A small, centered loading spinner shown right where release notes will
@@ -4337,6 +4371,7 @@ class UpdateManagerPanel extends HTMLElement {
     const markdown = document.createElement("ha-markdown");
     markdown.content = _decorateReleaseNotes(upstreamNotes, upstreamUrl);
     container.insertBefore(markdown, before);
+    _tightenReleaseMetaSpacing(markdown);
   }
 
   async _refresh() {

@@ -784,8 +784,11 @@ def _release_meta_line(published_at: str | None, downloads: int | None) -> str:
     it -- confirmed live, 2026-12-28, that a plain gap-after-heading
     placement didn't reduce anything, gap stayed on both sides of the meta
     line regardless of tag. Neither position can zero every gap while also
-    keeping the text itself small and non-bold -- this is the ceiling, not a
-    bug.
+    keeping the text itself small and non-bold -- this is the ceiling for
+    the markdown itself. The panel tightens the heading's own gap above
+    this line from its side instead (_tightenReleaseMetaSpacing), so keep
+    this exact <div><font color="gray" size="1"> shape: that rule matches
+    on it.
 
     The text itself is one running sentence (release_meta_sentence, e.g.
     "Released on 7 December 2026 and downloaded 1,234 times.") rather than
