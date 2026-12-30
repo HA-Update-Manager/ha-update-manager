@@ -43,6 +43,7 @@ from .const import (
     CONF_LARGE_WAIT_DAYS,
     CONF_MEDIUM_AUTO_INSTALL,
     CONF_MEDIUM_WAIT_DAYS,
+    CONF_NOTIFY_TARGETS,
     CONF_SHOW_NOT_INSTALLABLE_UPDATES,
     CONF_SHOW_SKIPPED_UPDATES,
     CONF_SMALL_AUTO_INSTALL,
@@ -50,6 +51,7 @@ from .const import (
     CONF_TRUSTED_VOTERS,
     CONF_WHITELISTED_ENTITIES,
     DEFAULT_NOTIFY_SETTINGS,
+    DEFAULT_NOTIFY_TARGETS,
     DEFAULT_WAIT_DAYS,
     DOMAIN,
     NOTIFICATIONS_BLUEPRINT_SOURCE_URL,
@@ -89,6 +91,7 @@ from .install_manager import (
     notify_settings_from_options,
 )
 from .my_votes import Verdict
+from .notify_phone import notify_targets_from_options
 from .release_notes_prefetch import _MAX_CONCURRENT_GITHUB_FETCHES
 from .runtime_data import UpdateManagerData, get_data as _get_data, get_entry as _get_entry
 from .semver import min_ha_version_required, strip_version_prefix
@@ -143,6 +146,8 @@ async def async_apply_options(hass: HomeAssistant, options: dict) -> None:
     notify_settings = notify_settings_from_options(options)
     data.install_manager.update_notify_settings(notify_settings)
     data.rollout_manager.update_notify_settings(notify_settings)
+    data.notification_dispatcher.update_notify_settings(notify_settings)
+    data.notification_dispatcher.update_notify_targets(notify_targets_from_options(options))
 
     async def _apply_staging_skip() -> None:
         await data.staging_skip_manager.async_update_enabled(options.get(CONF_HIDE_POSTPONED, True))
@@ -1017,10 +1022,47 @@ async def _handle_notifications_blueprint_usage(hass: HomeAssistant, connection:
                 continue  # A BlueprintException/None entry: a file that failed to load/validate.
             if blueprint.metadata.get("source_url") != NOTIFICATIONS_BLUEPRINT_SOURCE_URL:
                 continue
-            usage_count = len(automations_with_blueprint(hass, path))
+            # automations_with_blueprint matches on the static
+            # referenced_blueprint property alone (confirmed against
+            # home-assistant/core's own real source) -- it has no concept
+            # of enabled/disabled, so a disabled automation would
+            # otherwise still count here. Direct user feedback: once the
+            # automation is off, it can never fire again, so it's no
+            # longer a real duplicate-notification risk (the one thing
+            # this count exists to warn about, see this function's own
+            # caller) -- filtered out here, not left for the panel to
+            # second-guess.
+            usage_count = sum(1 for entity_id in automations_with_blueprint(hass, path) if hass.states.is_state(entity_id, "on"))
             list_url = f"/config/automation/dashboard?blueprint={quote(path)}"
             break
     connection.send_result(msg["id"], {"usage_count": usage_count, "list_url": list_url})
+
+
+@websocket_api.require_admin
+@websocket_api.async_response
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "update_manager/notify_target_options",
+    }
+)
+async def _handle_notify_target_options(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Populates the panel's own Phone field: every notify *entity* (a
+    device's own Companion App registration, dispatched via notify.
+    send_message) plus every legacy notify *service* (a YAML `notify: -
+    platform: group`/any other BaseNotificationService-based target, which
+    never shows up as an entity at all) -- excluding send_message itself,
+    the entity-based mechanism's own name, never a real target on its own.
+    Same split, same label convention, as ha-notify-dashboard's own
+    near-identical _mirror_dismiss_options, for the same
+    mirror_dismiss_to-shaped reason: an entity selector alone can never
+    show a legacy service, so both kinds need listing here by hand."""
+    entity_options = [{"value": entity_id, "label": entity_id} for entity_id in sorted(hass.states.async_entity_ids("notify"))]
+    service_options = [
+        {"value": service, "label": f"{service} (notify group/service)"}
+        for service in sorted(hass.services.async_services().get("notify", {}))
+        if service != "send_message"
+    ]
+    connection.send_result(msg["id"], {"options": entity_options + service_options})
 
 
 @websocket_api.require_admin
@@ -1492,7 +1534,7 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
         msg["id"],
         {
             "options": options,
-            "defaults": {**DEFAULT_WAIT_DAYS, **DEFAULT_NOTIFY_SETTINGS},
+            "defaults": {**DEFAULT_WAIT_DAYS, **DEFAULT_NOTIFY_SETTINGS, CONF_NOTIFY_TARGETS: DEFAULT_NOTIFY_TARGETS},
         },
     )
 
@@ -1552,6 +1594,7 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
                 # above rather than 10 separately imported CONF_NOTIFY_*
                 # names.
                 **{vol.Required(key): bool for key in DEFAULT_NOTIFY_SETTINGS},
+                vol.Required(CONF_NOTIFY_TARGETS): [str],
             },
             extra=vol.REMOVE_EXTRA,
         )
@@ -1998,6 +2041,7 @@ def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _handle_blog_announcement)
     websocket_api.async_register_command(hass, _handle_spook_blueprint_source)
     websocket_api.async_register_command(hass, _handle_notifications_blueprint_usage)
+    websocket_api.async_register_command(hass, _handle_notify_target_options)
     websocket_api.async_register_command(hass, _handle_device_identity)
     websocket_api.async_register_command(hass, _handle_install_log)
     websocket_api.async_register_command(hass, _handle_cancel_pending_install)

@@ -23,6 +23,7 @@ from .github_auth import GitHubAuthManager
 from .install_log import InstallLog
 from .install_manager import InstallManager
 from .my_votes import MyVotesManager
+from .notification_dispatcher import NotificationDispatcher
 from .release_notes_cache import ReleaseNotesCache
 from .rollout_manager import RolloutManager
 from .staging_skip import StagingSkipManager
@@ -42,6 +43,12 @@ class UpdateManagerData:
     my_votes_manager: MyVotesManager
     firmware_version_manager: FirmwareVersionManager
     voter_stats_manager: VoterStatsManager
+    # Settings > Notifications' Activity and Phone halves (see
+    # notification_dispatcher.py's own docstring) -- needed here so
+    # websocket_api.py's own async_apply_options can sync a settings save
+    # to it the same way it already does for install_manager/rollout_
+    # manager's own Sidebar halves.
+    notification_dispatcher: NotificationDispatcher
     # manifest.json's own version (str(Integration.version)), fetched once in
     # __init__.py's async_setup_entry -- device.py's own device_info reads
     # this for the device info page's own "Software version" (sw_version),

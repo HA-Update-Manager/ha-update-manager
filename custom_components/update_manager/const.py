@@ -233,9 +233,7 @@ DEFAULT_WAIT_DAYS: dict[str, int | bool] = {
 }
 
 # Per-category sidebar persistent notification preference (Settings >
-# Notifications dialog). Mobile app isn't here: that channel stays entirely
-# blueprint-driven (its own 4-5 toggles live in notifications.yaml's own
-# input block). Activity logging isn't configurable at all (see
+# Notifications dialog). Activity logging isn't configurable at all (see
 # notification_dispatcher.py): it's a passive, historical record with no
 # interruption, so it always happens, unconditionally, for every category.
 # "scheduled"/"manual"/"installed"/"failed"/"stuck" match the blueprint's own
@@ -248,27 +246,66 @@ CONF_NOTIFY_INSTALLED_SIDEBAR = "notify_installed_sidebar"
 CONF_NOTIFY_FAILED_SIDEBAR = "notify_failed_sidebar"
 CONF_NOTIFY_STUCK_SIDEBAR = "notify_stuck_sidebar"
 
+# Per-category Phone push notification preference, same dialog, same
+# categories, named "_phone" to match the panel's own "Phone" toggle label
+# (see CONF_NOTIFY_*_SIDEBAR's own comment on keeping one vocabulary).
+# Native replacement for the Notifications blueprint's own 5 notify_*
+# inputs, during the transition announced for around February 2027 (see
+# notification_dispatcher.py). Independent of notify_targets below: a
+# category can be on here with notify_targets still empty, which simply
+# means nothing to send to yet.
+CONF_NOTIFY_SCHEDULED_PHONE = "notify_scheduled_phone"
+CONF_NOTIFY_MANUAL_PHONE = "notify_manual_phone"
+CONF_NOTIFY_INSTALLED_PHONE = "notify_installed_phone"
+CONF_NOTIFY_FAILED_PHONE = "notify_failed_phone"
+CONF_NOTIFY_STUCK_PHONE = "notify_stuck_phone"
+
+# Who gets notified when a Phone toggle above is on: a list of notify
+# *entities* (e.g. "notify.mobile_app_iphone") or bare legacy notify
+# *service* names (e.g. "family_notifications" from a `notify: - platform:
+# group`, which has no entity at all) -- see notification_dispatcher.py's
+# own is_notify_entity for how the two are told apart and dispatched.
+# Empty by default: nobody gets a Phone push until this is filled in, no
+# matter which categories above are already on.
+CONF_NOTIFY_TARGETS = "notify_targets"
+
 # Scheduled/Failed/Stuck default to sidebar-on, matching what the existing
 # "Scheduled updates"/"Failed updates"/"Updates that didn't finish" persistent
 # notifications already did before this setting existed -- nothing changes
 # for anyone until they open this dialog themselves. Installed/Needs-manual-
 # install default to sidebar-off: neither had a persistent notification
 # before this feature, so "off" is the one choice that changes nothing for
-# an existing install.
+# an existing install. Phone defaults to on for all five, matching the
+# Notifications blueprint's own "default: true" on every one of its
+# notify_* inputs -- this is a straight native port of that existing
+# behavior, not a new design choice, so nothing changes for anyone who
+# fills in notify_targets expecting the blueprint's own defaults.
 DEFAULT_NOTIFY_SETTINGS: dict[str, bool] = {
     CONF_NOTIFY_SCHEDULED_SIDEBAR: True,
     CONF_NOTIFY_MANUAL_SIDEBAR: False,
     CONF_NOTIFY_INSTALLED_SIDEBAR: False,
     CONF_NOTIFY_FAILED_SIDEBAR: True,
     CONF_NOTIFY_STUCK_SIDEBAR: True,
+    CONF_NOTIFY_SCHEDULED_PHONE: True,
+    CONF_NOTIFY_MANUAL_PHONE: True,
+    CONF_NOTIFY_INSTALLED_PHONE: True,
+    CONF_NOTIFY_FAILED_PHONE: True,
+    CONF_NOTIFY_STUCK_PHONE: True,
 }
 
-# Must match panel/update-manager-panel.js's own
-# NOTIFICATIONS_BLUEPRINT_SOURCE_URL exactly -- websocket_api.py matches a
-# user's own saved blueprint file against this to find out whether it's the
-# one this project ships (a saved blueprint's own file path can't be
-# assumed, see that handler's own comment), and the panel's own "Import the
-# blueprint" link points my.home-assistant.io's redirect at this same URL.
+# Not part of DEFAULT_NOTIFY_SETTINGS: that dict is specifically the
+# category booleans the save-settings schema builds itself from (see
+# websocket_api.py), while this is a separate, list-valued setting read
+# with its own ad hoc default, same pattern CONF_EXCLUDED_ENTITIES/
+# CONF_WHITELISTED_ENTITIES already use for their own list-valued options.
+DEFAULT_NOTIFY_TARGETS: list[str] = []
+
+# websocket_api.py matches a user's own saved blueprint file against this
+# to find out whether it's the one this project ships (a saved blueprint's
+# own file path can't be assumed, see that handler's own comment), so the
+# panel can point at a user's existing automation using it, or (once Phone
+# support has fully replaced it, see notification_dispatcher.py's own
+# docstring) warn that it's still around.
 NOTIFICATIONS_BLUEPRINT_SOURCE_URL = (
     "https://github.com/HA-Update-Manager/ha-update-manager/blob/main/blueprints/automation/update_manager/notifications.yaml"
 )

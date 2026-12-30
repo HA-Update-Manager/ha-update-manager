@@ -441,17 +441,19 @@ export const TRANSLATIONS = {
     // and "Auto-update" (the auto-install mechanism's own details) below
     // it.
     notifications_section_title: "Notifications",
-    notifications_section_desc: "Choose what shows up in the Sidebar.",
+    notifications_section_desc: "Choose what shows up in the Sidebar and on your phone.",
     notifications_configure_button: "Configure",
-    notifications_blueprint_title: "Get push notifications on your phone",
-    notifications_blueprint_intro:
-      "Import the Update Manager: Notifications blueprint. Which kinds you get there is set inside the automation itself, separate from the switches below.",
-    notifications_blueprint_import_link: "Import blueprint",
-    notifications_blueprint_title_configured: "Push notifications are set up",
-    notifications_blueprint_intro_configured:
-      "Which kinds you get is set inside the automation itself, separate from the switches below.",
-    notifications_blueprint_edit_link: "Edit",
+    notifications_blueprint_title_migrating: "Still using the old push-notification blueprint",
+    notifications_blueprint_intro_migrating: (count) =>
+      count === 1
+        ? "You have 1 automation using it. Support for it ends around February 2027. Set up Phone below, then remove the automation, so you don't get everything twice in the meantime."
+        : `You have ${count} automations using it. Support for it ends around February 2027. Set up Phone below, then remove the automation, so you don't get everything twice in the meantime.`,
+    notifications_blueprint_edit_link: "Edit the automation",
     notifications_channel_sidebar: "Sidebar",
+    notifications_channel_phone: "Phone",
+    notifications_targets_title: "Phone",
+    notifications_targets_hint: "Who would you like to notify when a Phone toggle below is on?",
+    notifications_categories_label: "Notify me when",
     notifications_category_scheduled: "Auto-install scheduled",
     notifications_category_scheduled_desc: "An update is counting down to an automatic install.",
     notifications_category_manual: "Needs manual install",
@@ -883,17 +885,19 @@ export const TRANSLATIONS = {
     dialog_menu_issue_tracker_count: (n) => `Issues (${n})`,
     paused_banner: "Update Manager staat gepauzeerd. Niets hieronder wordt automatisch geüpdatet, aangekondigd of verborgen.",
     notifications_section_title: "Meldingen",
-    notifications_section_desc: "Kies wat er in de zijbalk verschijnt.",
+    notifications_section_desc: "Kies wat er in de zijbalk en op je telefoon verschijnt.",
     notifications_configure_button: "Instellen",
-    notifications_blueprint_title: "Pushmeldingen op je telefoon ontvangen",
-    notifications_blueprint_intro:
-      "Importeer de blueprint Update Manager: Notifications. Welke soorten je daar te horen krijgt, stel je in de automatisering zelf in, los van de schakelaars hieronder.",
-    notifications_blueprint_import_link: "Blueprint importeren",
-    notifications_blueprint_title_configured: "Pushmeldingen zijn ingesteld",
-    notifications_blueprint_intro_configured:
-      "Welke soorten je te horen krijgt, stel je in de automatisering zelf in, los van de schakelaars hieronder.",
-    notifications_blueprint_edit_link: "Bewerken",
+    notifications_blueprint_title_migrating: "Je gebruikt nog de oude blueprint voor pushmeldingen",
+    notifications_blueprint_intro_migrating: (count) =>
+      count === 1
+        ? "Je hebt 1 automatisering die hem gebruikt. Ondersteuning hiervoor stopt rond februari 2027. Stel hieronder Telefoon in, en verwijder daarna de automatisering, zodat je niet tijdelijk alles dubbel krijgt."
+        : `Je hebt ${count} automatiseringen die hem gebruiken. Ondersteuning hiervoor stopt rond februari 2027. Stel hieronder Telefoon in, en verwijder daarna de automatisering, zodat je niet tijdelijk alles dubbel krijgt.`,
+    notifications_blueprint_edit_link: "Automatisering bewerken",
     notifications_channel_sidebar: "Zijbalk",
+    notifications_channel_phone: "Telefoon",
+    notifications_targets_title: "Telefoon",
+    notifications_targets_hint: "Wie wil je laten weten als een Telefoon-schakelaar hieronder aan staat?",
+    notifications_categories_label: "Meld me wanneer",
     notifications_category_scheduled: "Auto-installatie gepland",
     notifications_category_scheduled_desc: "Een update telt af naar een automatische installatie.",
     notifications_category_manual: "Handmatige installatie nodig",

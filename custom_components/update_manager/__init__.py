@@ -36,6 +36,7 @@ from .install_log import InstallLog
 from .install_manager import InstallManager, auto_install_rules_from_options, notify_settings_from_options
 from .my_votes import MyVotesManager
 from .notification_dispatcher import NotificationDispatcher
+from .notify_phone import notify_targets_from_options
 from .panel import async_register_update_manager_panel
 from .release_notes_cache import ReleaseNotesCache
 from .release_notes_prefetch import ReleaseNotesPrefetcher
@@ -756,11 +757,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     staging_skip_manager.async_start(bool(options.get(CONF_HIDE_POSTPONED, True)))
     rollout_manager.async_start()
     release_notes_prefetcher.async_start()
-    # Settings > Notifications' own Logbook half -- the Sidebar half is
-    # already live by this point too, gated directly inside install_manager/
-    # rollout_manager (see async_apply_options below, which both of this
-    # function's own calls already route through).
-    notification_dispatcher = NotificationDispatcher(hass, coordinator, install_manager, rollout_manager)
+    # Settings > Notifications' own Activity and Phone halves -- the
+    # Sidebar half is already live by this point too, gated directly
+    # inside install_manager/rollout_manager (see async_apply_options
+    # below, which both of this function's own calls already route
+    # through). notify_settings is the same shared dict already passed to
+    # install_manager/rollout_manager above (now also carrying the 5
+    # Phone booleans, see const.py's own DEFAULT_NOTIFY_SETTINGS) --
+    # reused, not recomputed, same object all three managers read.
+    notification_dispatcher = NotificationDispatcher(
+        hass, coordinator, install_manager, rollout_manager, entry.entry_id, notify_settings, notify_targets_from_options(options)
+    )
     notification_dispatcher.async_start()
 
     # Registered right here, the moment all five managers above have
@@ -793,6 +800,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
         my_votes_manager=my_votes_manager,
         firmware_version_manager=firmware_version_manager,
         voter_stats_manager=voter_stats_manager,
+        notification_dispatcher=notification_dispatcher,
         integration_version=str(integration.version),
     )
 

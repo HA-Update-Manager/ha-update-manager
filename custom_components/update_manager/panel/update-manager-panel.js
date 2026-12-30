@@ -445,35 +445,33 @@ const NOTIFICATION_CATEGORIES = [
     labelKey: "notifications_category_scheduled",
     descKey: "notifications_category_scheduled_desc",
     sidebarKey: "notify_scheduled_sidebar",
+    phoneKey: "notify_scheduled_phone",
   },
   {
     labelKey: "notifications_category_manual",
     descKey: "notifications_category_manual_desc",
     sidebarKey: "notify_manual_sidebar",
+    phoneKey: "notify_manual_phone",
   },
   {
     labelKey: "notifications_category_installed",
     descKey: "notifications_category_installed_desc",
     sidebarKey: "notify_installed_sidebar",
+    phoneKey: "notify_installed_phone",
   },
   {
     labelKey: "notifications_category_failed",
     descKey: "notifications_category_failed_desc",
     sidebarKey: "notify_failed_sidebar",
+    phoneKey: "notify_failed_phone",
   },
   {
     labelKey: "notifications_category_stuck",
     descKey: "notifications_category_stuck_desc",
     sidebarKey: "notify_stuck_sidebar",
+    phoneKey: "notify_stuck_phone",
   },
 ];
-
-// Same URL as notifications.yaml's own blueprint.source_url -- the "My Home
-// Assistant" blueprint_import redirect accepts a plain GitHub blob URL
-// directly (confirmed against real community blueprint READMEs, all of
-// which link this exact redirect this same way).
-const NOTIFICATIONS_BLUEPRINT_SOURCE_URL =
-  "https://github.com/HA-Update-Manager/ha-update-manager/blob/main/blueprints/automation/update_manager/notifications.yaml";
 
 // Monday..Sunday, matching const.py's own WEEKDAY_READY_OPTION_KEYS order
 // (and so datetime.weekday() on the backend) -- the postponement schedule's
@@ -524,6 +522,7 @@ function knownSettingsFields() {
     "show_skipped_updates",
     "show_not_installable_updates",
     "trusted_voters",
+    "notify_targets",
   ];
   for (const size of SIZES) {
     names.push(`${size}_wait_days`, `${size}_auto_install`);
@@ -532,7 +531,7 @@ function knownSettingsFields() {
     names.push(`${day}_ready_enabled`, `${day}_ready_time`);
   }
   for (const category of NOTIFICATION_CATEGORIES) {
-    names.push(category.sidebarKey);
+    names.push(category.sidebarKey, category.phoneKey);
   }
   return names;
 }
@@ -550,7 +549,7 @@ function knownSettingsFields() {
 // time only -- not from _formData/the live widget's own state, which would
 // delete ha-input-multi's freshly-added blank row before the user can type
 // into it (found live, 2026-08-11).
-const LIST_SETTINGS_FIELDS = new Set(["excluded_entities", "whitelisted_entities", "trusted_voters"]);
+const LIST_SETTINGS_FIELDS = new Set(["excluded_entities", "whitelisted_entities", "trusted_voters", "notify_targets"]);
 
 // trusted_voters only accepts a bare GitHub username at the websocket API
 // level. This tolerates a few of the forms someone pasting a profile link
@@ -3551,6 +3550,9 @@ class UpdateManagerPanel extends HTMLElement {
     // from) since connectedCallback/set hass/set route can each be the
     // very first thing HA's panel resolver calls, in no guaranteed order.
     this._translations = null;
+    // See _openEntityFromDeepLink's own comment.
+    this._pendingDeepLinkEntityId = null;
+    this._initialLoadDone = false;
     this._translationsReady = _translationsPromise.then((t) => {
       this._translations = t;
     });
@@ -3665,6 +3667,56 @@ class UpdateManagerPanel extends HTMLElement {
     // scrolled on before), now that its content has been rebuilt above.
     const newScrollContainer = this._scrollContainer();
     if (newScrollContainer) newScrollContainer.scrollTop = this._scrollPositions[this._tab] || 0;
+    this._openEntityFromDeepLink();
+  }
+
+  // A Phone push notification's own tap target (notification_dispatcher.
+  // py's own _phone_url) links straight to a specific entity's detail
+  // dialog, not just the tab it lives on -- ?entity_id=... in the URL,
+  // read and consumed here, once, right after the tab's own content has
+  // already rendered above (the dialog needs that content's real DOM to
+  // open against). Stripped from the URL immediately after, via
+  // replaceState: left in place, the same dialog would reopen on every
+  // later navigation that happens to run set route() again (an internal
+  // tab switch, a scroll-position restore), not just the one tap that put
+  // it there. The param is always stripped once seen, even on a tab this
+  // doesn't open a dialog for (found by review: returning early on tab
+  // before ever touching the URL left it stuck in the address bar
+  // indefinitely for a History-tab link, below). Updates only opens a
+  // dialog, not History: a History entry needs its own install-log entry
+  // resolved first (which version, which attempt), not just an entity_id
+  // -- out of scope here, the link still lands on the right tab either
+  // way.
+  //
+  // Not opened right away, only remembered (this._pendingDeepLinkEntityId)
+  // until _openPendingDeepLink below finds everything the dialog needs
+  // actually ready -- found live, 2026-12-30: tapping a notification with
+  // the app closed showed a blank screen. On a cold start set route runs
+  // before translations.js and _loadAll have resolved, so the dialog build
+  // threw on a still-null _tr/_dialogEl, and the param was already gone
+  // from the URL by then, so nothing ever retried it.
+  _openEntityFromDeepLink() {
+    const params = new URLSearchParams(window.location.search);
+    const entityId = params.get("entity_id");
+    if (!entityId) return;
+    params.delete("entity_id");
+    const search = params.toString();
+    history.replaceState(null, "", window.location.pathname + (search ? `?${search}` : ""));
+    if (this._tab !== "updates") return;
+    this._pendingDeepLinkEntityId = entityId;
+    this._openPendingDeepLink();
+  }
+
+  // Called from both _openEntityFromDeepLink (a warm app, everything
+  // already loaded: opens immediately) and the end of _initialLoad (a cold
+  // start: opens once the first load has finished). Whichever runs once
+  // everything is ready opens it, exactly once.
+  _openPendingDeepLink() {
+    const entityId = this._pendingDeepLinkEntityId;
+    if (!entityId || !this._initialLoadDone || !this._translations || !this._dialogEl) return;
+    this._pendingDeepLinkEntityId = null;
+    if (this._tab !== "updates") return;
+    this._openDetailDialog(entityId);
   }
 
   // Only ever read for its own config.integration_version (see panel.py's
@@ -3731,6 +3783,13 @@ class UpdateManagerPanel extends HTMLElement {
     }
     this._updateInstallProgress();
     this._renderContent();
+    // translations.js is normally long resolved by now, but nothing
+    // guarantees it beat _loadAll's own round-trip; the shell (and with
+    // it _dialogEl) only gets built once it has.
+    await this._translationsReady;
+    this._ensureShell();
+    this._initialLoadDone = true;
+    this._openPendingDeepLink();
   }
 
   async _loadAll() {
@@ -3892,10 +3951,10 @@ class UpdateManagerPanel extends HTMLElement {
         // ends up completely absent from _formData, and pickKnownSettings
         // then leaves it out of the save payload entirely: save_settings's
         // vol.Required(...) schema rejected that outright ("required key
-        // not provided"), found live. excluded_entities/trusted_voters
-        // aren't part of it (plain lists, not wait/auto-install tuning
-        // values), so both need their own explicit empty-array default the
-        // same way.
+        // not provided"), found live. excluded_entities/trusted_voters/
+        // notify_targets aren't part of it (plain lists, not wait/auto-
+        // install tuning values), so each needs its own explicit empty-
+        // array default the same way.
         const fallback = this._defaults || {};
         // The postponement schedule's own 14 fields default to disabled/
         // empty (fully optional, matches coordinator.py's own
@@ -3915,6 +3974,7 @@ class UpdateManagerPanel extends HTMLElement {
           excluded_entities: [],
           whitelisted_entities: [],
           trusted_voters: [],
+          notify_targets: [],
           hide_postponed: true,
           show_skipped_updates: true,
           show_not_installable_updates: true,
@@ -10186,8 +10246,9 @@ class UpdateManagerPanel extends HTMLElement {
     const modal = document.createElement("ha-dialog");
     modal.headerTitle = tr.notifications_section_title;
 
-    const keys = NOTIFICATION_CATEGORIES.map((c) => c.sidebarKey);
+    const keys = NOTIFICATION_CATEGORIES.flatMap((c) => [c.sidebarKey, c.phoneKey]);
     const draft = Object.fromEntries(keys.map((key) => [key, this._formData[key]]));
+    draft.notify_targets = this._formData.notify_targets || [];
 
     // .card-content, same as every ha-card's own body elsewhere on this
     // page (see _buildAutoInstallCard) -- reuses its own generic 16px/24px
@@ -10199,86 +10260,147 @@ class UpdateManagerPanel extends HTMLElement {
     const body = document.createElement("div");
     body.className = "card-content notifications-body";
 
-    // A real ha-alert, not a muted .hint paragraph -- direct user feedback,
-    // 2026-12-26: this is more likely to matter to someone than any single
-    // category row below it, so it reads at least as prominent as those,
-    // not less. alertType "info" gets its own default icon for free, same
-    // as every other plain ha-alert on this page (see e.g. the paused
-    // banner above) -- no custom icon slot needed.
+    // Hidden by default, not just absent: direct user feedback, 2026-12-26,
+    // this is a migration notice for someone still on the old blueprint, not
+    // something every user needs to see. Shown (as a real ha-alert, warning,
+    // not a muted .hint paragraph) only once the lookup below actually finds
+    // an automation using it -- nothing at all otherwise, since there's
+    // nothing to migrate from.
     const blueprintAlert = document.createElement("ha-alert");
-    blueprintAlert.alertType = "info";
-    blueprintAlert.title = tr.notifications_blueprint_title;
+    blueprintAlert.alertType = "warning";
+    blueprintAlert.style.display = "none";
     const blueprintAlertBody = document.createElement("span");
-    blueprintAlertBody.textContent = tr.notifications_blueprint_intro;
     blueprintAlert.appendChild(blueprintAlertBody);
     body.appendChild(blueprintAlert);
-    body.appendChild(document.createElement("hr")).className = "divider";
+    const blueprintDivider = document.createElement("hr");
+    blueprintDivider.className = "divider";
+    blueprintDivider.style.display = "none";
+    body.appendChild(blueprintDivider);
 
-    const blueprintImportUrl = `https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=${encodeURIComponent(
-      NOTIFICATIONS_BLUEPRINT_SOURCE_URL
-    )}`;
-    const addImportButton = () => {
-      const importBtn = document.createElement("ha-button");
-      importBtn.slot = "action";
-      importBtn.textContent = tr.notifications_blueprint_import_link;
-      importBtn.addEventListener("click", () => window.open(blueprintImportUrl, "_blank", "noopener"));
-      blueprintAlert.appendChild(importBtn);
-    };
-
-    // Shown immediately, not just as a fallback once the lookup below
-    // settles -- found by review: this used to only ever get added inside
-    // that lookup's own .then()/.catch(), so the alert briefly showed no
-    // button at all (looking half-rendered) on any connection with real
-    // latency. Removed again if the lookup finds an existing automation.
-    addImportButton();
-
-    // Direct user feedback, confirmed against HA's own real frontend
-    // source (src/panels/config/blueprint/ha-blueprint-overview.ts's own
-    // usage-count loader): two clear scenarios, not a hybrid of both --
-    // once at least one automation already uses this blueprint, the whole
-    // alert switches to "it's already set up, go edit it" (title, body,
-    // and a plain "Edit" button alike), not just the button. Import is
-    // pointless at that point, so it's replaced entirely, not demoted.
-    // Stays as the original "you don't have this yet" copy and Import
-    // button on a failed lookup or when the count is genuinely 0 (nothing
-    // to edit yet).
     this._hass
       .callWS({ type: "update_manager/notifications_blueprint_usage" })
       .then((result) => {
-        if (result && result.usage_count) {
-          blueprintAlert.title = tr.notifications_blueprint_title_configured;
-          blueprintAlertBody.textContent = tr.notifications_blueprint_intro_configured;
-          blueprintAlert.querySelector('ha-button[slot="action"]').remove();
-          const editBtn = document.createElement("ha-button");
-          editBtn.slot = "action";
-          editBtn.textContent = tr.notifications_blueprint_edit_link;
-          editBtn.addEventListener("click", () => this._navigate(result.list_url));
-          blueprintAlert.appendChild(editBtn);
-        }
+        if (!result || !result.usage_count) return;
+        blueprintAlert.title = tr.notifications_blueprint_title_migrating;
+        blueprintAlertBody.textContent = tr.notifications_blueprint_intro_migrating(result.usage_count);
+        const editBtn = document.createElement("ha-button");
+        editBtn.slot = "action";
+        editBtn.textContent = tr.notifications_blueprint_edit_link;
+        editBtn.addEventListener("click", () => this._navigate(result.list_url));
+        blueprintAlert.appendChild(editBtn);
+        blueprintAlert.style.display = "";
+        blueprintDivider.style.display = "";
       })
       .catch(() => {});
 
-    NOTIFICATION_CATEGORIES.forEach((category, index) => {
-      if (index > 0) body.appendChild(document.createElement("hr")).className = "divider";
+    // The Phone targets field: always visible (unlike the migration alert
+    // above), since it's the one thing every Phone toggle below actually
+    // depends on to do anything at all. Same "known options, but a custom
+    // value is also accepted" selector shape as ha-notify-dashboard's own
+    // near-identical mirror_dismiss_to field -- a notify *entity* and a
+    // legacy notify *service* both work (see notify_phone.py's own
+    // is_notify_entity), and custom_value covers a target that hasn't
+    // registered yet (e.g. a phone that's about to be set up) without
+    // blocking on it.
+    const targetsLabel = document.createElement("p");
+    targetsLabel.className = "subsection-label subsection-gap";
+    targetsLabel.textContent = tr.notifications_targets_title;
+    body.appendChild(targetsLabel);
+    const targetsHint = document.createElement("p");
+    targetsHint.className = "hint";
+    targetsHint.textContent = tr.notifications_targets_hint;
+    body.appendChild(targetsHint);
+    const targetsControl = document.createElement("ha-selector");
+    targetsControl.hass = this._hass;
+    targetsControl.required = false;
+    targetsControl.selector = { select: { multiple: true, custom_value: true, mode: "dropdown", options: [] } };
+    targetsControl.value = draft.notify_targets;
+    targetsControl.addEventListener("value-changed", (e) => {
+      draft.notify_targets = e.detail.value || [];
+      targetsControl.value = draft.notify_targets;
+    });
+    body.appendChild(targetsControl);
+    body.appendChild(document.createElement("hr")).className = "divider";
+
+    this._hass
+      .callWS({ type: "update_manager/notify_target_options" })
+      .then((result) => {
+        targetsControl.selector = {
+          select: { multiple: true, custom_value: true, mode: "dropdown", options: (result && result.options) || [] },
+        };
+      })
+      .catch(() => {});
+
+    // One heading for the whole group of 5 categories below, same
+    // "_buildAutoInstallCard's own Small/Medium/Large rows share one
+    // label, rows below it carry none of their own" pattern -- direct
+    // user feedback (design critique), 2026-12-27: each category used to
+    // carry its own .subsection-label, which is a *group* heading's own
+    // weight (see that class's own comment), making all 5 read as
+    // independent top-level sections instead of one group of 5. Each
+    // category's own name is .field-label below instead -- normal
+    // weight, matching a row's own heading slot, one level under this.
+    const categoriesLabel = document.createElement("p");
+    categoriesLabel.className = "subsection-label subsection-gap";
+    categoriesLabel.textContent = tr.notifications_categories_label;
+    body.appendChild(categoriesLabel);
+
+    // A real grid, categories as rows and Phone/Sidebar as columns --
+    // direct user feedback, 2026-12-27: the previous per-category pair of
+    // ha-settings-rows (each repeating the words "Phone"/"Sidebar" as its
+    // own heading, 5 times each) still didn't read as one shared channel
+    // axis, even once a group heading and per-row icons were tried above
+    // it. A column only ever needs its own header once; not cramped on
+    // mobile either, since only the label column is actually flexible --
+    // both switch columns stay a small fixed width regardless of screen
+    // width, no wider here than a switch already was inside each of
+    // those old per-category rows.
+    const grid = document.createElement("div");
+    grid.className = "notif-grid";
+    const cornerCell = document.createElement("span");
+    grid.appendChild(cornerCell);
+    const phoneHeader = document.createElement("span");
+    phoneHeader.className = "notif-grid-col-header";
+    phoneHeader.textContent = tr.notifications_channel_phone;
+    grid.appendChild(phoneHeader);
+    const sidebarHeader = document.createElement("span");
+    sidebarHeader.className = "notif-grid-col-header";
+    sidebarHeader.textContent = tr.notifications_channel_sidebar;
+    grid.appendChild(sidebarHeader);
+
+    const buildSwitchCell = (key) => {
+      // A wrapping div, not the ha-switch itself, is the actual grid cell --
+      // ha-switch has its own fixed intrinsic height, so centering it
+      // directly as a grid item (align-items: center) shrinks its own
+      // border box to that height, leaving its border-bottom higher than
+      // neighboring cells with taller content (found live, 2026-12-27). This
+      // div stretches to the row's full height like every other cell, and
+      // centers the switch inside itself instead.
+      const cell = document.createElement("div");
+      cell.className = "notif-grid-switch-cell";
+      const switchEl = document.createElement("ha-switch");
+      switchEl.checked = !!draft[key];
+      switchEl.addEventListener("change", (e) => {
+        draft[key] = e.target.checked;
+      });
+      cell.appendChild(switchEl);
+      return cell;
+    };
+    NOTIFICATION_CATEGORIES.forEach((category) => {
+      const labelCell = document.createElement("div");
       const label = document.createElement("p");
-      label.className = "subsection-label subsection-gap";
+      label.className = "field-label";
       label.textContent = tr[category.labelKey];
-      body.appendChild(label);
+      labelCell.appendChild(label);
       const desc = document.createElement("p");
       desc.className = "hint";
       desc.textContent = tr[category.descKey];
-      body.appendChild(desc);
-      body.appendChild(
-        this._buildSettingsRow(tr, {
-          headingText: tr.notifications_channel_sidebar,
-          selector: { boolean: {} },
-          key: category.sidebarKey,
-          coerce: (v) => !!v,
-          draft,
-          slim: true,
-        })
-      );
+      labelCell.appendChild(desc);
+      grid.appendChild(labelCell);
+      grid.appendChild(buildSwitchCell(category.phoneKey));
+      grid.appendChild(buildSwitchCell(category.sidebarKey));
     });
+    body.appendChild(grid);
     modal.appendChild(body);
 
     const saveBtn = document.createElement("ha-button");
@@ -11893,6 +12015,31 @@ class UpdateManagerPanel extends HTMLElement {
          as elsewhere on this page, shared selector, not duplicated per
          call site. */
       .tight-rows ha-settings-row + ha-settings-row { margin-top: 0; }
+      /* Notifications dialog's own category x channel grid (see
+         _openNotificationsModal) -- categories as rows, Phone/Sidebar as
+         columns, direct user feedback, 2026-12-27 (replacing an earlier
+         per-category pair of ha-settings-rows that still didn't read as
+         one shared channel axis): grid-template-columns' own "1fr auto
+         auto" keeps both switch columns a small, fixed width regardless
+         of screen width -- only the label column is actually flexible,
+         so this isn't any wider on mobile than a switch already was
+         inside one of those old per-category rows. No align-items here --
+         every direct cell stretches to the row's full height by default,
+         so each one's own border-bottom lands on the same line across a
+         row; a cell centers its own content internally instead (see
+         .notif-grid-col-header/.notif-grid-switch-cell below). Centering
+         them as grid items instead (align-items: center) shrunk each cell
+         to its own content height first, so a short cell's border-bottom
+         ended up higher than a taller neighbor's (found live, 2026-12-27). */
+      .notif-grid { display: grid; grid-template-columns: 1fr auto auto; column-gap: var(--ha-space-4, 16px); }
+      .notif-grid > * { padding-block: var(--ha-space-3, 12px); border-bottom: 1px solid var(--divider-color); }
+      .notif-grid > :nth-last-child(-n+3) { border-bottom: none; }
+      .notif-grid-col-header {
+        display: flex; align-items: center; justify-content: center;
+        font-size: var(--ha-font-size-s, 13px); font-weight: var(--ha-font-weight-medium, 500);
+        color: var(--secondary-text-color);
+      }
+      .notif-grid-switch-cell { display: flex; align-items: center; justify-content: center; }
       /* Direct user feedback: .card-content's own 16px/16px/16px padding
          (left/right/bottom, see its own rule above) is meant for a card's
          body, sitting inside an already-padded ha-card -- stacked on top

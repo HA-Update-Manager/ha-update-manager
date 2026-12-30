@@ -49,6 +49,10 @@
             "title": "Update Manager's GitHub-koppeling is verlopen",
             "description": "Je gekoppelde GitHub-account, gebruikt om community-stemmen op updates in te dienen, is niet meer geldig (ingetrokken, of langer dan 6 maanden niet gebruikt). Open de tab Instellingen van het Update Manager-paneel en koppel je GitHub-account opnieuw om te kunnen blijven stemmen.\n\nDit heeft geen invloed op het uitstellen of automatisch installeren van updates, alleen op community-stemmen."
         },
+        "notify_target_missing": {
+            "title": "Een Telefoon-doel voor meldingen bestaat niet meer",
+            "description": "{target} staat ingesteld onder Instellingen > Meldingen > Telefoon, maar bestaat niet meer (het apparaat is verwijderd, of de notify-groep/service is hernoemd of verwijderd). Open de tab Instellingen van het Update Manager-paneel en pas het veld Telefoon aan.\n\nElk ander ingesteld doel krijgt nog gewoon een melding."
+        },
         "install_stuck": {
             "title": "Een update lijkt vast te zitten",
             "fix_flow": {
