@@ -1,30 +1,16 @@
-"""HA-dependent counterpart to hacs_identity.py's pure resolve_identity: looks
-up an update entity's device_registry/entity_registry entries and turns
-them into the is_hacs_entity/device_manufacturer/device_model/app_slug/
-blueprint_source_url arguments resolve_identity expects, for everything
-that needs a real hass (confirming an entity is actually HACS-owned, the
-devices/apps categories, and reading a Spook blueprint's own source_url
-off disk for the blueprint category). Kept out of hacs_identity.py itself
-so that module stays free of any homeassistant import (see its own
-docstring).
+"""HA-dependent counterpart to hacs_identity.py's pure resolve_identity:
+reads the device and entity registries to supply what it needs (HACS
+ownership, the devices and apps categories, and a Spook blueprint's
+source_url read from disk). Kept separate so hacs_identity.py stays free of
+homeassistant imports.
 
-Verified against home-assistant/core's stable release tag 2026.7.3 (not
-dev), homeassistant/components/hassio/entity.py: HassioAddonEntity sets
-DeviceInfo(identifiers={(DOMAIN, addon.addon.slug)}) with hassio's own
-DOMAIN ("hassio"), directly embedding the add-on slug in the device
-registry. The same DOMAIN is also used, with fixed literal values (not real
-slugs), by Core/Supervisor/OS/host/mount's own hassio-side devices
-(HassioCoreEntity et al, same file) -- those three update entities are
-already claimed by hacs_identity.py's fixed entity_id map before this
-module is ever consulted, but _NOT_A_REAL_ADDON_SLUG guards against it
-defensively anyway, in case that map ever misses a case.
+hassio add-on devices carry identifiers={("hassio", slug)}. Core,
+Supervisor, OS and other hassio devices use the same domain with fixed
+values; hacs_identity.py's entity_id map claims those first, and
+_NOT_A_REAL_ADDON_SLUG guards against them anyway.
 
-"hassio" is hardcoded here rather than imported from
-homeassistant.components.hassio.const: that component isn't installed at
-all on a Core-only (non-Supervisor) install, so importing it would break
-this module there. Same reasoning zigbee.py already uses for hardcoding
-"zha" instead of importing homeassistant.components.zha.
-"""
+"hassio" is hardcoded because the hassio component isn't installed on a
+Core-only system, like zigbee.py hardcodes "zha"."""
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -59,20 +45,10 @@ _MARKETPLACE_DOMAIN = "marketplace"
 
 
 def is_hacs_entity(hass: HomeAssistant, entity_id: str) -> bool:
-    """Whether entity_id's owning integration is HACS itself (or, since HA
-    2026.11, its successor integration, Marketplace, see _MARKETPLACE_DOMAIN
-    above). Found live, 2026-07-22 (real bug hit on an ESPHome device's
-    update entity, wrongly identified as HACS): a plausible-looking
-    https://github.com/... in release_url is not enough on its own, plenty
-    of built-in integrations (ESPHome, for one) set a perfectly real GitHub
-    release_url pointing at their own upstream project, nothing to do with
-    HACS at all. Verified against hacs/integration's own source
-    (custom_components/hacs/update.py): every genuinely HACS-installed
-    repo's update entity is created by HacsRepositoryUpdateEntity, which
-    belongs to HACS's own integration domain, including repos with no
-    backend Python component of their own at all (e.g. a pure Lovelace
-    card), so this is the one check that covers all of them, not just
-    some."""
+    """Whether entity_id belongs to HACS or, since HA 2026.11, Marketplace.
+    A GitHub release_url alone isn't enough, because built-in integrations
+    such as ESPHome set one too. Every HACS-installed repository, including
+    plain cards, gets its update entity from HACS's own domain."""
     entry = er.async_get(hass).async_get(entity_id)
     return entry is not None and entry.platform in (_HACS_DOMAIN, _MARKETPLACE_DOMAIN)
 
@@ -129,27 +105,18 @@ class SpookBlueprintInfo(NamedTuple):
 
 
 async def async_spook_blueprint_info(hass: HomeAssistant, entity_id: str) -> SpookBlueprintInfo | None:
-    """What Spook's own blueprint-update feature (see
-    https://spook.boo/blueprint/) knows about entity_id, or None if it
-    isn't one of Spook's own blueprint-update entities at all.
+    """What Spook's blueprint update feature (https://spook.boo/blueprint/)
+    knows about entity_id, or None if it isn't one of its entities.
 
-    source_url: the blueprint's real source address. Spook deliberately
-    never puts this in the entity's own state (its own release_url stays
-    empty, confirmed live 2026-11-08). This re-derives it the same way
-    Spook's own update entity itself does, straight from the blueprint
-    file on disk, via the automation/script component's own already-loaded
-    DomainBlueprints instance (not a second, hand-rolled YAML parser here:
-    that would also need to handle blueprints' own `!input` tag, which
-    this gets for free this way).
+    source_url: Spook leaves release_url empty, so this reads it from the
+    blueprint file through the automation or script component's
+    DomainBlueprints, which also handles `!input`.
 
-    list_url: the automations/scripts dashboard, pre-filtered to whatever
-    currently uses this exact blueprint (automations_with_blueprint/
-    scripts_with_blueprint's own frontend counterpart). Needs nothing
-    beyond blueprint_path itself, already known before source_url's own
-    file read even starts, so this is set even if that read fails.
+    list_url: the automations or scripts dashboard filtered to this
+    blueprint. It only needs blueprint_path, so it is set even when the file
+    read fails.
 
-    usage_count: len() of that same automations_with_blueprint/
-    scripts_with_blueprint call, not a second, separate lookup."""
+    usage_count: the number of automations or scripts using it."""
     entry = er.async_get(hass).async_get(entity_id)
     if entry is None or entry.platform != _SPOOK_DOMAIN or entry.unique_id is None:
         return None
@@ -196,16 +163,10 @@ _NOT_A_REAL_ADDON_SLUG = {"core", "supervisor", "OS", "host"}
 
 
 def resolve_device_manufacturer_model(hass: HomeAssistant, device: dr.DeviceEntry) -> tuple[str, str] | None:
-    """(manufacturer, model) if this device is genuine, vendor-issued
-    firmware -- currently only real Zigbee device firmware (ZHA or
-    Zigbee2MQTT, via zigbee.py's own already-verified detection), the same
-    firmware regardless of which of those two manages the device. None for
-    anything else, including self-compiled/user-flashed firmware
-    (ESPHome, Tasmota): those aren't comparable across installs by
-    manufacturer/model alone, so they're deliberately never identified here
-    (approved scope decision, 2026-07-22). Z-Wave and other device
-    ecosystems aren't covered yet either, not verified this session, a
-    later, separate extension rather than a guess."""
+    """(manufacturer, model) for vendor-issued Zigbee firmware (ZHA or
+    Zigbee2MQTT). None for anything else, including self-compiled firmware
+    such as ESPHome or Tasmota, which isn't comparable across installs.
+    Other ecosystems such as Z-Wave aren't covered yet."""
     if zigbee_network_id(hass, device) is None:
         return None
     if not device.manufacturer or not device.model:
@@ -214,31 +175,14 @@ def resolve_device_manufacturer_model(hass: HomeAssistant, device: dr.DeviceEntr
 
 
 def resolve_zigbee_manufacturer_model_id(hass: HomeAssistant, device: dr.DeviceEntry) -> tuple[str, str] | None:
-    """(manufacturer, model_id) -- NOT resolve_device_manufacturer_model's
-    own (manufacturer, model). Only ever used by the firmware-version-
-    mapping feature (firmware_version_discovery.py), never by the
-    community-vote "devices" category: that category's own existing,
-    already-shipped keying by plain `model` is left untouched here on
-    purpose (changing it would mean migrating real, already-cast
-    community vote data, a separate, bigger decision).
+    """(manufacturer, model_id), only for the firmware-version mapping; the
+    community-vote "devices" category keeps keying on `model`, because
+    changing it would mean migrating existing votes.
 
-    `model` is confirmed ambiguous for this specific purpose -- direct user
-    feedback, 2026-11-24, with a real example: two genuinely different Hue
-    motion-sensor hardware models ("9290012607" vs "9290030674", their own
-    real Zigbee model identifiers) both show up under the same generic HA
-    `model` description, which would otherwise make this feature treat two
-    unrelated firmware lines (with their own, separate raw-OTA-version
-    numbering) as if they shared one. `model_id`, not `model`:
-    zigbee.py's own zigbee2mqtt_device_url docstring already established
-    this exact distinction (Zigbee2MQTT publishes the real, unambiguous
-    model as model_id, the human-readable description as model, confirmed
-    against its real source) -- reused here for the same reason, not
-    re-derived. Falls back to `model` only when `model_id` isn't set at
-    all: ZHA's own support for a meaningfully distinct model_id is still
-    an open upstream gap as of this writing (zigpy/zha#216, zigpy/zha#95,
-    both still open), so this degrades to exactly today's existing
-    (ambiguous but no worse than before) behavior for ZHA rather than
-    failing outright."""
+    `model` can be shared by different hardware (two Hue motion sensors,
+    "9290012607" and "9290030674"), while Zigbee2MQTT's model_id is
+    unambiguous. Falls back to `model` when model_id isn't set, as with ZHA
+    today (zigpy/zha#216)."""
     if zigbee_network_id(hass, device) is None:
         return None
     if not device.manufacturer:
@@ -250,13 +194,8 @@ def resolve_zigbee_manufacturer_model_id(hass: HomeAssistant, device: dr.DeviceE
 
 
 def resolve_zigbee_manufacturer_model_for_entity(hass: HomeAssistant, entity_id: str) -> tuple[str, str] | None:
-    """device_for_entity + resolve_zigbee_manufacturer_model_id in one call
-    -- the entity-to-(manufacturer, model_id) resolution every caller that
-    starts from just an entity_id (rather than an already-looked-up
-    device) needs, shared by coordinator.py's own firmware-version-
-    discovery gate/task and firmware_version_discovery.py's
-    real_versions_for_entity, which used to each independently re-derive
-    this same two-step lookup (found by /simplify)."""
+    """device_for_entity plus resolve_zigbee_manufacturer_model_id, for
+    callers that start from an entity_id."""
     device = device_for_entity(hass, entity_id)
     if device is None:
         return None
@@ -276,23 +215,13 @@ def resolve_app_slug(device: dr.DeviceEntry) -> str | None:
 async def resolve_full_identity(
     hass: HomeAssistant, entity_id: str, release_url: str | None, latest_version: str, installed_version: str
 ) -> ResolvedIdentity | None:
-    """resolve_identity, extended with the two categories that need a real
-    hass (devices, apps), plus the one that needs an async blueprint-file
-    read (blueprint). Tries the cheap, pure checks (home-assistant, hacs)
-    first, then the one async check (blueprint, gated on entity_registry's
-    own platform field inside async_spook_blueprint_info, so this is a fast
-    reject for the overwhelming majority of entities that aren't Spook's),
-    only falling back to a single device_registry/entity_registry lookup
-    (shared between the devices and apps checks below, found by review:
-    they used to each re-fetch the device independently) when none of
-    those already resolve it, since that's the common case and a registry
-    lookup is comparatively expensive.
+    """resolve_identity, extended with the categories that need hass
+    (devices, apps) or an async file read (blueprint). Cheap pure checks run
+    first, then the blueprint check (a fast reject for non-Spook entities),
+    and only then a single shared registry lookup for devices and apps.
 
-    installed_version is passed straight through to resolve_identity (see
-    that function's own docstring for the normalization it applies) --
-    callers are expected to have already treated a missing/unknown
-    installed_version as "can't identify this at all", same as a missing
-    release_url, so this takes a plain str, not Optional."""
+    installed_version is passed straight to resolve_identity; callers have
+    already treated a missing one as unidentifiable."""
     spook_info = await async_spook_blueprint_info(hass, entity_id)
     identity = resolve_identity(
         entity_id,
@@ -309,11 +238,8 @@ async def resolve_full_identity(
     if device is None:
         return None
 
-    # Whichever category this device resolves to (if any), resolve_identity
-    # is called exactly once more, with that one category's own kwargs --
-    # found by review: this used to call it again for the devices check,
-    # then again for the apps check on top of that, silently re-running the
-    # already-failed home-assistant/hacs checks a second (or third) time.
+    # resolve_identity is called once more with only the matching category's
+    # kwargs, so the earlier checks don't rerun.
     device_manufacturer: str | None = None
     device_model: str | None = None
     app_slug: str | None = None

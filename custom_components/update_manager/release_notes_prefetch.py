@@ -31,17 +31,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-# A failed prefetch (GitHub rate-limited, a transient network error, ...)
-# must not be retried again on the very next recompute -- found by
-# /simplify's own efficiency review: _on_recompute's only guard against a
-# repeat attempt was is_fetching, which a failed fetch's own `finally`
-# clears right away, so a persistently-failing entity would otherwise be
-# retried on every single recompute (a periodic tick, any relevant
-# state_changed event, a settings save), hammering the same failing request.
-# Same fixed-cooldown idea as install_manager.py's own _CHECK_INTERVAL, not
-# that module's escalating _FAILURE_BACKOFF_SCHEDULE -- this is a best-effort
-# UX optimization (a cache miss just means one live fetch instead of an
-# instant one), not a consequential action worth an escalating retry policy.
+# A failed prefetch waits this long before retrying, so a failing request isn't
+# repeated on every recompute. A fixed cooldown is enough for a best-effort
+# cache.
 _RETRY_COOLDOWN = timedelta(minutes=5)
 
 # A good cached result is still refetched after a day, so the download
@@ -49,30 +41,12 @@ _RETRY_COOLDOWN = timedelta(minutes=5)
 # limit on every recompute.
 _DOWNLOAD_COUNT_REFRESH = timedelta(days=1)
 
-# Same "stay gentle on a large instance" reasoning as coordinator.py's own
-# _STARTUP_QUERY_STAGGER -- found by /simplify's own efficiency review,
-# 2026-12-17: _on_recompute used to fire every qualifying entity's own
-# GitHub fetch in the same synchronous pass with no spacing at all, so the
-# very first post-startup recompute (which can find every pending update at
-# once) fired a burst of N concurrent outbound GitHub requests. _on_recompute
-# itself stays a synchronous @callback (it can't itself await a real-time
-# sleep), so each entity's own _async_prefetch task is handed an increasing
-# delay instead, staggering when its own fetch actually starts rather than
-# when its task is merely created (free and instant either way).
+# Spaces out the start of each entity's prefetch, so the first recompute after
+# startup doesn't fire every GitHub request at once.
 _PREFETCH_STAGGER = 0.05
 
-# Caps how many prefetches actually run at once, not just when each one
-# starts -- found by code review, 2026-12-17: _PREFETCH_STAGGER only
-# delays a task's own start time, but a real fetch (get_release_notes's
-# own full GitHub-compile pipeline) easily outlasts the 0.05s gap between
-# two consecutive starts, so a large batch still ends up mostly running
-# concurrently despite the stagger. This is the actual guarantee; the
-# stagger above still helps smooth out the very first instant.
-# Named for the underlying resource, not this module's own use of it --
-# found by /simplify, 2026-12-17: websocket_api.py's own backfill-missing-
-# releases loop needed the exact same cap for the exact same reason (too
-# many concurrent GitHub requests at once), and had its own unnamed,
-# independently-chosen `Semaphore(5)` before it started importing this.
+# Caps how many GitHub fetches run at once; the stagger alone only spaces their
+# starts. Also used by websocket_api.py's release backfill.
 _MAX_CONCURRENT_GITHUB_FETCHES = 5
 
 
@@ -100,10 +74,7 @@ class ReleaseNotesPrefetcher:
     @staticmethod
     def _is_stale(result: dict[str, Any], now: datetime) -> bool:
         """True once `result` is older than _DOWNLOAD_COUNT_REFRESH. A
-        missing/unparseable fetched_at (never expected once every writer
-        sets it, see services.py's own get_release_notes) is treated as
-        not stale rather than raising -- the same fail-open spirit as
-        every other best-effort check in this file."""
+        missing or unparseable fetched_at counts as fresh."""
         fetched_at = result.get("fetched_at")
         if not fetched_at:
             return False
@@ -130,16 +101,10 @@ class ReleaseNotesPrefetcher:
             from_version = cached.get("installed_version")
             to_version = cached.get("latest_version")
             pending_result = self._cache.get_pending(entity_id, from_version, to_version)
-            # A degraded result (services.py's own get_release_notes,
-            # see its own comment) only ever won this slot as a best-
-            # effort stand-in for right now -- found live, 2026-12-17
-            # (ESPHome, a GitHub listing hiccup): without this check, a
-            # single transient hiccup at the exact moment an update first
-            # became pending got cached here as if it were the final,
-            # complete answer, with nothing left to ever retry it. A
-            # non-degraded hit still skips entirely, same as before this
-            # existed -- unless it's also gone stale (_is_stale, see
-            # _DOWNLOAD_COUNT_REFRESH) on a linked instance.
+            # A degraded result is only a stand-in, so it is fetched again;
+            # otherwise one hiccup would be cached for good. A good result is
+            # skipped unless it is stale on a linked instance
+            # (_DOWNLOAD_COUNT_REFRESH).
             stale = linked and self._is_stale(pending_result, now) if pending_result is not None else False
             if pending_result is not None and not pending_result.get("degraded") and not stale:
                 continue
@@ -154,20 +119,9 @@ class ReleaseNotesPrefetcher:
 
     async def _async_prefetch(self, entity_id: str, to_version: str | None, delay: float) -> None:
         try:
-            # Straight to the same pipeline the get_release_notes service
-            # itself calls (UpdateManagerData.get_release_notes, set once
-            # by services.py's own async_setup_services) -- not hass.
-            # services.async_call, which would make this routine, internal
-            # prefetch look like outside use of a service that's actually
-            # deprecated, see services.py's own module docstring and
-            # runtime_data.py's own matching field comment.
-            #
-            # Inside this try, not before it -- found by review: a return
-            # before the try/finally below would skip clear_fetching,
-            # permanently stuck-marking this entity as still fetching
-            # (_on_recompute's own is_fetching guard) for the rest of this
-            # session, same failure mode the except clause below already
-            # guards against for every other kind of failure here.
+            # Calls the get_release_notes pipeline directly rather than the
+            # deprecated service. Inside the try, so the finally always clears
+            # the fetching flag.
             data = get_data(self.hass)
             if data is None or data.get_release_notes is None:
                 self._retry_not_before[entity_id] = dt_util.utcnow() + _RETRY_COOLDOWN
@@ -177,13 +131,9 @@ class ReleaseNotesPrefetcher:
             async with self._semaphore:
                 result = await data.get_release_notes(entity_id, to_version)
             if result is not None:
-                # services.py's own _async_get_release_notes already wrote
-                # this into the shared cache itself (found by /simplify,
-                # 2026-12-17 -- see that function's own comment) whenever
-                # to_version still matched the entity's current pending
-                # jump by the time it ran; nothing left to do here except
-                # this prefetcher's own retry-scheduling bookkeeping,
-                # which only it needs.
+                # services.py's _async_get_release_notes already stored the
+                # result in the shared cache; only the retry bookkeeping is
+                # left.
                 if result.get("degraded"):
                     self._retry_not_before[entity_id] = dt_util.utcnow() + _RETRY_COOLDOWN
                 else:

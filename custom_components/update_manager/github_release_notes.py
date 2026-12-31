@@ -1,20 +1,11 @@
-"""Pure, HA-independent GitHub release-URL parsing for the release-notes
-fallback (direct user feedback, 2026-08-01: HACS's own update entities
-regularly have nothing to show -- async_release_notes() returns None
-whenever pending_restart is still true, or the installed version isn't in
-HACS's own published_tags -- even though a real GitHub release with real
-notes exists at release_url the whole time).
+"""Pure GitHub release-URL parsing for the release-notes fallback. HACS
+often has nothing to show (async_release_notes() returns None while a
+restart is pending, or when the installed version isn't in its published
+tags), even though a real release exists at release_url.
 
-Split out from hacs_identity.py despite reusing the same URL shape (and its
-own _RELEASE_URL_RE, imported below rather than redefined -- same regex,
-one definition): that module's own extract_hacs_identity normalizes the
-version (strips a "v" prefix, see semver.py) since it only needs the
-version to build a community-votes path. This module needs the *exact*,
-unmodified tag as it appears in the URL, since that's passed straight to
-GitHub's own `/releases/tags/{tag}` API, which requires an exact match -- a
-normalized tag would 404 against a repo that actually tags with a "v"
-prefix.
-"""
+Reuses hacs_identity.py's _RELEASE_URL_RE but keeps the tag exactly as
+written, because GitHub's /releases/tags/{tag} needs an exact match and a
+stripped "v" would 404."""
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -25,13 +16,9 @@ from .semver import is_calendar_version, strip_version_prefix
 
 
 def parse_release_url(url: str | None) -> tuple[str, str, str] | None:
-    """(owner, repo, tag) parsed straight from url, tag left exactly as
-    written (no "v"-prefix stripping, unlike hacs_identity.py's own
-    extract_hacs_identity). None if url is missing or doesn't match this
-    shape at all -- release_url is an opaque attribute set by whatever
-    entity happens to have one, not guaranteed to look like a GitHub release
-    URL at all, so a non-match is expected/normal, never an error (same
-    reasoning as extract_hacs_identity's own docstring)."""
+    """(owner, repo, tag) from url, with the tag as written. None when url
+    is missing or isn't a GitHub release URL, which is normal for many
+    entities."""
     if not url:
         return None
     match = _RELEASE_URL_RE.match(url)
@@ -41,11 +28,9 @@ def parse_release_url(url: str | None) -> tuple[str, str, str] | None:
 
 
 def _find_release_index(releases: list[dict[str, Any]], version: str) -> int | None:
-    """Index of the release whose own tag_name matches `version` once both
-    are normalized (strip_version_prefix) -- shared by compile_release_range
-    (needs the index, to slice the walk from there) and find_release_by_version
-    (needs the release itself), so the matching rule only ever needs
-    updating in one place, not two independently-written scans."""
+    """Index of the release whose tag_name matches `version` after
+    strip_version_prefix. Shared by compile_release_range and
+    find_release_by_version so the rule lives in one place."""
     normalized = strip_version_prefix(version)
     return next(
         (i for i, release in enumerate(releases) if strip_version_prefix(release.get("tag_name", "")) == normalized),
@@ -54,32 +39,14 @@ def _find_release_index(releases: list[dict[str, Any]], version: str) -> int | N
 
 
 def calendar_dot_zero_versions_between(from_version: str, to_version: str) -> list[str]:
-    """Every "{year}.{month}.0" version for every calendar month from
-    from_version's own month through to_version's own month, inclusive --
-    found live, 2026-12-17 (ESPHome, 2026.11.3 -> 2026.12.1): only 2026.12.1's
-    own notes showed, not also 2026.12.0's own blog-substituted summary,
-    because 2026.12.0 was simply missing from GitHub's own /releases listing
-    for esphome/esphome -- the exact same "a genuine, published release can
-    be completely absent from that listing endpoint" quirk already found and
-    worked around for Home Assistant Core (see _async_ensure_releases_present's
-    own docstring in websocket_api.py), just hitting an *intermediate*
-    release this time (neither this jump's own from_version nor to_version,
-    the only two versions that function already defends). select_release_range
-    would otherwise silently skip straight over a release it never even
-    receives, the same way it would for any other release genuinely missing
-    from the fetched page.
+    """Every "{year}.{month}.0" from from_version's month through
+    to_version's month. GitHub's /releases listing sometimes leaves out a
+    real release (seen for Core and ESPHome), and select_release_range would
+    silently skip it, so callers make sure these are present.
 
-    Deliberately over-inclusive rather than trying to compute exactly which
-    months matter (from_version/to_version's own months included, even
-    though those two are already covered some other way) -- callers already
-    treat "ensure this version is present" as a no-op for a version that's
-    either already there or doesn't exist as a real tag at all (see that
-    same docstring), so a handful of extra, mostly-unneeded single-tag
-    fetches is a fine trade for not having to special-case which end(s) of
-    the range actually need it. Empty whenever either side isn't
-    calendar-versioned at all (is_calendar_version), or (callers' own
-    concern, not this function's) the jump doesn't actually span a month
-    boundary worth checking."""
+    Deliberately over-inclusive: ensuring a version that's already there, or
+    doesn't exist, is a no-op. Empty when either side isn't
+    calendar-versioned."""
     if not is_calendar_version(from_version) or not is_calendar_version(to_version):
         return []
     from_year, from_month, _ = (int(part) for part in strip_version_prefix(from_version).split("."))
@@ -96,25 +63,12 @@ def calendar_dot_zero_versions_between(from_version: str, to_version: str) -> li
 def select_release_range(
     releases: list[dict[str, Any]], from_version: str, target_tag: str
 ) -> list[dict[str, Any]] | None:
-    """The raw release dicts compile_release_range below would compile,
-    from target_tag down to (not including) from_version, in the exact
-    order their bodies would be joined -- split out from
-    compile_release_range so a caller needing to inspect/transform each
-    release's own body before joining (websocket_api.py's own Core .0
-    handling, which swaps a .0 release's body for its blog announcement's
-    own short intro instead of GitHub's raw PR list, per-release, not
-    something this pure/sync module can do itself since that needs a live
-    fetch) doesn't have to reimplement this same selection/ordering/
-    prerelease-skip/downgrade logic a second time. See compile_release_range's
-    own docstring for the full reasoning behind every rule applied here --
-    unchanged, just returning the releases themselves instead of their
-    already-joined body text.
+    """The release dicts compile_release_range would join, in the same
+    order, for callers that need to change a body first (such as swapping a
+    Core .0 body for its blog intro). Same rules as compile_release_range.
 
-    None if target_tag isn't found in releases at all, same as
-    compile_release_range. Unlike compile_release_range, still returns an
-    empty list (never None) once target_tag is found but nothing in the
-    selected window has a usable body -- the join-and-filter-empties step
-    is compile_release_range's own job, not this one's."""
+    None when target_tag isn't found. An empty list when nothing in the
+    window has a body."""
     start_index = _find_release_index(releases, target_tag)
     if start_index is None:
         return None
@@ -137,77 +91,28 @@ def select_release_range(
 def compile_release_range(
     releases: list[dict[str, Any]], from_version: str, target_tag: str
 ) -> str | None:
-    """Every release's own body, from target_tag down to (not including)
-    from_version, newest first, each under its own "## {tag_name}" heading --
-    direct user feedback, 2026-08-01: skipping straight from an old
-    installed version to a much newer one otherwise only ever shows the
-    single newest release's own notes, silently missing whatever changed in
-    every version in between (same gap HACS's own async_release_notes()
-    already closes when it can, see custom_components/hacs/update.py's own
-    "Compile release notes from installed version up to the latest" -- this
-    is that same idea, for the cases where HACS itself can't, or for
-    entities that never had this ability at all, like Home Assistant
-    Supervisor's own update entity).
+    """Every release body from target_tag down to (not including)
+    from_version, newest first, each under its own "## {tag_name}" heading,
+    so a jump over several versions shows all of them, as HACS does when it
+    can.
 
-    `releases` is expected newest-first, GitHub's own default order for
-    `GET /repos/{owner}/{repo}/releases`, not re-sorted here. Both
-    target_tag and from_version are compared with a leading "v" stripped
-    from either side (strip_version_prefix, same normalization semver.py
-    already applies everywhere else in this project) -- release tags in the
-    wild are inconsistent about this even within the same org (confirmed
-    2026-07-31: home-assistant/core tags bare "2026.7.4", hassio-addons
-    tags "v24.0.1"), and comparing raw strings would silently miss a real
-    match.
+    `releases` must be newest first, as GitHub returns them. Tags are
+    compared after strip_version_prefix, because projects differ on the "v"
+    prefix.
 
-    None if target_tag isn't found in releases at all (nothing to compile,
-    caller falls back to fetching just the single target release instead);
-    still returns whatever it has if from_version is never found before the
-    list runs out (an old install predating what GitHub's own default
-    per_page window returns, or from_version simply doesn't correspond to a
-    real tag) -- better an incomplete-but-real range than nothing.
+    None when target_tag isn't found. If from_version is never reached,
+    whatever was found is returned, since a partial real range beats
+    nothing.
 
-    Skipped releases flagged `prerelease` (GitHub's own field on every
-    entry from GET /repos/{owner}/{repo}/releases) are left out of the
-    walk entirely -- direct user feedback, 2026-08-01: a normal stable-to-
-    stable jump otherwise dragged in every beta/rc changelog GitHub happened
-    to tag in between, which is never what actually got installed along the
-    way. target_tag itself is always included even if it's a prerelease --
-    that's a real, deliberate jump to that exact beta/rc, not a skipped
-    stepping stone, so it must never be filtered out.
+    Releases flagged `prerelease` between the two endpoints are skipped,
+    since they weren't installed along the way. target_tag is always
+    included, even when it is a prerelease.
 
     A downgrade (from_version newer than target_tag) shows target_tag, every
-    real release in between, and from_version itself, oldest first -- the
-    opposite reading order from a normal upgrade. Direct user feedback,
-    2026-08-02 (two rounds): a real downgrade first exposed that this
-    function's walk direction only makes sense "forward" (from a newer
-    target_tag down through older, skipped releases, stopping once it
-    reaches the older from_version it started from) -- for a downgrade,
-    from_version sits *before* target_tag in this newest-first list, not
-    after it, so the walk's own stop condition was never reached and it
-    silently ran all the way to the very first release this repo ever
-    tagged. That was first fixed by only ever compiling target_tag's own
-    single release for a downgrade -- correct, but then reconsidered:
-    a downgrade is really "what am I giving up by stepping back", which is
-    exactly what the versions between target_tag and from_version (from_version
-    included) describe, so it's more useful to show all of them, just read
-    oldest-to-newest (you land on target_tag first, then read forward
-    through what you're losing, ending on from_version, the version you were
-    just on) instead of upgrade's newest-first order. Unlike a normal
-    upgrade, from_version is deliberately *included* here (an upgrade
-    excludes it, since that's what the reader already has installed and
-    knows) -- for a downgrade it's the version being left behind, which is
-    exactly the point of showing this at all.
-
-    Detected by comparing each version's own index in `releases` (this
-    project has no general version-number comparator, and doesn't need one
-    here: GitHub's own newest-first order already encodes exactly the
-    ordering this needs) -- if from_version's index is found and comes
-    *before* target_tag's own, this is a downgrade. Both endpoints
-    (target_tag and from_version) are always included even if flagged
-    prerelease, same reasoning as target_tag's own rule for a normal
-    upgrade below -- a real, deliberate jump to/from an exact beta/rc is
-    never a skipped stepping stone; only releases strictly between the two
-    endpoints are subject to the usual prerelease skip."""
+    release in between and from_version itself, oldest first, so it reads as
+    what you give up. It is detected by comparing indices in the
+    newest-first list, so no version comparator is needed. Both endpoints
+    are kept even as prereleases."""
     selected = select_release_range(releases, from_version, target_tag)
     if selected is None:
         return None
@@ -282,21 +187,12 @@ def release_download_count(release: dict[str, Any], repo: str) -> int | None:
 
 
 def find_release_by_version(releases: list[dict[str, Any]], version: str) -> dict[str, Any] | None:
-    """The release whose own tag_name matches `version` once both are
-    normalized (strip_version_prefix, same reasoning as compile_release_range
-    above). None if not found -- version older than what the caller's own
-    page/limit returned, or simply doesn't correspond to a real tag.
+    """The release whose tag_name matches `version` after
+    strip_version_prefix, or None.
 
-    Direct user feedback, 2026-08-01, on a real downgrade (2.0 -> 1.0): the
-    entity's own release_url attribute reflects "latest available", not
-    "what actually got installed" -- true for HACS specifically (its own
-    release_url property is built from display_available_version, never
-    installed_version, confirmed against its real source), and downgrades
-    are a genuinely common flow here, not a rare edge case (the whole
-    community-voting feature exists so people can downgrade after finding a
-    problematic update). Used to find the *real* tag for whatever version
-    was actually installed, so the release-notes fallback and the "Open
-    release announcement" link stop describing a completely different,
-    newer release than the one the user actually ended up on."""
+    An entity's release_url points at the latest available version, not the
+    installed one (HACS builds it from display_available_version). This
+    finds the real tag of the installed version, so after a downgrade the
+    notes and link describe the right release."""
     index = _find_release_index(releases, version)
     return releases[index] if index is not None else None
