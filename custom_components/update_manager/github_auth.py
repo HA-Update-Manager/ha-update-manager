@@ -43,30 +43,17 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}_github_auth"
 
-# Repair issue raised the moment the link becomes unusable in a way only a
-# fresh device-flow re-link (not a plain retry) can fix -- see
-# _async_create_link_expired_issue's own docstring for exactly which two
-# failure modes count. Not raised for a plain network hiccup on the refresh
-# call itself, that's the existing debug-log-and-retry-next-time path,
-# unchanged (quality_scale.yaml's own reauthentication-flow/repair-issues
-# entries, closed 2026-07-27: no reauth flow fits here, this integration's
-# own config_flow collects no credential at all for HA's reauth mechanism
-# to re-run, this is the real, proportionate fix for the actual gap that
-# rule was pointing at).
+# Repair issue for a link that only a fresh device-flow link can fix (see
+# _async_create_link_expired_issue). A network error on refresh doesn't raise
+# it; that just retries later. No reauth flow fits, because the config flow
+# collects no credential.
 _ISSUE_LINK_EXPIRED = "github_link_expired"
 
 
 def _async_create_link_expired_issue(hass: HomeAssistant, config_entry_id: str) -> None:
-    # config_entry_id (HA 2026.11+) ties this issue to this integration's own
-    # config entry, so it's deleted automatically if the entry itself ever
-    # is, instead of potentially lingering for a removed integration
-    # forever. No manifest.json gate actually enforces this HA Core
-    # requirement, confirmed 2026-11-05: "homeassistant" isn't a real,
-    # hassfest-recognized manifest key for a custom integration at all
-    # (hacs.json's own key, read by HACS/Marketplace before install, is the
-    # only real version gate this project has, see semver.py's own
-    # min_ha_version_required). Reaching this call on an older Core would
-    # throw a plain TypeError, accepted as-is rather than guarded here.
+    # config_entry_id removes the issue automatically with the config entry. It
+    # needs HA 2026.11, which nothing in the manifest enforces; an older Core
+    # raises a TypeError here.
     ir.async_create_issue(
         hass,
         DOMAIN,
@@ -98,26 +85,17 @@ _EXPIRY_SAFETY_MARGIN = timedelta(minutes=2)
 # See async_get_valid_access_token's own "error" branch for why this isn't 1.
 _MIN_CONSECUTIVE_REFRESH_FAILURES = 2
 
-# Found live, 2026-11-02: a batch of near-simultaneous callers (several
-# votes needing a token at once) each waited their turn on _refresh_lock,
-# then each immediately retried _async_refresh_token themselves (the
-# post-lock cache re-check in async_get_valid_access_token can't help,
-# since a *failed* refresh never updates access_token_expires_at), 13
-# identical "incorrect_client_credentials" responses within 15 seconds,
-# pure log noise and unnecessary load on GitHub's own token endpoint for
-# what's really one underlying problem, not 13 separate ones. This cooldown
-# makes every caller within it get an immediate None, with no new HTTP
-# request, instead of repeating a refresh that just failed.
+# Callers that arrive right after a failed refresh get None at once instead of
+# repeating the request, because a failed refresh doesn't update the expiry the
+# post-lock check relies on.
 _REFRESH_FAILURE_COOLDOWN = timedelta(seconds=30)
 
 LinkStatus = Literal["idle", "pending", "linked", "failed", "expired"]
 
 
 def _expiry_fields(payload: dict[str, Any], now: datetime) -> dict[str, str]:
-    """access_token_expires_at/refresh_token_expires_at from a token
-    response's own expires_in/refresh_token_expires_in, shared by
-    _async_store_tokens and async_get_valid_access_token's own refresh path
-    (found by review: both computed this identically)."""
+    """The expiry timestamps from a token response's expires_in and
+    refresh_token_expires_in."""
     return {
         "access_token_expires_at": (now + timedelta(seconds=payload["expires_in"])).isoformat(),
         "refresh_token_expires_at": (now + timedelta(seconds=payload["refresh_token_expires_in"])).isoformat(),
@@ -134,20 +112,10 @@ class GitHubAuthManager:
         # (or just-finished) linking attempt, reset to "idle" on every
         # fresh async_start_device_flow call.
         self._link_status: LinkStatus = "idle"
-        # Serializes the actual refresh call in async_get_valid_access_token
-        # below -- found live, 2026-10-09, direct user feedback ("af en toe
-        # moet ik opnieuw linken, dat kan niet aan inactiviteit liggen"):
-        # both tokens rotate on every refresh (see this module's own
-        # docstring), so two callers racing to refresh at the same moment
-        # (e.g. a vote being submitted while get_release_notes also needs a
-        # token) both read the same, still-current refresh_token, but only
-        # whichever one's request GitHub processes first actually succeeds
-        # -- the other gets a real "bad_refresh_token"-style error back for
-        # a token that was perfectly valid a moment ago, counted as a
-        # genuine refresh failure (_MIN_CONSECUTIVE_REFRESH_FAILURES) even
-        # though nothing was actually wrong with the link. A second caller
-        # now waits for whichever refresh is already in flight and reuses
-        # its result instead of starting a competing one.
+        # Serializes refreshes. Both tokens rotate on every refresh, so two
+        # concurrent refreshes would both use the same refresh_token and the
+        # loser would count as a real failure. A second caller waits for the
+        # refresh in flight and reuses its result.
         self._refresh_lock = asyncio.Lock()
         # Not persisted, same "meaningful only for the current process"
         # reasoning as self._link_status above, see
@@ -166,19 +134,12 @@ class GitHubAuthManager:
         return self._data.get("username")
 
     def link_status(self) -> dict[str, Any]:
-        """Read by websocket_api.py's own github_link_status command,
-        polled client-side while the panel shows a device-flow code (a
-        rare, short-lived, user-watched flow, no push mechanism needed).
+        """Read by the github_link_status websocket command, which the panel
+        polls while a device-flow code is shown.
 
-        "expired" (found live, 2026-08-15: Settings kept showing "Linked as
-        X" with only an Unlink action, no way to re-link, even after
-        async_get_valid_access_token had already raised the repair issue
-        below): is_linked only ever checked whether an access_token was
-        stored at all, never whether it's actually still usable, so a
-        broken refresh never changed what this reported. self._data["broken"]
-        (set at both failure points in async_get_valid_access_token, cleared
-        on the next successful link or refresh) is the one extra bit needed
-        to tell the two apart here."""
+        "expired" uses self._data["broken"], set when a refresh fails for
+        good and cleared by the next successful link or refresh, because an
+        access_token can be stored yet unusable."""
         if self.is_linked and self._data.get("broken"):
             status: LinkStatus = "expired"
         else:
@@ -190,15 +151,8 @@ class GitHubAuthManager:
 
     async def async_start_device_flow(self) -> dict[str, Any]:
         session = async_get_clientsession(self.hass)
-        # No "scope" param here (found live, 2026-08-15, same audit as
-        # community_vote.py's dropped "labels"): verified against GitHub's
-        # own GitHub-App-specific device-flow docs -- a GitHub App's user
-        # access token "does not use scopes... it uses fine-grained
-        # permissions" instead (the app's own configured permissions), and
-        # the token's own returned `scope` field "will always be an empty
-        # string" regardless of what's sent here. Only OAuth Apps (a
-        # different, older GitHub concept this integration doesn't use) act
-        # on this parameter at all.
+        # No "scope": a GitHub App's user token uses the app's fine-grained
+        # permissions, and scope only applies to OAuth Apps.
         async with session.post(
             _DEVICE_CODE_URL,
             data={"client_id": GITHUB_APP_CLIENT_ID},
@@ -273,9 +227,7 @@ class GitHubAuthManager:
         }
         await self._store.async_save(self._data)
         self._link_status = "linked"
-        # A fresh device-flow link always fixes whatever the old one's
-        # repair issue (if any) was complaining about -- nothing left to
-        # act on.
+        # A fresh link fixes whatever the old repair issue reported.
         _async_clear_link_expired_issue(self.hass)
 
     async def _async_fetch_username(self, access_token: str) -> str | None:
@@ -294,28 +246,20 @@ class GitHubAuthManager:
             return None
 
     def _valid_cached_token(self) -> str | None:
-        """self._data's own access_token, but only if it isn't due to
-        expire within _EXPIRY_SAFETY_MARGIN -- shared between
-        async_get_valid_access_token's own fast path (before ever touching
-        self._refresh_lock) and its post-lock re-check (another caller may
-        have already refreshed while this one was waiting for the lock)."""
+        """The stored access_token, unless it expires within
+        _EXPIRY_SAFETY_MARGIN. Used before and after taking _refresh_lock."""
         expires_at = dt_util.parse_datetime(self._data.get("access_token_expires_at", ""))
         if expires_at is not None and dt_util.utcnow() < expires_at - _EXPIRY_SAFETY_MARGIN:
             return self._data["access_token"]
         return None
 
     async def async_get_valid_access_token(self) -> str | None:
-        """A valid access token, refreshing first if needed, or None if
-        there's no way to get one right now (never linked, or the refresh
-        token itself has expired after 6 months unused: only a fresh
-        async_start_device_flow, not this method, can recover from that).
-        Called by websocket_api.py wherever a vote is actually submitted.
+        """A valid access token, refreshing first if needed, or None when
+        there is no way to get one (never linked, or the refresh token
+        expired after 6 months unused; only a new device flow fixes that).
 
-        Raises the _ISSUE_LINK_EXPIRED repair issue for the two failure
-        modes below that only a fresh re-link can fix -- not for a plain
-        network exception on the refresh call itself (caught further down),
-        which is just as likely a transient blip as a real problem, and
-        would resolve itself on the very next call anyway."""
+        Raises the _ISSUE_LINK_EXPIRED repair issue for the two failures
+        below that need a new link, not for a network error."""
         if not self.is_linked:
             return None
 
@@ -324,10 +268,7 @@ class GitHubAuthManager:
             return token
 
         async with self._refresh_lock:
-            # Re-check: whoever held the lock just before us may have
-            # already refreshed while we were waiting for it -- see
-            # self._refresh_lock's own comment in __init__ for why this
-            # lock exists at all.
+            # Check again: whoever held the lock may already have refreshed.
             token = self._valid_cached_token()
             if token is not None:
                 return token
@@ -366,17 +307,9 @@ class GitHubAuthManager:
 
         if "error" in payload:
             _LOGGER.warning("GitHub token refresh failed: %s", payload["error"])
-            # Only raises the repair issue once this has failed
-            # _MIN_CONSECUTIVE_REFRESH_FAILURES times in a row, not on the
-            # first one -- found live, 2026-08-16: a single
-            # "incorrect_client_credentials" response turned out to be a
-            # one-off GitHub-side hiccup (the very next vote's own refresh
-            # attempt succeeded on its own, no re-link ever needed), yet the
-            # repair issue had already fired immediately. A raw network
-            # exception just above never raises at all for the same
-            # "could easily be transient" reason; this only softens that for
-            # an explicit API error response, still specific enough to be
-            # worth counting rather than ignoring outright.
+            # The repair issue only appears after
+            # _MIN_CONSECUTIVE_REFRESH_FAILURES failures in a row, because a
+            # single error response can be a one-off GitHub hiccup.
             streak = self._data.get("refresh_failure_streak", 0) + 1
             self._data["refresh_failure_streak"] = streak
             await self._store.async_save(self._data)
