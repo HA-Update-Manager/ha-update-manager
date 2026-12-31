@@ -1,18 +1,11 @@
 """Exposes Update Manager's computed state over HA's websocket API. This,
-not the summary sensor, is the intended data source for the panel -- the
-sensor stays around as a cheap debug view, but a growing update list /
-install history doesn't belong in an entity's state machine footprint.
+not the summary sensor, is the panel's data source; a growing update list
+and install history don't belong in an entity state.
 
-Also the panel's only way to change the staging rules: a config_entry's
-options can't be written from a plain custom element, so save_settings
-mutates it the same way the (now superseded) options flow did, going
-through hass.config_entries.async_update_entry so the existing
-update_listener/reload picks up the new rules exactly as before.
-
-Single-instance integration (config_flow enforces this), so there is at
-most one entry/coordinator/install log/install manager to read from at a
-time.
-"""
+Also the panel's only way to change settings: save_settings writes the
+config entry's options through hass.config_entries.async_update_entry, as
+the old options flow did. Single-instance integration, so there is at most
+one entry and one set of managers."""
 from __future__ import annotations
 
 import asyncio
@@ -103,42 +96,27 @@ from .vote_issue_body import REASON_CATEGORIES
 
 _WS_REGISTERED = f"{DOMAIN}_ws_registered"
 
-# How long a remembered vote (my_votes.py) is trusted unconditionally before
-# _handle_verdict_for_version starts cross-checking it against live
-# community-votes data at all -- comfortably longer than community-votes'
-# own process-vote.yml Action typically takes to process a freshly opened
-# vote issue (seconds), short enough that a genuinely externally-deleted
-# vote still self-heals within one reasonable dialog-reopen. See
-# MyVotesManager.is_stale's own docstring for the full reasoning.
+# How long a remembered vote (my_votes.py) is trusted before
+# _handle_verdict_for_version cross-checks it against live community-votes
+# data: longer than process-vote.yml needs to process a new vote, short enough
+# that a deleted vote heals on a later dialog open. See
+# MyVotesManager.is_stale.
 _STALE_VOTE_GRACE_PERIOD = timedelta(minutes=5)
 
 
 async def async_apply_options(hass: HomeAssistant, options: dict) -> None:
-    """Applies newly-saved settings to every manager in place, no reload
-    needed -- shared by _handle_save_settings below (awaited directly, so
-    the panel's own post-save reload sees fresh data) and __init__.py's
-    update_listener (HA's own config-entry update mechanism, fired as an
-    unawaited background task shortly after -- a harmless, idempotent
-    re-application of the same already-applied state). Found by review:
-    the two used to duplicate this exact sequence by hand, needing every
-    future setting/manager added here to be edited in both places."""
+    """Applies newly saved settings to every manager in place. Shared by
+    _handle_save_settings (awaited, so the panel's reload sees fresh data)
+    and __init__.py's update_listener (a harmless repeat as a background
+    task)."""
     data = _get_data(hass)
     if not data:
         return
     master_enabled = bool(options.get(CONF_ENABLED, True))
-    # coordinator's own rules recompute goes first -- both managers below
-    # read its freshly-recomputed cache. From there, install_manager and
-    # staging_skip_manager are fully independent of each other (different
-    # managers, don't touch each other's state), so they're gathered
-    # concurrently instead of awaited one after the other -- found live:
-    # a settings save awaits install_manager's own tick (now potentially
-    # over every tracked entity, see install_manager.py's own async_start)
-    # and staging_skip_manager's two calls one after another, so the panel's
-    # Save button spun for roughly the *sum* of both instead of the max.
-    # staging_skip_manager's own two calls stay sequential relative to each
-    # other (both act on the same self._skipped dict via the same lock, so
-    # gathering them wouldn't add real concurrency, only reorder which one
-    # "wins" the lock first).
+    # The coordinator's rules recompute goes first, because both managers read
+    # its cache. install_manager and staging_skip_manager are independent, so
+    # they run concurrently; staging_skip_manager's two calls stay sequential
+    # because they share one lock.
     await data.coordinator.async_update_rules(
         rules_from_options(options),
         excluded_entities_from_options(options),
@@ -160,11 +138,9 @@ async def async_apply_options(hass: HomeAssistant, options: dict) -> None:
     await asyncio.gather(
         data.install_manager.async_set_master_enabled(master_enabled),
         _apply_staging_skip(),
-        # Empties any Zigbee/tier-gate wait the moment this turns off (see
-        # rollout_manager.py's own async_set_master_enabled) -- direct user
-        # feedback, 2026-08-12: an entity still showing "waiting for" its
-        # own turn while paused read as an automatic action still quietly
-        # happening despite the pause.
+        # Empties any Zigbee or tier wait as soon as the switch turns off (see
+        # rollout_manager.py's async_set_master_enabled), so nothing looks like
+        # it is still happening while paused.
         data.rollout_manager.async_set_master_enabled(master_enabled),
     )
 
@@ -179,10 +155,8 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         return
 
     install_manager = data.install_manager
-    # One shared instant for this whole response, not one dt_util.utcnow()
-    # call per entity inside export_entry -- every entity in one response
-    # describes "the state of things right now", not each read at its own,
-    # slightly later instant as the loop progresses.
+    # One shared instant for the whole response, so every entity describes the
+    # same moment.
     now = dt_util.utcnow()
     updates = []
     for entry in data.coordinator.cache.values():
@@ -211,16 +185,12 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                 "auto_install_cancel_reason": install_manager.cancelled_reason(
                     entry["entity_id"], entry["latest_version"]
                 ),
-                # The AI safety check's own non-cancelling outcome
-                # ("passed"/"failed") for this exact jump, or None if it
-                # never ran, see install_manager.py's own ai_check_result
-                # docstring. ai_check_reason_code picks one of a handful of
-                # known, already-translated "failed" sentences the
-                # timeline shows directly (direct user feedback,
-                # 2026-11-27); when it's None, ai_check_reason (an AI's own
-                # free text, or a raw provider error) is only surfaced
-                # through its own "why" info button instead, same as
-                # before.
+                # The AI safety check's outcome ("passed" or "failed") for this
+                # jump, or None if it never ran (see install_manager.py's
+                # ai_check_result). ai_check_reason_code picks a translated
+                # "failed" sentence for the timeline; without one,
+                # ai_check_reason (free text or a provider error) is only shown
+                # behind the "why" button.
                 "ai_check_result": ai_check_result[0] if ai_check_result else None,
                 "ai_check_reason": ai_check_result[1] if ai_check_result else None,
                 "ai_check_reason_code": ai_check_result[2] if ai_check_result else None,
@@ -238,11 +208,8 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                     {
                         "to_version": pending.to_version,
                         "execute_at": pending.execute_at.isoformat(),
-                        # Added 2026-08-01, direct user feedback: History
-                        # shows "Announced" as its own fact once installed,
-                        # but a still-pending "ready" update (this exact
-                        # PendingAnnouncement, already real, not projected)
-                        # had no equivalent anywhere in the live dialog.
+                        # The real PendingAnnouncement of a "ready" update, so
+                        # the dialog can show "Announced" like History does.
                         "announced_at": pending.announced_at.isoformat(),
                     }
                     if pending is not None
@@ -273,27 +240,19 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
             # The panel renders these as their own queue card(s), above the
             # normal ready/waiting/blocked groups.
             "rollout_groups": data.rollout_manager.rollout_groups_snapshot(),
-            # Tier-gate equivalent of rollout_groups above (see
-            # rollout_manager.py's own install_tiers.py-driven gate) -- who's
-            # currently held back purely by "something less disruptive still
-            # needs to finish first" (entity_id -> the specific other
-            # entity_id blocking it, or null), and who's crossed the stuck
-            # threshold and now shows the wrench badge instead.
+            # Tier-gate counterpart of rollout_groups (see rollout_manager.py):
+            # who is held back until something less disruptive finishes
+            # (entity_id -> the blocking entity_id, or null), and who has
+            # passed the stuck threshold and shows the wrench badge.
             "tier_waiting": data.rollout_manager.tier_blocked_entity_ids(),
-            # Subset of tier_waiting's own keys blocked specifically by
-            # Home Assistant's own backup lock, not just "some other
-            # entity still mid-install" -- lets the panel say "waiting
-            # for X's own backup to finish" instead of its more general
-            # "waiting for X to finish" (see tier_blocked_due_to_backup_
-            # entity_ids's own docstring).
+            # The tier_waiting keys blocked by HA's backup lock in particular,
+            # so the panel can say "waiting for X's backup to finish" (see
+            # tier_blocked_due_to_backup_entity_ids).
             "tier_waiting_backup": list(data.rollout_manager.tier_blocked_due_to_backup_entity_ids()),
             "stuck": data.rollout_manager.stuck_since_snapshot(),
-            # Entities recently observed in_progress, per this module's own
-            # periodic tracking (see rollout_manager.py's own
-            # _RECENTLY_INSTALLING_GRACE) -- lets the panel's own "is this
-            # installing" decision survive a page reload/panel re-entry,
-            # which resets its own client-side memory of the same thing but
-            # not this module's.
+            # Entities recently seen in_progress (see rollout_manager.py's
+            # _RECENTLY_INSTALLING_GRACE), so the panel's "is this installing"
+            # state survives a reload.
             "recently_installing": data.rollout_manager.recently_installing_entity_ids(dt_util.utcnow()),
         },
     )
@@ -305,42 +264,24 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
 async def _handle_refresh_community_verdicts(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
 ) -> None:
-    """The panel's own manual refresh button, direct user feedback,
-    2026-07-25: pressing it should also pull in the latest community-votes
-    data, not just whatever CommunityVerdictManager's own hour-long cache
-    still happens to have. Awaited here (not fired as a background task)
-    so the panel's own immediately-following update_manager/updates call
-    sees the freshly-patched cache, not a stale one with a refresh still
-    in flight.
+    """The panel's manual refresh button: also pulls in the latest
+    community-votes data rather than CommunityVerdictManager's hour-long
+    cache. Awaited, so the panel's next update_manager/updates call sees the
+    patched cache.
 
-    Also re-evaluates pending/postponed auto-install state right away (see
-    install_manager.py's own async_force_reevaluate), found live,
-    2026-11-04: without it, this button looked like it refreshed
-    everything, but a stale "Scheduled updates" entry still waited for the
-    next periodic timer or unrelated coordinator recompute to clear.
-
-    First prunes any entity whose own integration/app has been removed
-    entirely (coordinator.py's own async_prune_removed_entities), found
-    live, 2026-11-28 (issue #20): the reevaluation two calls below reads
-    coordinator.cache as-is, so a stale entry there for an entity that no
-    longer exists at all would otherwise still look perfectly normal to
-    it, pending/postponed state included."""
+    It first prunes entities whose integration or app is gone
+    (async_prune_removed_entities, #20), then re-evaluates pending and
+    postponed auto-installs (install_manager.py's async_force_reevaluate) so
+    a stale "Scheduled updates" entry clears right away."""
     data = _get_data(hass)
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
     await data.coordinator.async_prune_removed_entities()
-    # Same "a manual refresh should do both kinds of refresh" intent for
-    # both: the shared firmware-version table and an immediate re-check of
-    # whether anything newly-observed is worth submitting, not waiting for
-    # the next natural coordinator cycle, alongside the community-votes
-    # refresh. Submission itself stays scoped to a recent install though,
-    # found live, 2026-11-25: unscoped, this submitted three unrelated
-    # devices at once, each installed weeks earlier, see
-    # coordinator.py's own async_force_refresh_firmware_versions docstring.
-    # Concurrent, not sequential -- found by /simplify, 2026-12-01: these
-    # two hit independent remote resources (community-votes verdicts vs.
-    # the firmware-version tables) with no data dependency between them.
+    # A manual refresh also refreshes the shared firmware-version table and
+    # re-checks what is worth submitting, limited to recent installs (see
+    # coordinator.py's async_force_refresh_firmware_versions). Both run
+    # concurrently, because they hit independent resources.
     recent_entity_ids = data.install_log.entity_ids_installed_since(
         dt_util.utcnow() - FIRMWARE_SUBMISSION_RECENT_INSTALL_WINDOW
     )
@@ -348,15 +289,11 @@ async def _handle_refresh_community_verdicts(
         data.coordinator.async_force_refresh_community_verdicts(),
         data.coordinator.async_force_refresh_firmware_versions(recent_entity_ids),
     )
-    # Catches up any already-logged History entry whose from/to real
-    # version wasn't known yet at the time it was first logged, now that
-    # the refresh above may have just learned it -- direct user feedback,
-    # 2026-11-24.
+    # Fills in real from/to versions for History entries logged before they
+    # were known, now that the refresh may have learned them.
     await data.install_log.async_backfill_real_versions(data.firmware_version_manager)
-    # Same catch-up, for a known add-on's own release_url/display versions
-    # (see async_backfill_addon_display's own docstring) -- registry-only,
-    # cheap enough to just always run alongside the version-real backfill
-    # above rather than behind its own narrower trigger.
+    # The same catch-up for a known add-on's release_url and display versions
+    # (see async_backfill_addon_display); registry-only and cheap.
     await data.install_log.async_backfill_addon_display()
     await _async_reconcile_my_votes(hass, data)
     await data.install_manager.async_force_reevaluate()
@@ -404,97 +341,42 @@ async def async_fetch_github_release_notes(
     from_version: str | None = None,
     to_version: str | None = None,
 ) -> tuple[str, str, str | None, str | None, bool] | None:
-    """(owner, repo, notes, corrected_url, degraded) straight from GitHub's own
-    release(s) at this exact release_url -- a last-resort fallback for the
-    panel's changelog/release-notes section when neither the entity's own
-    UpdateEntityFeature.RELEASE_NOTES fetch nor its release_summary
-    attribute had anything to show. Not a rare edge case: HACS's own
-    async_release_notes() (custom_components/hacs/update.py) returns None
-    whenever pending_restart is still true, or the installed version isn't
-    in its own published_tags; a Supervisor add-on's own update entity does
-    support UpdateEntityFeature.RELEASE_NOTES (corrects an earlier, 2026-08-01
-    version of this comment claiming it supported neither this nor
-    release_summary at all -- no longer accurate, verified live against
-    hassio's own update.py, 2026-12-08), but never sets release_url at all,
-    so this fallback still has nothing to start from without
-    addon_upstream_repos.py's own small table (see vendor_fallback_urls.py's
-    own release_url_for_entity). owner/repo are
-    returned alongside the notes so the frontend can turn #1234/@username
-    references in the notes into real GitHub links without having to
-    re-parse release_url itself.
+    """(owner, repo, notes, corrected_url, degraded) taken from GitHub's
+    release(s) at release_url. Used for History and as the panel's fallback
+    when the entity has no notes of its own: HACS returns None while a
+    restart is pending or the installed version isn't in its published tags,
+    and Supervisor add-ons have no release_url without
+    addon_upstream_repos.py's table (see vendor_fallback_urls.py's
+    release_url_for_entity). owner and repo are returned so the frontend can
+    linkify #1234 and @username.
 
-    to_version, when given, corrects release_url's own tag before doing
-    anything else, by matching it against the fetched releases list (see
-    github_release_notes.find_release_by_version's own docstring) -- direct
-    user feedback, 2026-08-01, found on a real downgrade (2.0 -> 1.0):
-    release_url reflects "latest available", not "what was actually
-    installed" (true for HACS specifically, confirmed against its own
-    source), so trusting its own embedded tag blindly showed 2.0's notes for
-    an entry that actually downgraded to 1.0. Left uncorrected (silently, no
-    error) whenever the match isn't found in the fetched page -- same
-    graceful "best effort, never loud about it" treatment as everything else
-    in this fallback. A successful to_version match's own body is returned
-    directly (once no from_version compile also succeeded) rather than
-    re-requesting the exact same release a second time from the single-tag
-    endpoint below -- that fetch already has it.
+    to_version, when given, corrects release_url's tag by matching the
+    fetched list (see find_release_by_version), because for HACS release_url
+    means "latest available", which showed the wrong notes after a
+    downgrade. Without a match it stays uncorrected. A matched release's
+    body is used directly instead of fetching it again.
 
-    corrected_url is that same match's own `html_url` (GitHub's own field
-    for the release's real web page), None whenever no correction happened
-    (to_version missing, or no match found in the fetched page) -- found by
-    review, 2026-08-03: the notes body was corrected for a downgrade, but
-    the "Read release announcement" link the frontend builds from the
-    original, uncorrected release_url was never updated to match, so it
-    kept pointing at the newest release even once the notes right above it
-    correctly described an older one. The frontend substitutes this in
-    place of its own release_url whenever it's non-None, see
-    insertReleaseNotesSection's own comment.
+    corrected_url is that match's `html_url`, or None without a correction,
+    so the frontend's "Read release announcement" link follows the corrected
+    notes (see insertReleaseNotesSection).
 
-    When from_version is given, tries to compile notes across every release
-    skipped between from_version and the (possibly to_version-corrected)
-    target tag first (same gap HACS's own async_release_notes() already
-    closes when it can, see github_release_notes.compile_release_range's own
-    docstring) -- falls back to the single release's own body (the
-    from_version-less behavior) whenever that listing fetch fails or turns
-    up nothing usable, so a transient rate-limit/network hiccup on the
-    (heavier) list endpoint never loses the notes the single-release
-    endpoint would have found on its own.
+    With from_version, the notes of every release in the jump are compiled
+    first (see compile_release_range), falling back to the single release's
+    body when the listing fails, so a hiccup on the heavier endpoint never
+    loses the notes.
 
-    degraded is True whenever from_version was given (a real range was
-    genuinely expected) but this call still ended up returning only a
-    single release's own body, or nothing at all -- found live, 2026-12-17
-    (ESPHome, a GitHub rate-limit/network hiccup on the listing endpoint
-    specifically): release_notes_prefetch.py's own background cache has no
-    other way to tell "the best, complete answer" apart from "a best-effort
-    fallback for right now, worth trying again shortly" -- without it, a
-    single transient hiccup at the exact moment an update first became
-    pending got cached as if it were final, silently missing every
-    in-between release until the next version bump, with nothing left to
-    ever retry it. False whenever from_version was never given at all (no
-    range was ever expected, a single release's own body already is the
-    complete, correct answer) or the full range compiled successfully.
+    degraded is True when a range was expected but only a single body or
+    nothing came back, so release_notes_prefetch.py retries instead of
+    caching it as final. False without from_version or when the full range
+    compiled.
 
-    For home-assistant/core specifically, every .0 release's own body in the
-    result (compiled range or single release alike) is replaced outright
-    with that release's own blog announcement intro (_async_fetch_core_
-    announcement's own short, human-written frontmatter description), never
-    shown alongside GitHub's raw PR-list body -- direct user feedback,
-    2026-08-08: Core releases every month or so, so a real multi-version
-    jump (e.g. 2026.7.0 -> 2026.8.4) routinely spans a .0 boundary, and the
-    same "just the intro, not the technical PR list" rule already applied to
-    the *latest* .0 (see the frontend's old withCoreAnnouncement, now
-    removed in favor of doing this once here, for every .0 in range, not
-    just the last one) has to hold for every .0 release encountered in that
-    range, not only the newest. Every patch release in the same range keeps
-    its own raw GitHub body untouched, same as any other integration.
+    For home-assistant/core every .0 release's body in the result is
+    replaced by its blog announcement intro, because a jump often crosses a
+    .0 boundary; patch releases keep their GitHub body.
 
-    Uses the linked GitHub account's own token when available (5000
-    requests/hour) rather than requiring it -- an unauthenticated request
-    still works for a public repo (60/hour), this is a nice-to-have
-    enrichment, not something worth gating behind linking an account (unlike
-    voting, which genuinely needs an identity). None whenever release_url
-    doesn't parse as a real GitHub release URL, or the lookup fails/404s for
-    any reason -- same graceful "nothing to add" treatment used throughout
-    this module."""
+    Uses the linked GitHub account's token when available (5000 requests an
+    hour instead of 60), but doesn't require one. None when release_url
+    isn't a GitHub release URL or the lookup fails."""
     parsed = parse_release_url(release_url)
     if parsed is None:
         _LOGGER.debug("Release notes: %r doesn't look like a GitHub release URL", release_url)
@@ -517,18 +399,12 @@ async def async_fetch_github_release_notes(
                     )
                 if response.status == 200:
                     releases = await response.json()
-                    # calendar_dot_zero_versions_between only ever returns
-                    # anything for two calendar-shaped versions -- found
-                    # live, 2026-12-17 (ESPHome, 2026.11.3 -> 2026.12.1):
-                    # without this, 2026.12.0 (neither this jump's own
-                    # from_version nor to_version, the only two versions
-                    # _async_ensure_releases_present otherwise defends) was
-                    # simply missing from GitHub's own /releases listing,
-                    # so its own blog-substituted summary never showed at
-                    # all, only 2026.12.1's. See that function's own
-                    # docstring for why this is the same already-known
-                    # listing quirk, just hitting an intermediate release
-                    # this time.
+                    # calendar_dot_zero_versions_between only returns something
+                    # for calendar-style versions. Without it, a .0 release
+                    # between the two versions (2026.12.0 in a 2026.11.3 to
+                    # 2026.12.1 jump) could be missing from GitHub's /releases
+                    # list, and its blog summary never showed. See that
+                    # function.
                     ensure_present = [v for v in (from_version, to_version) if v]
                     if from_version and to_version:
                         ensure_present.extend(calendar_dot_zero_versions_between(from_version, to_version))
@@ -558,15 +434,9 @@ async def async_fetch_github_release_notes(
                     if from_version:
                         selected = select_release_range(releases, from_version, tag)
                         if selected:
-                            # Capped the same way, for the same reason, as
-                            # _async_ensure_releases_present's own sibling
-                            # fetch right above -- found by /simplify,
-                            # 2026-12-17: a multi-month-overdue jump can
-                            # feed `selected` just as many entries as that
-                            # other loop, each its own concurrent GitHub-
-                            # raw-content fetch inside _async_blog_aware_
-                            # section, left unguarded while the neighbor
-                            # was already fixed for the identical problem.
+                            # Capped like _async_ensure_releases_present's
+                            # fetch above, because a long-overdue jump can feed
+                            # just as many entries here.
                             sections = await _gather_capped(
                                 selected,
                                 lambda release: _async_blog_aware_section(
@@ -583,11 +453,8 @@ async def async_fetch_github_release_notes(
                             compiled = "\n\n".join(sections)
                             if compiled:
                                 return (owner, repo, compiled, corrected_url, False)
-                    # matched already carries this exact release's own body --
-                    # found by review, 2026-08-01: falling through to the
-                    # single-tag fetch below used to re-request the very same
-                    # release a second time whenever from_version was absent,
-                    # or its own compile attempt above found nothing usable.
+                    # matched already holds this release's body, so the
+                    # single-tag fetch below isn't needed.
                     if matched is not None:
                         owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(
                             hass, owner, repo, matched, tag, corrected_url, access_token
@@ -610,10 +477,9 @@ async def async_fetch_github_release_notes(
     except Exception:
         _LOGGER.debug("Release notes: single-tag fetch for %s/%s@%s raised", owner, repo, tag, exc_info=True)
         return (owner, repo, None, None, True)
-    # Same "## {tag_name}" heading (and Core .0 intro-substitution) treatment
-    # as the matched-release path above, for the same reason -- this is
-    # reached whenever from_version/to_version were both absent, or the
-    # listing fetch above failed.
+    # Same "## {tag_name}" heading and Core .0 substitution as the
+    # matched-release path. Reached when neither from_version nor to_version
+    # was given, or the listing fetch failed.
     owner_, repo_, notes_, corrected_url_ = await _async_single_release_result(hass, owner, repo, data, tag, None, access_token)
     return (owner_, repo_, notes_, corrected_url_, bool(from_version))
 
@@ -623,11 +489,9 @@ _R = TypeVar("_R")
 
 
 async def _gather_capped(items: Iterable[_T], fn: Callable[[_T], Awaitable[_R]]) -> list[_R]:
-    """asyncio.gather(*(fn(item) for item in items)), capped at
-    _MAX_CONCURRENT_GITHUB_FETCHES concurrent calls -- shared by both
-    this module's own call sites that used to each carry their own,
-    otherwise identical, semaphore-wrapped gather (found by /simplify,
-    2026-12-20)."""
+    """asyncio.gather(*(fn(item) for item in items)), with at most
+    _MAX_CONCURRENT_GITHUB_FETCHES calls at once; shared by this module's
+    two call sites."""
     semaphore = asyncio.Semaphore(_MAX_CONCURRENT_GITHUB_FETCHES)
 
     async def _capped(item: _T) -> _R:
@@ -646,15 +510,14 @@ async def _async_single_release_result(
     corrected_url: str | None,
     access_token: str | None,
 ) -> tuple[str, str, str | None, str | None]:
-    """(owner, repo, notes, corrected_url) for a single already-fetched release dict -- shared by
-    async_fetch_github_release_notes's own matched-release path and its single-tag fallback, which
-    both used to build this same tuple independently. Stays a 4-tuple, unlike its own caller's 5-tuple
-    (see that function's own degraded comment) -- whether a single release is a degraded answer or
-    the genuinely correct one depends on whether from_version was ever given at all, something this
-    narrower helper has no reason to know about.
+    """(owner, repo, notes, corrected_url) for an already fetched release
+    dict, shared by async_fetch_github_release_notes's matched-release path
+    and its single-tag fallback. It stays a 4-tuple, because whether a
+    single release is degraded depends on from_version, which this helper
+    doesn't know.
 
-    access_token only decides whether a download count is added, not
-    whether the release is fetched."""
+    access_token only decides whether a download count is added, not whether
+    the release is fetched."""
     downloads = release_download_count(release, repo) if access_token else None
     notes = await _async_blog_aware_section(
         hass, owner, repo, release.get("tag_name", tag), release.get("body"), release.get("published_at"), downloads
@@ -665,55 +528,28 @@ async def _async_single_release_result(
 async def _async_ensure_releases_present(
     hass: HomeAssistant, headers: dict[str, str], owner: str, repo: str, releases: list[dict[str, Any]], versions: list[str]
 ) -> list[dict[str, Any]]:
-    """`releases` (GitHub's own newest-first /releases listing), with any of
-    `versions` spliced in at its own chronologically-correct position if
-    missing from that listing entirely -- found live, 2026-08-08, on a real
-    Home Assistant Core .0 release (2026.8.0): a genuine, published,
-    non-draft, non-prerelease release can be completely absent from GitHub's
-    own /releases *list* endpoint while still fetching fine, with real data,
-    directly by its own tag (`GET /releases/tags/{tag}`, confirmed live: a
-    real id, published_at, and body, sitting chronologically between
-    2026.8.0's own last beta and 2026.8.1) -- a GitHub-side listing quirk,
-    not anything wrong with the release itself. select_release_range's own
-    from_version/target_tag index lookups then silently treated it as
-    "doesn't exist", which (for the from_version case specifically) fell
-    through to its own documented "walk to the end of the fetched page"
-    recovery -- meant for a genuinely too-old installed version, not a
-    same-page release GitHub's list just happened to skip -- confirmed
-    live: a single-version jump (2026.8.0 -> 2026.8.1) showed a multi-month
-    wall of notes going all the way back to 2026.5.3 instead.
+    """`releases` (GitHub's newest-first /releases list) with any of
+    `versions` missing from it spliced in at the right place. A published
+    release can be absent from the list while still fetching fine by tag
+    (`GET /releases/tags/{tag}`), and select_release_range then treated it
+    as nonexistent and walked to the end of the page, so a single-version
+    jump showed months of notes.
 
-    Splices by published_at (newest-first, same ordering compile_release_
-    range already assumes throughout) rather than appending at the end --
-    the missing release's real position in the list matters for both the
-    prerelease-skip window and the from_version stop condition.
+    Spliced by published_at, because the position matters for the prerelease
+    window and the from_version stop.
 
-    Silently leaves `releases` unchanged for any version that also fails
-    this direct fetch (a genuinely non-existent tag, or a real network
-    failure, or -- for a non-Core entity whose real tags carry a prefix
-    (e.g. "v24.0.1") -- a plain, unprefixed `version` that was never a real
-    tag string to begin with) -- same graceful "best effort" treatment as
-    the rest of this module; select_release_range's own existing "not
-    found" fallback still applies in that case, unchanged."""
+    Versions that also fail the direct fetch (a nonexistent tag, a network
+    error, or an unprefixed version whose real tag is "v24.0.1") are left
+    out, and select_release_range's own fallback applies."""
     present = {strip_version_prefix(r.get("tag_name", "")) for r in releases}
     missing = {v for v in versions if strip_version_prefix(v) not in present}
     if not missing:
         return releases
     session = async_get_clientsession(hass)
-    # Capped, not a bare asyncio.gather over every missing tag at once --
-    # found by code review, 2026-12-17: calendar_dot_zero_versions_between
-    # can now feed in one entry per calendar month a jump spans, which for
-    # an installed_version years out of date is dozens of entries, each its
-    # own concurrent GitHub request, in a single release-notes fetch. Same
-    # "stay gentle" reasoning as coordinator.py's own _STARTUP_QUERY_STAGGER
-    # and release_notes_prefetch.py's own _PREFETCH_STAGGER, just a
-    # concurrency cap here instead of a start-time stagger: these requests
-    # have no natural one-at-a-time loop to space out (they're already
-    # gathered together), so bounding how many run at once is the direct
-    # equivalent. _gather_capped (shared with this module's own sibling
-    # fetch above) already uses _MAX_CONCURRENT_GITHUB_FETCHES, the same
-    # number release_notes_prefetch.py picked for the identical reason, so
-    # tuning one without the other can't silently drift.
+    # Capped, because calendar_dot_zero_versions_between can return one entry
+    # per month of the jump, dozens for a very outdated version. _gather_capped
+    # uses _MAX_CONCURRENT_GITHUB_FETCHES, the same limit
+    # release_notes_prefetch.py uses.
 
     async def _fetch(tag: str) -> dict[str, Any] | None:
         try:
@@ -758,28 +594,17 @@ async def _async_blog_aware_section(
     published_at: str | None = None,
     downloads: int | None = None,
 ) -> str | None:
-    """"## {tag_name}\n\n{body}", except for a project whose own monthly .0
-    releases are better explained by its own release-announcement blog than
-    by GitHub's raw PR-list body -- home-assistant/core (async_fetch_core_
-    announcement) and esphome/esphome (async_fetch_esphome_announcement,
-    added 2026-12-17, same reasoning, direct user feedback after noticing
-    ESPHome's own release-notes link never showed anything but a bare,
-    always-current changelog URL, see hacs_identity.py's own
-    _ESPHOME_CHANGELOG_URL_RE comment), looked up by (owner, repo) in
-    BLOG_ANNOUNCEMENT_FETCHERS rather than a per-project bool -- a third
-    project needing the same treatment is then one dict entry, not a new
-    parameter threaded through every caller. Confirmed live, 2026-08-08,
-    that only the short intro sentence belongs here for Core's own .0
-    releases too, not the blog post's full body -- the same rule, already
-    settled then, simply generalized here rather than re-litigated for
-    ESPHome.
+    """A "## {tag_name}" heading followed by the body, except for projects
+    whose monthly .0 releases are better explained by their blog
+    announcement than by GitHub's PR list: home-assistant/core
+    (async_fetch_core_announcement) and esphome/esphome
+    (async_fetch_esphome_announcement), looked up in
+    BLOG_ANNOUNCEMENT_FETCHERS by (owner, repo). Only the short intro is
+    used, not the whole post.
 
-    Falls back to the raw GitHub body when the announcement fetch itself
-    finds nothing (a changelog/blog-post parsing miss, or a network error)
-    -- same graceful "show what's real" treatment as the rest of this
-    module, better an unexpected PR list than an empty section. None (no
-    heading either) whenever there ends up nothing at all to show, so an
-    empty section never contributes a bare heading to the eventual join."""
+    Falls back to the GitHub body when the announcement fetch finds nothing.
+    None, without a heading, when there is nothing to show, so an empty
+    section adds no bare heading."""
     fetch_announcement = BLOG_ANNOUNCEMENT_FETCHERS.get((owner, repo))
     if fetch_announcement is not None and strip_version_prefix(tag_name).endswith(".0"):
         announcement = await fetch_announcement(hass, tag_name)
@@ -801,22 +626,12 @@ async def _async_blog_aware_section(
         vol.Required("release_url"): str,
         vol.Optional("from_version"): str,
         vol.Optional("to_version"): str,
-        # Optional: entity_id lets this re-derive a fresh, correct
-        # release_url instead of trusting the caller's own, straight
-        # through corrected_release_url (same function coordinator.py/
-        # install_log.py already use) -- direct user feedback, 2026-08-08,
-        # found on a real History item for a jump that landed on Core's own
-        # 2026.8.0: install_log.py's own entries carry a *frozen* snapshot
-        # of release_url, captured once at install time. An install logged
-        # before corrected_release_url existed at all (this project's own
-        # 0.8.0) still carries Core's old, broken, non-version-specific
-        # native release_url ("https://www.home-assistant.io/latest-
-        # release-notes/", never a real github.com URL) -- parse_release_url
-        # can't do anything with that, so the whole release-notes fetch
-        # silently came back empty, no heading, no intro, nothing. A no-op
-        # for every entity_id corrected_release_url doesn't special-case
-        # (everything except Core/Supervisor/OS), so passing this whenever
-        # it's known is always safe, not just for Core.
+        # Optional: with entity_id a correct release_url is derived again
+        # through corrected_release_url instead of trusting the caller's.
+        # install_log.py entries keep the release_url captured at install time,
+        # and old Core entries still have a non-GitHub URL that
+        # parse_release_url can't use. A no-op for everything except Core,
+        # Supervisor and OS.
         vol.Optional("entity_id"): str,
     }
 )
@@ -831,16 +646,10 @@ async def _handle_github_release_notes(hass: HomeAssistant, connection: websocke
     entity_id = msg.get("entity_id")
     if entity_id and to_version:
         release_url = corrected_release_url(entity_id, release_url, to_version) or release_url
-    # Fast path: install_log.py's own async_log_install already ran this
-    # exact fetch, the moment this entity's install actually happened (see
-    # release_notes_cache.py's own `history` floor) -- a hit here is the
-    # same text a fresh fetch would return anyway (nothing about a GitHub
-    # release's own content changes once it's already installed), just
-    # without the live round-trip. entity_id is required for this: `history`
-    # is keyed by it, and this handler's own caller only ever passes it for
-    # a real History entry (see update-manager-panel.js's own
-    # _fetchGithubReleaseNotesFallback callers), never for the pending-
-    # update dialog (which goes through get_release_notes instead).
+    # Fast path: install_log.py's async_log_install already fetched this at
+    # install time (release_notes_cache.py's `history`), and an installed
+    # release's notes don't change. Needs entity_id, because `history` is keyed
+    # by it; only History entries pass one.
     if entity_id:
         cached_result = data.release_notes_cache.get_from_history(entity_id, from_version, to_version)
         if cached_result is not None:
@@ -876,12 +685,10 @@ async def _handle_github_release_notes(hass: HomeAssistant, connection: websocke
     }
 )
 async def _handle_blog_announcement(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """The one project-agnostic replacement for the former
-    _handle_core_announcement/_handle_esphome_announcement pair -- see
-    BLOG_ANNOUNCEMENT_FETCHERS' own comment. None's own "nothing to show"
-    shape returned both when (owner, repo) isn't a known project at all,
-    and when its own fetcher ran but found nothing -- same graceful
-    treatment either way, the frontend never needs to tell the two apart."""
+    """The project-agnostic replacement for the former Core and ESPHome
+    announcement handlers (see BLOG_ANNOUNCEMENT_FETCHERS). Returns the same
+    "nothing to show" shape for an unknown project and for a fetch that
+    found nothing."""
     fetch_announcement = BLOG_ANNOUNCEMENT_FETCHERS.get((msg["owner"], msg["repo"]))
     result = await fetch_announcement(hass, msg["latest_version"]) if fetch_announcement is not None else None
     connection.send_result(msg["id"], result if result is not None else {"url": None, "intro": None})
@@ -895,25 +702,15 @@ async def _handle_blog_announcement(hass: HomeAssistant, connection: websocket_a
     }
 )
 async def _handle_notifications_blueprint_usage(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """How many of the user's own automations already use this project's
-    own Notifications blueprint, so the panel can show a link to those
-    instead of (or next to) the plain "import it" link once it's already
-    in use.
+    """How many of the user's automations use this project's Notifications
+    blueprint, so the panel can link to them instead of only offering the
+    import link.
 
-    A user's own saved blueprint file can land at any path at all (direct
-    user feedback, first version of this feature hardcoded
-    "update_manager/notifications.yaml", our own repo's path, which only
-    ever matched a dev checkout of this very project -- confirmed against
-    home-assistant/core's own real importer.py: a URL import's own
-    *suggested* filename is "<github-owner>/<file-basename>.yaml", not the
-    source repo's folder structure, and that's only ever a suggestion the
-    user can freely rename before saving). So this finds the right path by
-    matching on metadata instead of guessing one: every loaded "automation"
-    blueprint's own source_url (set from the exact URL it was originally
-    imported from, confirmed against blueprint/models.py) is compared
-    against our own known, published source URL, and whichever file
-    actually matches is the one automations_with_blueprint is asked about,
-    using that file's own real, current path."""
+    The saved file can be at any path (an imported blueprint is only
+    suggested "<github-owner>/<file-basename>.yaml" and can be renamed), so
+    the file is found by matching each automation blueprint's source_url
+    against our published URL, and automations_with_blueprint is asked about
+    that path."""
     usage_count = 0
     list_url = None
     domain_blueprints = hass.data.get(_BLUEPRINT_DOMAIN, {}).get("automation")
@@ -932,16 +729,9 @@ async def _handle_notifications_blueprint_usage(hass: HomeAssistant, connection:
                 continue  # A BlueprintException/None entry: a file that failed to load/validate.
             if blueprint.metadata.get("source_url") != NOTIFICATIONS_BLUEPRINT_SOURCE_URL:
                 continue
-            # automations_with_blueprint matches on the static
-            # referenced_blueprint property alone (confirmed against
-            # home-assistant/core's own real source) -- it has no concept
-            # of enabled/disabled, so a disabled automation would
-            # otherwise still count here. Direct user feedback: once the
-            # automation is off, it can never fire again, so it's no
-            # longer a real duplicate-notification risk (the one thing
-            # this count exists to warn about, see this function's own
-            # caller) -- filtered out here, not left for the panel to
-            # second-guess.
+            # automations_with_blueprint ignores whether an automation is
+            # enabled, so disabled ones are filtered out here: they can't send
+            # duplicate notifications.
             usage_count = sum(1 for entity_id in automations_with_blueprint(hass, path) if hass.states.is_state(entity_id, "on"))
             list_url = f"/config/automation/dashboard?blueprint={quote(path)}"
             break
@@ -956,16 +746,11 @@ async def _handle_notifications_blueprint_usage(hass: HomeAssistant, connection:
     }
 )
 async def _handle_notify_target_options(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """Populates the panel's own Phone field: every notify *entity* (a
-    device's own Companion App registration, dispatched via notify.
-    send_message) plus every legacy notify *service* (a YAML `notify: -
-    platform: group`/any other BaseNotificationService-based target, which
-    never shows up as an entity at all) -- excluding send_message itself,
-    the entity-based mechanism's own name, never a real target on its own.
-    Same split, same label convention, as ha-notify-dashboard's own
-    near-identical _mirror_dismiss_options, for the same
-    mirror_dismiss_to-shaped reason: an entity selector alone can never
-    show a legacy service, so both kinds need listing here by hand."""
+    """Fills the panel's Phone field: every notify entity (a Companion App
+    device, through notify.send_message) plus every legacy notify service
+    (such as a YAML group), except send_message itself. An entity selector
+    can't show legacy services, so both are listed here, as in
+    ha-notify-dashboard's _mirror_dismiss_options."""
     entity_options = [{"value": entity_id, "label": entity_id} for entity_id in sorted(hass.states.async_entity_ids("notify"))]
     service_options = [
         {"value": service, "label": f"{service} (notify group/service)"}
@@ -990,15 +775,9 @@ async def _handle_spook_blueprint_source(hass: HomeAssistant, connection: websoc
         {
             "source_url": info.source_url if info else None,
             "list_url": info.list_url if info else None,
-            # Not info.count: SpookBlueprintInfo deliberately doesn't use
-            # that name for its own count field (NamedTuple's own built-in
-            # .count(value) method already claims it, see that class's own
-            # docstring). info.count here silently returned that bound
-            # method object instead of a number, which can't be JSON-
-            # serialized, so this whole command failed every single time.
-            # Found live, 2026-11-10: a History dialog's own menu stayed
-            # stuck on "About" only, no Repository/Automations items, for
-            # exactly this reason.
+            # Not info.count: on a NamedTuple that is the built-in .count()
+            # method, which can't be serialized, so SpookBlueprintInfo uses
+            # another field name.
             "count": info.usage_count if info else None,
             "blueprint_domain": info.blueprint_domain if info else None,
         },
@@ -1031,19 +810,16 @@ def _handle_device_identity(hass: HomeAssistant, connection: websocket_api.Activ
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "update_manager/install_log",
-        # Set by the panel's own "load older history" click, or by the
-        # detail dialog's own backfill -- see update-manager-panel.js's own
-        # _loadOlderHistory. True asks for everything the default page below
-        # left out.
+        # Set by the panel's "load older history" click or the dialog's
+        # backfill (see _loadOlderHistory); True asks for everything the
+        # default page left out.
         vol.Optional("all"): bool,
     }
 )
 def _handle_install_log(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    # install_log.entries itself always stays the full, unpaginated,
-    # oldest-first list -- only this websocket *response* is ever sliced,
-    # so the two other reversed(data.install_log.entries) consumers in this
-    # file (_release_url_for_version/_from_version_for_version) are
-    # unaffected by anything below.
+    # install_log.entries stays the full, oldest-first list; only this response
+    # is sliced, so _release_url_for_version and _from_version_for_version are
+    # unaffected.
     data = _get_data(hass)
     all_entries = data.install_log.entries if data else []
     # Default (unpaginated) page: recent entries unioned with each entity's
@@ -1053,24 +829,15 @@ def _handle_install_log(hass: HomeAssistant, connection: websocket_api.ActiveCon
     # just because it's older than the recent window.
     keep = entries_to_keep_full_notes(all_entries, DEFAULT_PAGE_POLICY, dt_util.utcnow())
     if msg.get("all"):
-        # The complement of the default page's own `keep` set, not a date
-        # cursor -- found by code review, 2026-08-18: a date cutoff anchored
-        # to "the oldest entry the client currently has loaded" has a real
-        # gap, since a different entity's own per-entity-floor pick can be
-        # far older than that cutoff while still not being part of the
-        # default page itself (excluded there for being outside *its own*
-        # entity's floor and freshness window). Those entries -- newer than
-        # the client's oldest-loaded cursor, yet never sent in either
-        # response -- were permanently unreachable under the old scheme.
-        # The complement can't have that gap: it's defined as "everything
-        # not already in `keep`", by construction, regardless of dates.
+        # The complement of the default page's `keep` set rather than a date
+        # cursor: another entity's per-entity pick can be older than the
+        # client's oldest entry without being on the default page, and a date
+        # cutoff would never send it.
         entries = [entry for i, entry in enumerate(all_entries) if i not in keep]
         has_more = False
     else:
-        # has_more tells the panel whether its own "Toon oudere
-        # geschiedenis" button has anything to actually fetch -- on a quiet
-        # instance where every entry already fits this page, showing that
-        # button would be a dead end.
+        # has_more tells the panel whether its "show older history" button has
+        # anything to load.
         entries = [all_entries[i] for i in sorted(keep)]
         has_more = len(entries) < len(all_entries)
     connection.send_result(msg["id"], {"entries": entries, "has_more": has_more})
@@ -1082,10 +849,9 @@ def _handle_install_log(hass: HomeAssistant, connection: websocket_api.ActiveCon
     {
         vol.Required("type"): "update_manager/cancel_pending_install",
         vol.Required("entity_id"): str,
-        # The version to cancel auto-install for -- required, not read off
-        # an existing PendingAnnouncement server-side, since this can now
-        # be called before one exists yet (still "waiting", only
-        # projected, see install_manager.py's own async_cancel).
+        # The version to cancel auto-install for. Required, because this can be
+        # called before a PendingAnnouncement exists (see install_manager.py's
+        # async_cancel).
         vol.Required("to_version"): str,
     }
 )
@@ -1106,21 +872,15 @@ async def _handle_cancel_pending_install(
     {
         vol.Required("type"): "update_manager/retry_ai_check",
         vol.Required("entity_id"): str,
-        # Required, same "pin to the exact jump the dialog showed" reasoning
-        # cancel_pending_install's own to_version already documents -- a
-        # stale dialog's own click is simply a no-op server-side (see
-        # install_manager.py's own async_retry_ai_check) rather than
-        # retrying whatever jump happens to be live by the time this lands.
+        # Required, to pin the retry to the jump the dialog showed; a stale
+        # click is a no-op (see install_manager.py's async_retry_ai_check).
         vol.Required("to_version"): str,
     }
 )
 async def _handle_retry_ai_check(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """The panel's own per-entity "Try again" button, next to a failed AI
-    safety check in that one entity's own timeline -- awaited all the way
-    through (see install_manager.py's own async_retry_ai_check docstring),
-    unlike every other AI-check trigger in this module: the button itself
-    is a ha-progress-button that shows a spinner for exactly this long,
-    then re-reads the real result, direct user feedback, 2026-12-03."""
+    """The panel's "Try again" button next to a failed AI safety check.
+    Awaited until done (see async_retry_ai_check), because the progress
+    button shows a spinner until then and then reads the result."""
     data = _get_data(hass)
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
@@ -1135,16 +895,13 @@ async def _handle_retry_ai_check(hass: HomeAssistant, connection: websocket_api.
     {
         vol.Required("type"): "update_manager/force_ready",
         vol.Required("entity_id"): str,
-        # Required, not read off the entity's own current latest_version
-        # server-side -- pins the override to the exact jump the panel
-        # showed when the button was clicked, same reasoning
-        # cancel_pending_install's own to_version already documents.
+        # Required, to pin the override to the jump the panel showed.
         vol.Required("to_version"): str,
     }
 )
 async def _handle_force_ready(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """The panel's own "Ready now" button, in a still-"waiting" update's
-    dialog -- see coordinator.py's own async_force_ready docstring."""
+    """The panel's "Ready now" button for a "waiting" update; see
+    coordinator.py's async_force_ready."""
     data = _get_data(hass)
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
@@ -1159,13 +916,10 @@ async def _handle_force_ready(hass: HomeAssistant, connection: websocket_api.Act
     {vol.Required("type"): "update_manager/cancel_queued", vol.Required("entity_id"): str}
 )
 async def _handle_cancel_queued(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """The panel's own Cancel button, in the dialog of anything genuinely
-    waiting its turn, not yet dispatched (a queued Zigbee rollout entry or
-    a tier-blocked one alike) -- see rollout_manager.py's own
-    async_cancel_queued docstring. No coordinator refresh needed
-    afterwards: this entity's own staging status never changed (it was
-    "ready" the whole time), only the rollout manager's own bookkeeping
-    did, which the panel's own post-action _loadAll() already re-fetches."""
+    """The panel's Cancel button for anything waiting its turn and not yet
+    dispatched, a queued Zigbee rollout or a tier-blocked entry (see
+    rollout_manager.py's async_cancel_queued). No coordinator refresh is
+    needed, because the staging status didn't change."""
     data = _get_data(hass)
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
@@ -1182,39 +936,23 @@ async def _async_run_manual_install(
     service_data: dict[str, Any],
     ha_context: Context,
 ) -> None:
-    """The non-queued half of _handle_install's own dispatch, as its own
-    task (see that docstring for why it isn't awaited there) -- mirrors
-    install_manager.py's own _async_run_install exactly, down to the log
-    message, so a failure here gets the exact same "Failed updates"
-    notification an auto-install failure does (via handle_manual_install_
-    failure, deliberately without a backoff retry of its own, see that
-    method's own docstring).
+    """The non-queued half of _handle_install's dispatch, run as a task.
+    Mirrors install_manager.py's _async_run_install, so a failure gets the
+    same "Failed updates" notification (through
+    handle_manual_install_failure, without a retry).
 
-    Routed through data.install_manager.async_dispatch_install (its own
-    lock) rather than calling hass.services.async_call directly whenever
-    data exists, found live, 2026-11-04: a panel "Update all" click on a
-    real batch (14 updates) dispatched every one of them through this exact
-    function at once, none of them serialized against each other at all,
-    and HACS's own backup step shares a single /tmp/hacs_backup directory
-    across every install (see that lock's own comment), so several
-    installing at the same moment raced each other there. Falls back to the
-    bare service call whenever data is missing (the one case this already
-    tolerated before, see the required_version line below), same as it
-    always did."""
+    Goes through install_manager.async_dispatch_install and its lock,
+    because "Update all" otherwise dispatched every install at once and HACS
+    backups collide in one shared directory. Falls back to the plain service
+    call without data."""
     try:
         if data:
             await data.install_manager.async_dispatch_install(service_data, context=ha_context)
         else:
             await hass.services.async_call("update", "install", service_data, blocking=True, context=ha_context)
     except Exception as exception:
-        # Classified before logging, not after, so the log level can match
-        # install_manager.py's own auto-install path (_async_run_install):
-        # a too-old HA Core is a known, recoverable condition there,
-        # deliberately logged at debug instead of a full .exception
-        # traceback. Found by /simplify review, 2026-11-03: this path
-        # still always logged a full traceback for that exact same
-        # condition, the one place the two paths' otherwise-shared
-        # classification diverged.
+        # Classified before logging, so a too-old HA Core is logged at debug
+        # like the auto-install path rather than with a traceback.
         required_version = min_ha_version_required(exception) if data and to_version else None
         reason = failure_reason_for(exception) if required_version is None else None
         if required_version is not None:
@@ -1222,27 +960,15 @@ async def _async_run_manual_install(
                 "Update Manager postponed %s: needs Home Assistant %s or newer", entity_id, required_version
             )
         elif reason is not None:
-            # Same "known, recoverable, not actually wrong" reasoning as the
-            # required_version branch above, for the other labeled failure
-            # this project recognizes (Marketplace's own one-time "accept
-            # the warning" gate, see install_manager.py's own
-            # _MARKETPLACE_WARNING_NOT_ACCEPTED_KEY comment): nothing here
-            # needs a developer's traceback, a plain fact does the whole
-            # job. Found live, 2026-11-04: this path still always logged a
-            # full traceback for that exact same condition, same gap the
-            # 2026-11-03 /simplify review above already closed for the
-            # required_version case.
+            # The same for Marketplace's one-time "accept the warning" gate
+            # (see install_manager.py's _MARKETPLACE_WARNING_NOT_ACCEPTED_KEY):
+            # a known condition that needs no traceback.
             _LOGGER.debug("Update Manager's manual install for %s failed: %s", entity_id, reason)
         else:
             _LOGGER.exception("Update Manager's manual install failed for %s", entity_id)
         if data and to_version:
-            # Parked in self._postponed, same as install_manager.py's own
-            # auto-install path, rather than just a labeled "Failed updates"
-            # entry. Direct user feedback, 2026-11-02: a too-old HA Core
-            # is true regardless of which path discovered it, so a manual
-            # click learning it should update the same shared state auto-
-            # install itself will otherwise only rediscover much later, on
-            # its own schedule.
+            # Parked in self._postponed like the auto-install path, because a
+            # too-old HA Core is true however it was discovered.
             if required_version is not None:
                 await data.install_manager.async_mark_postponed(entity_id, to_version, required_version)
             else:
@@ -1258,61 +984,30 @@ async def _async_run_manual_install(
                 vol.Required("type"): "update_manager/install",
                 vol.Required("entity_id"): str,
             },
-            # A `backup` flag used to be a real, accepted (if ignored, see
-            # this handler's own docstring) field here, removed 2026-11-18
-            # once this was found to always decide the real value itself.
-            # Without extra=vol.REMOVE_EXTRA, any caller still sending one
-            # (a stale cached panel.js bundle, or a script/automation
-            # calling this websocket command directly, it's require_admin
-            # but otherwise unrestricted) now gets a hard validation
-            # failure on a call that used to succeed -- found by
-            # /code-review. Quietly dropped instead, same as
-            # save_settings' own established precedent just below for an
-            # unknown settings key. The outer vol.All(...) isn't optional
-            # here (unlike a bare vol.Schema(...)) -- HA's own
-            # websocket_command decorator reads schema.validators[0] to
-            # find the command's own "type", which only a vol.All wrapper
-            # exposes; a bare vol.Schema has no such attribute and breaks
-            # this integration's own import entirely (found live,
-            # 2026-11-24, confirmed via the real traceback: AttributeError,
-            # 'Schema' object has no attribute 'validators').
+            # A `backup` field used to be accepted here. vol.REMOVE_EXTRA
+            # quietly drops it instead of failing a stale panel or script, as
+            # save_settings does for unknown keys. The outer vol.All is
+            # required, because HA's websocket_command decorator reads
+            # schema.validators[0] for the command type, which a bare
+            # vol.Schema doesn't have.
             extra=vol.REMOVE_EXTRA,
         )
     )
 )
 async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """Explicit, user-initiated install (the panel's own Install button) --
-    not a plain passthrough to update.install, because the entity might
-    currently be "waiting" (postponed) or skipped (either a genuine user
-    skip, or our own hide_postponed auto-skip). Direct user feedback
-    (2026-07-17): choosing to install right now is a deliberate override of
-    all of that -- postponed/skipped should clear immediately, not linger
-    until the install itself finishes and a fresh state_changed happens to
-    reclassify it (which, for a plain in_progress toggle, coordinator.py's
-    own dedup wouldn't even trigger a re-classification for at all).
+    """The panel's Install button. Not a plain passthrough, because
+    installing now overrides a postponement or a skip (also our
+    hide_postponed one), which should clear immediately instead of after the
+    install.
 
-    update.install itself is dispatched as its own task, not awaited here
-    (blocking=True would tie up this handler for as long as the actual
-    install takes, e.g. a slow firmware flash) -- its own in_progress/
-    installed_version attributes stream back to the panel live through the
-    normal hass state-push mechanism regardless (see the panel's own
-    _updateInstallProgress/_updateDialogProgress). Wrapped in its own
-    try/except (see _async_run_manual_install below), found live,
-    2026-10-24, right after install_manager.py's own auto-install failures
-    started getting a real notification + backoff retry: this explicit,
-    user-clicked path had *less* failure visibility than an automatic one,
-    the wrong way around -- a bare async_create_task with no try/except at
-    all around it, so a real failure here just vanished into HA's own
-    generic unhandled-task-exception log, no Update Manager context, no
-    notification, nothing.
+    update.install runs as a task rather than awaited, because an install
+    can take long; its progress streams to the panel through state updates.
+    It is wrapped in _async_run_manual_install so a failure gets the same
+    notification as an automatic one.
 
-    Requests a backup under the exact same condition install_manager.py's
-    own _async_execute does (the entity's own supported_features includes
-    UpdateEntityFeature.BACKUP), not a frontend-supplied flag. Found live,
-    2026-11-18: the panel never actually sent one (update-manager-panel.js's
-    own Update all/Install call only ever passes entity_id), so this always
-    evaluated to no backup at all, for every entity, regardless of what it
-    supports."""
+    A backup is requested under the same condition as install_manager.py's
+    _async_execute (the entity supports UpdateEntityFeature.BACKUP), not
+    from a frontend flag."""
     entity_id = msg["entity_id"]
     data = _get_data(hass)
     if data:
@@ -1322,15 +1017,9 @@ async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveC
         await hass.services.async_call("update", "clear_skipped", {"entity_id": entity_id}, blocking=True)
     service_data = install_service_data(hass, entity_id)
 
-    # This connection's own user, not the default, fresh, contextless
-    # Context HA would otherwise create for a service call made from backend
-    # code. Found live, 2026-08-23: a genuinely user-clicked Update All
-    # showed up in History as install_method "External", indistinguishable
-    # from a real externally-triggered update, because neither dispatch path
-    # below used to pass this connection's own context through to the actual
-    # update.install call (see __init__.py's own "manual" vs "external"
-    # comment, and _QueuedEntry.ha_context's own comment for the queued
-    # case).
+    # This connection's user context rather than a fresh one, so History
+    # records the install as "manual" instead of "external" (see __init__.py's
+    # "manual" vs "external" comment and _QueuedEntry.ha_context).
     ha_context = connection.context(msg)
 
     # A no-op for anything that isn't part of an active multi-device Zigbee
@@ -1351,12 +1040,8 @@ async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveC
     if not queued:
         hass.async_create_task(_async_run_manual_install(hass, data, entity_id, to_version, service_data, ha_context))
     if data:
-        # Awaited, not left to the state_changed event clear_skipped above
-        # already schedules on its own -- that's a background task HA
-        # fires and forgets, not guaranteed to have run yet by the time
-        # this handler returns and the panel's own post-call _loadAll()
-        # re-fetches (same race already fixed once this session for
-        # save_settings/staging_skip.py's own skip/unskip calls).
+        # Awaited, because the state change from clear_skipped is handled in a
+        # background task that may not have run before the panel reloads.
         await data.coordinator.async_refresh_one(entity_id)
     connection.send_result(msg["id"], {"queued": queued})
 
@@ -1367,13 +1052,10 @@ async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveC
     {vol.Required("type"): "update_manager/stop_waiting", vol.Required("entity_id"): str}
 )
 async def _handle_stop_waiting(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """Same action as rollout_manager.py's own Repair issue fix-flow
-    (repairs.py), just reachable straight from the entity's own detail
-    dialog too, not only via Settings > Repairs -- one obvious place for
-    this action beats needing to know a Repair issue exists at all. Never
-    touches the install itself, only stops treating this entity as
-    blocking anything else -- see RolloutManager.async_stop_waiting_for's
-    own docstring."""
+    """The same action as rollout_manager.py's Repair issue fix flow
+    (repairs.py), also reachable from the entity's dialog. Never touches the
+    install; it only stops this entity from blocking others (see
+    RolloutManager.async_stop_waiting_for)."""
     data = _get_data(hass)
     if data:
         await data.rollout_manager.async_stop_waiting_for(msg["entity_id"])
@@ -1386,19 +1068,10 @@ async def _handle_stop_waiting(hass: HomeAssistant, connection: websocket_api.Ac
     {vol.Required("type"): "update_manager/skip", vol.Required("entity_id"): str}
 )
 async def _handle_skip(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """A genuine user-initiated skip (the panel's own Skip button) -- not
-    a plain passthrough like _handle_unskip below, because this one can
-    target an entity staging_skip.py already auto-skipped for
-    hide_postponed. Found live: clicking Skip there appeared to do nothing
-    at all -- skipped_version already equalled latest_version in real HA
-    state (the service call was a genuine no-op, no state_changed fired),
-    and is_own_skip kept claiming the entity as staging_skip.py's own,
-    leaving it classified as "waiting"/postponed instead of turning into a
-    real, visible "Skipped". Forgetting the record *before* calling the
-    service (so is_own_skip already disagrees by the time anything
-    re-evaluates), then forcing coordinator.py to refresh this one entity
-    immediately (since a no-op service call fires no event to trigger that
-    on its own) fixes both halves of that."""
+    """The panel's Skip button. If staging_skip.py already auto-skipped the
+    entity, update.skip changes nothing and is_own_skip keeps it
+    "postponed". So the record is forgotten first, and the entity is
+    refreshed afterwards because a no-op call fires no event."""
     entity_id = msg["entity_id"]
     data = _get_data(hass)
     if data:
@@ -1415,17 +1088,10 @@ async def _handle_skip(hass: HomeAssistant, connection: websocket_api.ActiveConn
     {vol.Required("type"): "update_manager/unskip", vol.Required("entity_id"): str}
 )
 async def _handle_unskip(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    # No bookkeeping of our own needed for the skip itself -- this only
-    # ever applies to a genuine user-initiated skip (see coordinator.py's
-    # own is_own_skip distinction, and the panel's "Skipped" group), never
-    # one staging_skip.py itself set, so there's no internal record to
-    # reconcile on our side. The explicit refresh below is needed anyway:
-    # found live, the panel's own post-call _loadAll() saw stale data
-    # (still "Skipped") requiring a manual page refresh -- clear_skipped's
-    # own resulting state_changed event is handled by coordinator.py as a
-    # separate scheduled task, not guaranteed to have run yet by the time
-    # this handler returns (same race already fixed for _handle_skip/
-    # _handle_install).
+    # No bookkeeping of our own, because this only applies to a real user skip.
+    # The explicit refresh is needed because coordinator.py handles
+    # clear_skipped's state change in a separate task that may not have run
+    # before the panel reloads.
     entity_id = msg["entity_id"]
     await hass.services.async_call("update", "clear_skipped", {"entity_id": entity_id}, blocking=True)
     data = _get_data(hass)
@@ -1452,14 +1118,10 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
 @websocket_api.require_admin
 @websocket_api.async_response
 @websocket_api.websocket_command(
-    # extra=vol.REMOVE_EXTRA (not the plain-dict default of rejecting
-    # unknown keys): found via live testing that a config entry's stored
-    # options can carry fields left over from an earlier settings design
-    # (e.g. the removed *_blocked/*_mode from before 2026-07-16) that HA
-    # never automatically cleans up. The panel now filters those out on its
-    # own (see pickKnownSettings in the panel JS), but the backend
-    # shouldn't hard-fail the whole save over stale keys either -- quietly
-    # dropping them here is the more robust half of that same fix.
+    # extra=vol.REMOVE_EXTRA, because stored options can carry keys from older
+    # settings versions that HA never cleans up. The panel already filters them
+    # (pickKnownSettings); the backend drops them too instead of failing the
+    # save.
     vol.All(
         vol.Schema(
             {
@@ -1489,10 +1151,9 @@ def _handle_get_settings(hass: HomeAssistant, connection: websocket_api.ActiveCo
                 vol.Required(CONF_SHOW_SKIPPED_UPDATES): bool,
                 vol.Required(CONF_SHOW_NOT_INSTALLABLE_UPDATES): bool,
                 vol.Required(CONF_TRUSTED_VOTERS): [str],
-                # 14 generated entries (2 per weekday, see const.py's own
-                # WEEKDAY_READY_OPTION_KEYS), not typed out by hand -- an
-                # empty string for the time half means "any time that day",
-                # anything else must be a real HH:MM.
+                # 14 generated entries, 2 per weekday (see const.py's
+                # WEEKDAY_READY_OPTION_KEYS). An empty time means "any time
+                # that day"; anything else must be HH:MM.
                 **{vol.Required(enabled_key): bool for enabled_key, _ in WEEKDAY_READY_OPTION_KEYS},
                 **{
                     vol.Required(time_key): vol.Any("", vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$"))
@@ -1515,13 +1176,10 @@ async def _handle_save_settings(hass: HomeAssistant, connection: websocket_api.A
     if not entry:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
-    # "Never" and "always" contradicting each other for the same entity has
-    # no sensible resolution -- rejected outright rather than silently
-    # picking a winner, see const.py's own CONF_WHITELISTED_ENTITIES
-    # comment. The panel's own entity pickers already filter each other's
-    # picks out so this shouldn't normally be reachable through the UI
-    # (see _buildAutoInstallCard), this is the backend's own last-resort
-    # guard for anything else that might save options directly.
+    # "Never" and "always" for the same entity can't both apply, so this is
+    # rejected (see const.py's CONF_WHITELISTED_ENTITIES). The panel's pickers
+    # already prevent it (see _buildAutoInstallCard); this guards other
+    # callers.
     overlap = set(msg[CONF_EXCLUDED_ENTITIES]) & set(msg[CONF_WHITELISTED_ENTITIES])
     if overlap:
         connection.send_error(
@@ -1532,15 +1190,8 @@ async def _handle_save_settings(hass: HomeAssistant, connection: websocket_api.A
         return
     options = {k: v for k, v in msg.items() if k not in ("type", "id")}
     hass.config_entries.async_update_entry(entry, options=options)
-    # Applied directly here too, awaited -- not just left to HA's own
-    # config entry update-listener (__init__.py's update_listener), which
-    # still also fires on its own (harmless: re-applying the same
-    # already-applied state is a no-op), but only as a background task HA
-    # schedules, never awaited by this handler. Found live: the panel's
-    # own save button reloads Updates/History right after this call
-    # resolves, and saw stale, not-yet-recomputed data (a newly-enabled
-    # "hide postponed" hadn't actually skipped anything yet) because that
-    # background task hadn't run yet at that point.
+    # Applied here too and awaited, because update_listener only runs as a
+    # background task and the panel reloads right after this call.
     await async_apply_options(hass, options)
     connection.send_result(msg["id"])
 
@@ -1604,16 +1255,9 @@ def _is_restart_pending(hass: HomeAssistant, entity_id: str, version: str) -> bo
 
 
 def _release_url_for_version(hass: HomeAssistant, data: UpdateManagerData, entity_id: str, version: str) -> str | None:
-    """The release_url that applies to this exact (entity_id, version) pair,
-    the single place that decides this instead of trusting each caller to
-    reconstruct it correctly (found by review, 2026-07-22: a first version
-    of this had the frontend supply release_url itself, fragile, easy for a
-    future caller to get subtly wrong or stale). Checked in two places:
-    install_log.py's own entries (a specific past install, e.g. voting from
-    the History tab, its own release_url captured at that exact time) first,
-    since that's authoritative for a version that isn't the entity's current
-    one; the entity's live state second, for the still-pending, not-yet-
-    installed case, where no install_log entry exists yet."""
+    """The release_url for this (entity_id, version) pair, decided in one
+    place instead of by the caller. install_log.py's entry for a past
+    install comes first; the entity's live state covers the pending update."""
     for entry in reversed(data.install_log.entries):
         if entry["entity_id"] == entity_id and entry["to_version"] == version:
             return entry.get("release_url")
@@ -1624,15 +1268,9 @@ def _release_url_for_version(hass: HomeAssistant, data: UpdateManagerData, entit
 
 
 def _from_version_for_version(hass: HomeAssistant, data: UpdateManagerData, entity_id: str, version: str) -> str | None:
-    """The from_version (the version upgraded *from*) that applies to this
-    exact (entity_id, version) pair -- mirrors _release_url_for_version's
-    own two-case shape exactly, so a vote/verdict lookup resolves the whole
-    jump (not just the destination) server-side, the same defensive
-    precedent this file already established for release_url. Checked in the
-    same two places: install_log.py's own entries (a specific past install,
-    e.g. voting from the History tab, already carries its own from_version)
-    first; the entity's live installed_version state second, for the
-    still-pending, not-yet-installed case."""
+    """The from_version for this (entity_id, version) pair, looked up like
+    _release_url_for_version so the whole jump is resolved server-side: the
+    install_log.py entry first, the live installed_version second."""
     for entry in reversed(data.install_log.entries):
         if entry["entity_id"] == entity_id and entry["to_version"] == version:
             return entry.get("from_version")
@@ -1645,14 +1283,9 @@ def _from_version_for_version(hass: HomeAssistant, data: UpdateManagerData, enti
 async def _resolve_identity_for_version(
     hass: HomeAssistant, data: UpdateManagerData, entity_id: str, version: str
 ) -> ResolvedIdentity | None:
-    """_release_url_for_version + _from_version_for_version +
-    resolve_full_identity, the one pairing both _handle_verdict_for_version
-    and _handle_vote need, resolved once instead of each handler repeating
-    these steps on its own (found by review: resolve_full_identity does a
-    device_registry lookup, worth not duplicating). None (rather than
-    calling resolve_full_identity with a bogus from_version) whenever the
-    from_version can't be determined at all -- same "can't identify this"
-    treatment as a missing release_url."""
+    """_release_url_for_version, _from_version_for_version and
+    resolve_full_identity together, shared by _handle_verdict_for_version
+    and _handle_vote. None when the from_version can't be determined."""
     release_url = _release_url_for_version(hass, data, entity_id, version)
     from_version = _from_version_for_version(hass, data, entity_id, version)
     if from_version is None:
@@ -1661,18 +1294,10 @@ async def _resolve_identity_for_version(
 
 
 async def _async_resolve_my_verdict(hass: HomeAssistant, data: UpdateManagerData, identity: ResolvedIdentity) -> str | None:
-    """Your own past verdict on this exact identity, local-cache-first
-    (my_votes.py, immediately available even just after voting, before
-    community-votes' own Action has processed it), falling back to your
-    real vote file on community-votes (one request, only when the local
-    record has nothing -- e.g. a vote cast before my_votes.py existed) and
-    backfilling the local record on success. The one place both
-    _handle_verdict_for_version ("what did I vote") and _handle_vote
-    ("is this a change of vote") need this exact lookup (found by review:
-    both used to repeat the same local-then-fallback-then-backfill steps
-    by hand, and the _handle_vote copy was missing the backfill, silently
-    paying the extra request again on every future check until an actual
-    vote was cast)."""
+    """Your own verdict on this identity: the local my_votes.py record first
+    (available right after voting), otherwise your vote file on
+    community-votes, which is then stored locally. Shared by
+    _handle_verdict_for_version and _handle_vote."""
     my_verdict = data.my_votes_manager.my_verdict(identity.jump_key)
     if my_verdict is not None:
         return my_verdict
@@ -1703,14 +1328,10 @@ async def _async_resolve_my_verdict(hass: HomeAssistant, data: UpdateManagerData
 
 
 def _is_own_repo(identity: ResolvedIdentity | None, username: str | None) -> bool:
-    """Whether username (the linked GitHub account) is identity's own repo
-    owner -- shared by _handle_vote's own is_own_repo_healthy_vote and
-    _handle_verdict_for_version's own own_repo (found by /simplify review:
-    both independently repeated this exact owner_repo/username comparison).
-    owner_repo is only ever set for the "hacs" identity category (see
-    hacs_identity.py); a blueprint identity's own blueprint_identity isn't
-    checked here, matching process-vote.yml's own "hacs only" asymmetric-
-    weight rule this mirrors."""
+    """Whether username (the linked GitHub account) owns the identity's
+    repo; shared by _handle_vote and _handle_verdict_for_version. owner_repo
+    only exists for "hacs" identities, matching process-vote.yml's "hacs
+    only" weighting rule."""
     return bool(
         identity is not None
         and identity.owner_repo
@@ -1733,42 +1354,17 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
     if not data:
         connection.send_error(msg["id"], "not_found", "Update Manager isn't set up")
         return
-    # Reported separately from "verdict", not left for the frontend to infer
-    # from a null verdict alone: found by review, 2026-07-22, many update
-    # entities (every Zigbee/ZHA device firmware update, for one, the exact
-    # category this project's own rollout-pacing feature paces) have no
-    # release_url at all and can never be identified, "not yet rated" and
-    # "can never be rated" look identical as a bare null verdict otherwise.
-    # The panel uses this to hide vote controls entirely for these, instead
-    # of offering a button that would always fail.
+    # Reported separately from "verdict": many update entities, such as Zigbee
+    # firmware, have no release_url and can never be identified, which a null
+    # verdict alone can't tell from "no votes yet". The panel hides the vote
+    # controls for these.
     identity = await _resolve_identity_for_version(hass, data, msg["entity_id"], msg["version"])
-    # Deliberately always the uncached fetch, never CommunityVerdictManager's
-    # own time-cached entry (tried once, reverted live 2026-07-22): that
-    # cache is fine for the passive Updates-tab badge, up to an hour stale
-    # is invisible there, but a user opening this exact dialog to check on a
-    # vote they just cast found it showing that same up-to-an-hour-old
-    # cached answer even after clicking the panel's own refresh button,
-    # since nothing about a manual dialog open invalidates that cache
-    # early. One extra live HTTP GET per dialog open is the right,
-    # deliberate price for "always tell the truth right now" on an
-    # interactive, user-initiated check.
-    # Gathered concurrently, not two sequential awaits -- found by code
-    # review, 2026-07-27: these are fully independent (the community-verdict
-    # fetch never depends on your own vote, or vice versa), but
-    # _async_resolve_my_verdict's own fallback path (no local my_votes.py
-    # record yet) does its own separate live HTTP GET too, so the old
-    # sequential order doubled this dialog-open's real network latency in
-    # exactly that case.
-    # Resolved up front, not after the fetch: passed straight into
-    # async_fetch_verdict_uncached so it can exclude your own entry from
-    # the generic list *before* capping it, and find your own reason via a
-    # direct, cap-independent lookup instead of searching the (possibly
-    # already-missing-you) capped result afterward -- found by review,
-    # 2026-07-29: the previous post-hoc "search the capped list for my own
-    # username" approach could silently come back empty whenever enough
-    # other, more recent votes existed, even though a real reason existed
-    # (see problematic_reasons_from_payload's own docstring for the full
-    # reasoning).
+    # Always the uncached fetch: after voting, the user expects the dialog to
+    # show the current state, not CommunityVerdictManager's hour-old cache. Run
+    # concurrently with your own verdict lookup, which can make its own
+    # request. Resolved first and passed to async_fetch_verdict_uncached, so
+    # your entry is excluded from the list before it is capped and your reason
+    # is found directly (see problematic_reasons_from_payload).
     username = data.github_auth_manager.linked_username if data else None
     if identity is not None:
         (
@@ -1778,32 +1374,17 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
             async_fetch_verdict_uncached(hass, identity, data.community_verdict_manager.trusted_voters, username),
             _async_resolve_my_verdict(hass, data, identity),
         )
-        # Self-heals my_votes.py's own local record against a vote that's
-        # been deleted directly on community-votes (direct user feedback,
-        # 2026-08-01: the panel kept showing "you voted" with no way to
-        # vote again, since the local record alone was ever consulted once
-        # it had *any* entry -- see _async_resolve_my_verdict's own
-        # docstring). Both this fetch and _async_resolve_my_verdict's own
-        # cache-first lookup already ran above; reusing my_live_verdict here
-        # costs nothing extra. Gated on all three: fetch_ok (never trust an
-        # absence caused by a transient failure, not a real one -- see
-        # EMPTY_VERDICT_RESULT's own comment), my_verdict is not None (only
-        # a remembered vote can ever need forgetting), and is_stale (a vote
-        # just cast is expected to be briefly missing from the live payload
-        # while community-votes' own Action is still processing it -- must
-        # keep being trusted regardless of what this same fetch just said,
-        # or that exact "not yet rated" bug comes right back).
+        # Corrects my_votes.py's record for a vote deleted on community-votes,
+        # so the panel doesn't keep showing "you voted". Only when the fetch
+        # worked (see EMPTY_VERDICT_RESULT), a vote is remembered, and it is
+        # stale; a fresh vote can be briefly missing while process-vote.yml is
+        # still running.
         if fetch_ok and my_verdict is not None and my_live_verdict is None:
             if data.my_votes_manager.is_stale(identity.jump_key, _STALE_VOTE_GRACE_PERIOD):
                 await data.my_votes_manager.async_forget(identity.jump_key)
                 my_verdict = None
-        # Already paid for a genuinely live, uncached fetch above (see this
-        # handler's own docstring for why) -- shares that same answer with
-        # the row's own badge too instead of throwing it away once this
-        # dialog closes, direct user feedback, 2026-12-04. Gated on
-        # fetch_ok: a transient failure already falls back to EMPTY_VERDICT_RESULT-
-        # shaped zeros above, which would otherwise overwrite a perfectly
-        # good existing cache entry with a wrong "nobody's voted" one.
+        # Shares this live result with the row's badge too. Only when the fetch
+        # worked, so a failure's zeros don't overwrite a good cache entry.
         if fetch_ok:
             data.coordinator.patch_cached_community_verdict(
                 msg["entity_id"], msg["version"], verdict, trusted_vote, trusted_voters_matched
@@ -1811,11 +1392,9 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
     else:
         verdict, other_jumps, trusted_vote, trusted_voters_matched, problematic_reasons, my_reason, _, _ = EMPTY_VERDICT_RESULT
         my_verdict = None
-    # A vote on your own repo is still accepted (see _handle_vote's own
-    # is_own_repo_healthy_vote), but it never moves the public tally, so
-    # the Updates-tab vote-nudge (its own _scanVoteNudgeCandidates) uses
-    # this to skip offering these at all -- nudging someone to vote on
-    # their own release is pointless.
+    # A vote on your own repo is accepted but doesn't count (see _handle_vote's
+    # is_own_repo_healthy_vote), so the vote nudge (_scanVoteNudgeCandidates)
+    # skips these.
     own_repo = _is_own_repo(identity, username)
     connection.send_result(
         msg["id"],
@@ -1825,42 +1404,29 @@ async def _handle_verdict_for_version(hass: HomeAssistant, connection: websocket
             "my_verdict": my_verdict,
             "own_repo": own_repo,
             "restart_pending": _is_restart_pending(hass, msg["entity_id"], msg["version"]),
-            # Every other jump landing on this same destination version
-            # (direct user feedback, 2026-07-24), my own jump excluded --
-            # "verdict"/"my_verdict" above already are my own jump, always
-            # shown first/primary in the dialog by construction.
+            # Every other jump to the same destination version, excluding your
+            # own, which "verdict" and "my_verdict" already cover.
             "other_jumps": other_jumps,
-            # Whether a configured trusted voter is among the people who
-            # voted on this exact jump (direct user feedback, 2026-07-27) --
-            # the same fact community_verdict.py's own cache already
-            # computes for the entity's *current* pending jump, now also
-            # available for an arbitrary History entry's jump.
+            # Whether a trusted voter voted on this jump, like
+            # community_verdict.py computes for the current pending jump, now
+            # for any History entry too.
             "trusted_vote": trusted_vote,
             "trusted_voters_matched": trusted_voters_matched,
-            # Every *other* problematic voter's own reason_category/notes/
-            # link for my own jump (direct user feedback, 2026-07-29): a
-            # vote's reason used to be write-only, collected on submission
-            # but never read back anywhere. Excludes your own (see
-            # my_reason below).
+            # The reason, notes and link of every other problematic voter for
+            # your jump. Your own is in my_reason below.
             "problematic_reasons": problematic_reasons,
-            # Your own reason, split out above -- shown attached to your own
-            # "You reported this jump as problematic" row instead of buried,
-            # unattributed, in the general list.
+            # Your own reason, shown on your "You reported this jump as
+            # problematic" row.
             "my_reason": my_reason,
         },
     )
 
 
 def _validate_web_url(value: str) -> str:
-    """Rejects anything but a real http(s) URL -- a vote's own link ends up
-    rendered as a clickable anchor for every Update Manager user who later
-    looks at this exact version jump, on every instance, via community-
-    votes (confirmed real, 2026-10-18, hacs/default PR review): a
-    javascript: (or other) scheme here is stored-XSS against all of them,
-    not just a mistake by whoever voted. The panel's own buildReasonItem
-    already refuses to render anything but http(s) as a link either way,
-    this closes the same hole from the submitting side too, matching
-    community-votes' own process-vote.yml validation on its end."""
+    """Only accepts real http(s) URLs: a vote's link is shown as a clickable
+    link to every user who looks at this jump, so a javascript: URL would be
+    stored XSS. The panel's buildReasonItem and process-vote.yml check this
+    too."""
     if urlsplit(value).scheme not in ("http", "https"):
         raise vol.Invalid("link must be an http or https URL")
     return value
@@ -1900,13 +1466,9 @@ async def _handle_vote(hass: HomeAssistant, connection: websocket_api.ActiveConn
         connection.send_error(msg["id"], "not_identifiable", "This update can't be identified for voting yet")
         return
 
-    # Split into two distinct messages (found live, 2026-08-16): a stored
-    # link that just failed to refresh (maybe transient, maybe not -- this
-    # single attempt can't tell) isn't the same situation as never having
-    # linked at all, and "Link your GitHub account first" read as if the
-    # link had never happened when it had. is_linked checked first, before
-    # attempting the refresh, so it reflects whether a link exists at all,
-    # not whatever this one attempt's outcome was.
+    # Two separate messages: a stored link that failed to refresh is not the
+    # same as never having linked. is_linked is checked before the refresh, so
+    # it reflects whether a link exists.
     if not data.github_auth_manager.is_linked:
         connection.send_error(msg["id"], "not_linked", "Link your GitHub account first")
         return
@@ -1918,15 +1480,10 @@ async def _handle_vote(hass: HomeAssistant, connection: websocket_api.ActiveConn
         )
         return
 
-    # Checked before submitting, not derived from the vote itself: this is
-    # the one place that already knows whether you voted on this exact
-    # version before, so the panel can say "updated" instead of "submitted"
-    # -- community-votes' own process-vote.yml now replaces a repeat vote
-    # from the same person instead of rejecting it as a duplicate
-    # (2026-07-23, direct user feedback: changing your mind about an update
-    # you already rated is a completely normal thing to want). Same
-    # local-then-fallback lookup _handle_verdict_for_version uses, so this
-    # reads correctly even for a vote cast before my_votes.py existed.
+    # Checked before submitting, so the panel can say "updated" instead of
+    # "submitted" when you change your vote; process-vote.yml replaces a repeat
+    # vote from the same person. Uses the same lookup as
+    # _handle_verdict_for_version.
     is_vote_update = await _async_resolve_my_verdict(hass, data, identity) is not None
 
     try:
@@ -1943,13 +1500,8 @@ async def _handle_vote(hass: HomeAssistant, connection: websocket_api.ActiveConn
         connection.send_error(msg["id"], "vote_failed", "Couldn't submit the vote, try again")
         return
     await data.my_votes_manager.async_remember(identity.jump_key, msg["verdict"])
-    # Mirrors process-vote.yml's own "Asymmetric weight for the repo owner
-    # (hacs only)" rule (weight 0 for a maintainer's own "healthy" vote --
-    # not an independent verification, just the maker approving their own
-    # release) so the panel can say so instead of silently showing a
-    # standing that doesn't reflect the vote just cast. Found live,
-    # 2026-07-30: a repo owner voting healthy on their own release saw
-    # "0 healthy" right after "Thanks for your vote!" with no explanation.
+    # Mirrors process-vote.yml's rule that a maintainer's own "healthy" vote on
+    # a hacs repo weighs 0, so the panel can explain why the tally didn't move.
     linked_username = data.github_auth_manager.linked_username
     is_own_repo_healthy_vote = msg["verdict"] == "healthy" and _is_own_repo(identity, linked_username)
     connection.send_result(
@@ -1958,9 +1510,8 @@ async def _handle_vote(hass: HomeAssistant, connection: websocket_api.ActiveConn
 
 
 def async_setup_websocket_api(hass: HomeAssistant) -> None:
-    """Registers the commands once. Safe to call again on entry reload
-    (e.g. after saving settings) -- HA raises on a duplicate registration,
-    so this is guarded rather than relying on callers."""
+    """Registers the commands once. Safe to call again on an entry reload,
+    because HA raises on a duplicate registration."""
     if hass.data.get(_WS_REGISTERED):
         return
     hass.data[_WS_REGISTERED] = True
