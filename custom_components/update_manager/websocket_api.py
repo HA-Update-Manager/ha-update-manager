@@ -753,7 +753,7 @@ async def _handle_notify_target_options(hass: HomeAssistant, connection: websock
     entity_options = [{"value": entity_id, "label": entity_id} for entity_id in sorted(hass.states.async_entity_ids("notify"))]
     service_options = [
         {"value": service, "label": f"{service} (notify group/service)"}
-        for service in sorted(hass.services.async_services().get("notify", {}))
+        for service in sorted(hass.services.async_services_for_domain("notify"))
         if service != "send_message"
     ]
     connection.send_result(msg["id"], {"options": entity_options + service_options})

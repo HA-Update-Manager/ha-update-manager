@@ -36,14 +36,7 @@ _TITLES = {
 PHONE_APP_NAME = "Update Manager"
 
 # The tag is per entity, not per category, so a newer push for an entity
-# replaces the older one. _GROUP stays per category.
-_GROUP = {
-    "scheduled": "update_manager_scheduled",
-    "installed": "update_manager_installed",
-    "failed": "update_manager_failed",
-    "manual": "update_manager_manual",
-    "stuck": "update_manager_stuck",
-}
+# replaces the older one. The group stays per category.
 # HA's light-mode design tokens, as in the blueprint; "stuck" uses the
 # blueprint's own purple.
 _COLOR = {
@@ -52,6 +45,29 @@ _COLOR = {
     "failed": "#b30532",
     "manual": "#9d3800",
     "stuck": "#6a1b9a",
+}
+
+
+_MESSAGES = {
+    "en": {
+        "scheduled": "{name} to version {to_version} on {when}.",
+        "installed": "{name} updated from {from_version} to {to_version}.",
+        "failed": "{name} couldn't be updated to version {to_version}. Check the Home Assistant logs, or install it manually.",
+        "failed_warning_not_accepted": "{name} needs you to open Marketplace once and accept its first-run warning.",
+        "manual": "{name}: {from_version} \u2192 {to_version}",
+        "stuck": "{name} got stuck installing version {to_version}. This won't cancel the install itself, which may still finish on its own.",
+    },
+    "nl": {
+        "scheduled": "{name} naar versie {to_version} op {when}.",
+        "installed": "{name} bijgewerkt van {from_version} naar {to_version}.",
+        "failed": "{name} kon niet worden bijgewerkt naar versie {to_version}. Bekijk de Home Assistant-logs, of installeer het handmatig.",
+        "failed_warning_not_accepted": "{name} heeft het nodig dat je Marketplace een keer opent en de eerste-keer-waarschuwing accepteert.",
+        "manual": "{name}: {from_version} \u2192 {to_version}",
+        "stuck": (
+            "{name} is vastgelopen tijdens het installeren van versie {to_version}. "
+            "Dit annuleert de installatie zelf niet, die mogelijk nog vanzelf afrondt."
+        ),
+    },
 }
 
 
@@ -83,43 +99,19 @@ def phone_message(
     when: str = "",
     reason: str = "",
 ) -> str:
-    """The blueprint's own per-category message, ported 1:1 (see this
-    module's own docstring for the two deliberate exceptions). `reason`
-    only matters for "failed": "warning_not_accepted" gets the same
-    distinct, actionable wording the other two install paths (plain
-    auto-install, manual install) already show for that exact condition,
-    everything else gets the generic failure message."""
-    if language == "nl":
-        if category == "scheduled":
-            return f"{name} naar versie {to_version} op {when}."
-        if category == "installed":
-            return f"{name} bijgewerkt van {from_version} naar {to_version}."
-        if category == "failed":
-            if reason == "warning_not_accepted":
-                return f"{name} heeft het nodig dat je Marketplace een keer opent en de eerste-keer-waarschuwing accepteert."
-            return f"{name} kon niet worden bijgewerkt naar versie {to_version}. Bekijk de Home Assistant-logs, of installeer het handmatig."
-        if category == "manual":
-            return f"{name}: {from_version} \u2192 {to_version}"
-        if category == "stuck":
-            return (
-                f"{name} is vastgelopen tijdens het installeren van versie {to_version}. "
-                "Dit annuleert de installatie zelf niet, die mogelijk nog vanzelf afrondt."
-            )
+    """The blueprint's per-category message (see the module docstring for
+    the two exceptions). `reason` only matters for "failed":
+    "warning_not_accepted" gets the same actionable wording the auto and
+    manual install paths show; anything else gets the generic message."""
+    messages = _MESSAGES.get(language, _MESSAGES["en"])
+    key = category
+    if category == "failed" and reason == "warning_not_accepted":
+        key = "failed_warning_not_accepted"
+    if key not in messages:
         raise ValueError(f"Unknown category: {category}")
-
-    if category == "scheduled":
-        return f"{name} to version {to_version} on {when}."
-    if category == "installed":
-        return f"{name} updated from {from_version} to {to_version}."
-    if category == "failed":
-        if reason == "warning_not_accepted":
-            return f"{name} needs you to open Marketplace once and accept its first-run warning."
-        return f"{name} couldn't be updated to version {to_version}. Check the Home Assistant logs, or install it manually."
-    if category == "manual":
-        return f"{name}: {from_version} \u2192 {to_version}"
-    if category == "stuck":
-        return f"{name} got stuck installing version {to_version}. This won't cancel the install itself, which may still finish on its own."
-    raise ValueError(f"Unknown category: {category}")
+    return messages[key].format(
+        name=name, to_version=to_version, from_version=from_version, when=when
+    )
 
 
 def phone_tag(entity_id: str) -> str:
@@ -127,7 +119,7 @@ def phone_tag(entity_id: str) -> str:
 
 
 def phone_group(category: str) -> str:
-    return _GROUP[category]
+    return f"update_manager_{category}"
 
 
 def phone_color(category: str) -> str:

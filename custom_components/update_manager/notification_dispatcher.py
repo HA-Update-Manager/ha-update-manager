@@ -37,6 +37,7 @@ from .const import (
     DEFAULT_NOTIFY_SETTINGS,
     DEFAULT_NOTIFY_TARGETS,
     DOMAIN,
+    localized_strings,
 )
 from .coordinator import UpdateManagerCoordinator
 from .install_manager import InstallManager, friendly_name
@@ -154,13 +155,11 @@ class NotificationDispatcher:
         self._notify_targets = list(targets)
 
     def _log(self, category: str, entity_id: str, to_version: str) -> None:
-        language = self.hass.config.language
-        messages = _LOGBOOK_MESSAGES.get(language, _LOGBOOK_MESSAGES["en"])
-        message = messages[category].format(to_version=to_version)
+        message = localized_strings(self.hass, _LOGBOOK_MESSAGES)[category].format(to_version=to_version)
         async_log_entry(self.hass, friendly_name(self.hass, entity_id), message, DOMAIN, entity_id)
 
     def _phone_enabled(self, category: str) -> bool:
-        return bool(self._notify_settings.get(_PHONE_TOGGLE_KEY[category], True))
+        return self._notify_settings[_PHONE_TOGGLE_KEY[category]]
 
     def _phone_url(self, category: str, entity_id: str, to_version: str = "") -> str:
         # "installed" links to History, which needs to know *which* install

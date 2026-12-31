@@ -2324,6 +2324,10 @@ const _KNOWN_WRAPPED_UPSTREAM = {
   "intermittech/quinled-firmware": { owner: "Aircoookie", repo: "WLED" },
 };
 
+function _escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function _findKnownWrappedUpstream(notes, ownOwner, ownRepo) {
   if (!ownOwner || !ownRepo) return null;
   const upstream = _KNOWN_WRAPPED_UPSTREAM[`${ownOwner.toLowerCase()}/${ownRepo.toLowerCase()}`];
@@ -2331,7 +2335,7 @@ function _findKnownWrappedUpstream(notes, ownOwner, ownRepo) {
   // Still requires the upstream project's name to appear in this release's
   // notes, as cheap insurance against a future release of the wrapper that
   // isn't a rebuild of that upstream version.
-  const nameRe = new RegExp(`\\b${upstream.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+  const nameRe = new RegExp(`\\b${_escapeRegExp(upstream.repo)}\\b`, "i");
   if (!nameRe.test(notes)) return null;
   return { owner: upstream.owner, repo: upstream.repo, tag: null };
 }
@@ -2419,7 +2423,7 @@ function _stripVersionPrefix(version) {
 
 function _findChangelogHeadingIndex(text, version) {
   if (!version) return null;
-  const escaped = _stripVersionPrefix(version).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = _escapeRegExp(_stripVersionPrefix(version));
   const match = new RegExp(`^#{1,6}[ \\t].*\\b[vV]?${escaped}(?![.\\-\\d])`, "m").exec(text);
   return match ? match.index : null;
 }
@@ -3036,11 +3040,11 @@ class UpdateManagerPanel extends HTMLElement {
   // The same "hass-notification" toast event real HA pages use
   // (src/util/toast.ts's showToast: a bubbling, composed CustomEvent that
   // reaches HA's toast manager). Shared by _refresh's confirmation and the
-  // Install button's error handler.
-  _showToast(message) {
+  // Install button's error handler. action ({ text, action }) adds a button.
+  _showToast(message, action = null) {
     this.dispatchEvent(
       new CustomEvent("hass-notification", {
-        detail: { message },
+        detail: action ? { message, action } : { message },
         bubbles: true,
         composed: true,
       })
@@ -4841,21 +4845,12 @@ class UpdateManagerPanel extends HTMLElement {
   // Shown when the disabled "Mark as healthy" is tapped before a restart.
   // A toast rather than a tooltip, because tooltips don't show on touch
   // screens, with a link to Repairs where the restart is offered.
-  _showRestartToRateToast(tr) {
-    this.dispatchEvent(
-      new CustomEvent("hass-notification", {
-        detail: {
-          message: tr.community_vote_restart_first,
-          // HA's own translated "Repairs" label.
-          action: {
-            text: this._hass.localize("ui.panel.config.repairs.caption") || "Repairs",
-            action: () => this._navigate("/config/repairs"),
-          },
-        },
-        bubbles: true,
-        composed: true,
-      })
-    );
+  _showRestartToVoteToast(tr) {
+    // HA's own translated "Repairs" label.
+    this._showToast(tr.community_vote_restart_first, {
+      text: this._hass.localize("ui.panel.config.repairs.caption") || "Repairs",
+      action: () => this._navigate("/config/repairs"),
+    });
   }
 
   _renderVoteNudgeCandidate(container, tr, entry, counts) {
@@ -7537,14 +7532,8 @@ class UpdateManagerPanel extends HTMLElement {
   // the row gets a shared dimmed, non-interactive class. Those cards rebuild
   // the whole form on every change; this one doesn't, so a caller that must
   // react live to another row's value re-applies this itself (see the AI
-  // entity-picker row below). draft: the Notifications dialog's five toggle
-  // rows (see _openNotificationsModal) use the same row shape but wait for the
-  // dialog's Save button, like _openListModal's draft. They read and write a
-  // local object instead of the shared this._formData, because edits there
-  // could be persisted by an unrelated field's autosave timer while the modal
-  // was open. slim: ha-settings-row's built-in [slim] attribute, for a tight
-  // group of rows (the Notifications dialog's category rows, Auto-update's
-  // size toggles). slim alone didn't close the visual gap, because
+  // entity-picker row below). slim: ha-settings-row's built-in [slim]
+  // attribute, for a tight group of rows (Auto-update's size toggles). slim alone didn't close the visual gap, because
   // ha-selector-boolean.ts's shadow CSS hardcodes a 56px min-height on its
   // internal ha-switch with no CSS hook. So a slim boolean row renders a bare
   // <ha-switch> directly, the same element ha-selector-boolean wraps, without
@@ -7552,7 +7541,7 @@ class UpdateManagerPanel extends HTMLElement {
   // ::slotted(ha-switch) padding rule (zeroed by slim) applies too. Non-slim
   // boolean rows (the master switch, hide_postponed) keep ha-selector, so that
   // ::slotted padding doesn't appear where it was never accounted for.
-  _buildSettingsRow(tr, { headingText, descriptionText, selector, key, coerce = (v) => v, disabled = false, disabledReason = null, draft = null, slim = false }) {
+  _buildSettingsRow(tr, { headingText, descriptionText, selector, key, coerce = (v) => v, disabled = false, disabledReason = null, slim = false }) {
     const row = document.createElement("ha-settings-row");
     row.slim = slim;
     row.classList.toggle("settings-row-disabled", disabled);
@@ -7564,19 +7553,13 @@ class UpdateManagerPanel extends HTMLElement {
     descriptionEl.slot = "description";
     descriptionEl.textContent = disabled ? disabledReason : descriptionText;
     if (descriptionEl.textContent) row.appendChild(descriptionEl);
-    const store = draft || this._formData;
     if (selector.boolean && slim) {
       const switchEl = document.createElement("ha-switch");
-      switchEl.checked = coerce(store[key]);
+      switchEl.checked = coerce(this._formData[key]);
       switchEl.disabled = disabled;
       switchEl.addEventListener("change", (e) => {
-        const value = e.target.checked;
-        if (draft) {
-          draft[key] = value;
-        } else {
-          this._formData = { ...this._formData, [key]: value };
-        }
-        if (!draft) this._scheduleAutosave();
+        this._formData = { ...this._formData, [key]: e.target.checked };
+        this._scheduleAutosave();
       });
       row.appendChild(switchEl);
       return row;
@@ -7591,7 +7574,7 @@ class UpdateManagerPanel extends HTMLElement {
     // default is always in _formData), so this is safe everywhere.
     control.required = false;
     control.disabled = disabled;
-    control.value = coerce(store[key]);
+    control.value = coerce(this._formData[key]);
     control.addEventListener("value-changed", (e) => {
       // undefined -> null, because a clearable single entity selector (the AI
       // safety check row) fires value-changed with detail.value undefined when
@@ -7601,13 +7584,9 @@ class UpdateManagerPanel extends HTMLElement {
       // key not provided") although None is accepted. Normalised here, where
       // every field's value-changed passes, instead of in each call site.
       const value = e.detail.value === undefined ? null : e.detail.value;
-      if (draft) {
-        draft[key] = value;
-      } else {
-        this._formData = { ...this._formData, [key]: value };
-      }
+      this._formData = { ...this._formData, [key]: value };
       control.value = value;
-      if (!draft) this._scheduleAutosave();
+      this._scheduleAutosave();
     });
     row.appendChild(control);
     return row;
@@ -8485,11 +8464,11 @@ class UpdateManagerPanel extends HTMLElement {
         catcher.setAttribute("role", "button");
         catcher.tabIndex = 0;
         catcher.setAttribute("aria-label", tr.community_vote_restart_first);
-        catcher.addEventListener("click", () => this._showRestartToRateToast(tr));
+        catcher.addEventListener("click", () => this._showRestartToVoteToast(tr));
         catcher.addEventListener("keydown", (ev) => {
           if (ev.key !== "Enter" && ev.key !== " ") return;
           ev.preventDefault();
-          this._showRestartToRateToast(tr);
+          this._showRestartToVoteToast(tr);
         });
         wrap.append(healthyBtn, catcher);
         (actionsRow || container).appendChild(wrap);

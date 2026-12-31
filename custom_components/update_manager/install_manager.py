@@ -279,8 +279,7 @@ class InstallManager:
         # (needs_manual_action_entity_ids), so its Sidebar notification
         # subscribes directly to the coordinator and to rollout_manager's queue
         # changes, like UpdateManagerNeedsManualActionSensor.
-        self._unsub_manual_action_coordinator_listener: Callable[[], None] | None = None
-        self._unsub_manual_action_rollout_listener: Callable[[], None] | None = None
+        self._unsub_manual_action: list[Callable[[], None]] = []
         # Fired whenever self._pending/self._failed change, i.e. right
         # alongside _refresh_pending_notification/_refresh_failed_notification
         # (see pending_entities/failed_entities below for the two sensors
@@ -520,12 +519,10 @@ class InstallManager:
         # 5-minute timer, like staging_skip.py's _on_recompute, so a user skip
         # in HA's UI clears a stale pending install right away.
         self._unsub_coordinator_listener = self._coordinator.async_add_listener(self._on_recompute)
-        self._unsub_manual_action_coordinator_listener = self._coordinator.async_add_listener(
-            self._refresh_manual_action_notification
-        )
-        self._unsub_manual_action_rollout_listener = self._rollout_manager.async_add_change_listener(
-            self._refresh_manual_action_notification
-        )
+        self._unsub_manual_action = [
+            self._coordinator.async_add_listener(self._refresh_manual_action_notification),
+            self._rollout_manager.async_add_change_listener(self._refresh_manual_action_notification),
+        ]
         self._refresh_manual_action_notification()
         # self._recently_installed is empty after a restart, so this dismisses
         # a leftover "Installed updates" notification.
@@ -746,12 +743,9 @@ class InstallManager:
         if self._unsub_coordinator_listener is not None:
             self._unsub_coordinator_listener()
             self._unsub_coordinator_listener = None
-        if self._unsub_manual_action_coordinator_listener is not None:
-            self._unsub_manual_action_coordinator_listener()
-            self._unsub_manual_action_coordinator_listener = None
-        if self._unsub_manual_action_rollout_listener is not None:
-            self._unsub_manual_action_rollout_listener()
-            self._unsub_manual_action_rollout_listener = None
+        for unsub in self._unsub_manual_action:
+            unsub()
+        self._unsub_manual_action = []
 
     async def async_cancel(self, entity_id: str, to_version: str, *, reason: str | None = None) -> None:
         """Cancels auto-install for this target version, also before a real
@@ -1173,7 +1167,7 @@ class InstallManager:
         pending = sorted((p for p in self._pending.values() if p.entity_id not in manual), key=lambda p: p.execute_at)
         # The Sidebar toggle only gates the notification; the sensor keeps
         # showing the real picture.
-        if not pending or not self._notify_settings.get(CONF_NOTIFY_SCHEDULED_SIDEBAR, True):
+        if not pending or not self._notify_settings[CONF_NOTIFY_SCHEDULED_SIDEBAR]:
             persistent_notification.async_dismiss(self.hass, _PENDING_NOTIFICATION_ID)
             return
         strings = localized_strings(self.hass, _NOTIFICATION_STRINGS)
@@ -1489,7 +1483,7 @@ class InstallManager:
         the same trigger sensor.py's own UpdateManagerFailedInstallsSensor
         refreshes from."""
         self._fire_listeners()
-        if not self._failed or not self._notify_settings.get(CONF_NOTIFY_FAILED_SIDEBAR, True):
+        if not self._failed or not self._notify_settings[CONF_NOTIFY_FAILED_SIDEBAR]:
             persistent_notification.async_dismiss(self.hass, _FAILED_NOTIFICATION_ID)
             return
         strings = localized_strings(self.hass, _FAILED_NOTIFICATION_STRINGS)
@@ -1524,7 +1518,7 @@ class InstallManager:
         """Rebuilds the single notification for self._recently_installed.
         Nothing empties it while running, so it is only dismissed when the
         toggle is off or after a restart (async_start calls this then)."""
-        if not self._recently_installed or not self._notify_settings.get(CONF_NOTIFY_INSTALLED_SIDEBAR, False):
+        if not self._recently_installed or not self._notify_settings[CONF_NOTIFY_INSTALLED_SIDEBAR]:
             persistent_notification.async_dismiss(self.hass, _INSTALLED_NOTIFICATION_ID)
             return
         strings = localized_strings(self.hass, _INSTALLED_NOTIFICATION_STRINGS)
@@ -1548,8 +1542,8 @@ class InstallManager:
         """Rebuilds the single notification for
         needs_manual_action_entity_ids, a derived view with its own
         coordinator and rollout_manager subscriptions (see async_start)."""
-        manual_ids = self.needs_manual_action_entity_ids()
-        if not manual_ids or not self._notify_settings.get(CONF_NOTIFY_MANUAL_SIDEBAR, False):
+        manual_ids = self._notify_settings[CONF_NOTIFY_MANUAL_SIDEBAR] and self.needs_manual_action_entity_ids()
+        if not manual_ids:
             persistent_notification.async_dismiss(self.hass, _MANUAL_ACTION_NOTIFICATION_ID)
             return
         strings = localized_strings(self.hass, _MANUAL_ACTION_NOTIFICATION_STRINGS)
