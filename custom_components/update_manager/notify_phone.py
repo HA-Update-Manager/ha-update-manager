@@ -114,8 +114,13 @@ def phone_message(
     )
 
 
-def phone_tag(entity_id: str) -> str:
-    return f"update_manager_{entity_id}"
+def phone_tag(entity_id: str, category: str = "") -> str:
+    """One tag per entity, so a newer push replaces the older one and an
+    entity leaving a category clears it. "installed" gets its own tag,
+    because the install also drops the entity from scheduled, manual or
+    failed, and that clear must not remove the installed push."""
+    suffix = "_installed" if category == "installed" else ""
+    return f"update_manager_{entity_id}{suffix}"
 
 
 def phone_group(category: str) -> str:

@@ -96,8 +96,19 @@ class TestPhoneMessage:
 
 
 class TestPhoneTagGroupColor:
-    def test_tag_is_entity_only_not_per_category(self):
+    def test_tag_is_per_entity_for_most_categories(self):
         assert notify_phone.phone_tag("update.router") == "update_manager_update.router"
+        for category in ("scheduled", "manual", "failed", "stuck"):
+            assert notify_phone.phone_tag("update.router", category) == "update_manager_update.router"
+
+    def test_installed_tag_survives_the_category_clear(self):
+        # The install drops the entity from scheduled or manual, which
+        # clears the per-entity tag; the installed push must not share it.
+        assert notify_phone.phone_tag("update.router", "installed") != notify_phone.phone_tag("update.router")
+
+    def test_failed_warning_message(self):
+        message = notify_phone.phone_message("failed", "en", name="Router", to_version="2.0", reason="warning_not_accepted")
+        assert "Marketplace" in message
 
     def test_group_matches_blueprint(self):
         assert notify_phone.phone_group("scheduled") == "update_manager_scheduled"

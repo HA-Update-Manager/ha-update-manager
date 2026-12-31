@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
 from homeassistant.const import ATTR_DOMAIN, ATTR_ENTITY_ID, ATTR_SERVICE, ATTR_SERVICE_DATA, EVENT_CALL_SERVICE
 from homeassistant.core import Event, HomeAssistant, State, callback
@@ -50,6 +51,9 @@ from .voter_stats import VoterStatsManager
 from .websocket_api import async_apply_options, async_setup_websocket_api
 
 PLATFORMS: list[str] = ["sensor", "switch"]
+
+# See setup_complete in async_setup_entry.
+_SETUP_WAIT_FOR_INSTALL_LOG = 120
 
 _ENABLED_SWITCH_UNIQUE_ID = f"{DOMAIN}_enabled"
 _ENABLED_SWITCH_NEW_ENTITY_ID = "switch.update_manager"
@@ -261,6 +265,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     )
     coordinator.set_integration_version(str(integration.version))
 
+    # Set once services.py has wired get_release_notes. An install found by
+    # coordinator.async_start()'s first scan is logged from a task that would
+    # otherwise run before that and store its History entry without notes.
+    setup_complete = asyncio.Event()
+
     @callback
     def _on_install(entity_id: str, old_version: str, new_version: str, new_state: State, retroactive: bool) -> None:
         # Evaluated right here, not in the task: was_auto_installed() pops its
@@ -343,6 +352,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
                 since = await coordinator._async_get_available_since(entity_id, new_version, size, known_prerelease=known_prerelease)
                 available_since = since.anchor.isoformat()
                 version_available_since = since.version_since.isoformat()
+            if not setup_complete.is_set():
+                # Bounded, so a failed setup still logs the entry, without
+                # notes, as before.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(setup_complete.wait(), _SETUP_WAIT_FOR_INSTALL_LOG)
             await install_log.async_log_install(
                 entity_id,
                 old_version,
@@ -392,6 +406,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # while HA was down. Logging into a not yet loaded log would wipe the saved
     # entries.
     coordinator.async_add_install_listener(_on_install)
+    # Settings > Notifications' Activity and Phone halves. notify_settings is
+    # the same dict install_manager and rollout_manager already got, now also
+    # holding the 5 Phone toggles. Its install listener is registered here
+    # for the same reason as _on_install's; the rest starts further down.
+    notification_dispatcher = NotificationDispatcher(
+        hass, coordinator, install_manager, rollout_manager, entry.entry_id, notify_settings, notify_targets_from_options(options)
+    )
+    notification_dispatcher.async_listen_installs()
 
     @callback
     def _on_install_check_firmware_version(
@@ -513,12 +535,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     staging_skip_manager.async_start(bool(options.get(CONF_HIDE_POSTPONED, True)))
     rollout_manager.async_start()
     release_notes_prefetcher.async_start()
-    # Settings > Notifications' Activity and Phone halves. notify_settings is
-    # the same dict install_manager and rollout_manager already got, now also
-    # holding the 5 Phone toggles.
-    notification_dispatcher = NotificationDispatcher(
-        hass, coordinator, install_manager, rollout_manager, entry.entry_id, notify_settings, notify_targets_from_options(options)
-    )
     notification_dispatcher.async_start()
 
     # Registered as soon as all five managers have started: anything below can
@@ -561,6 +577,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
 
     async_setup_websocket_api(hass)
     async_setup_services(hass)
+    setup_complete.set()
     await async_register_update_manager_panel(hass)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

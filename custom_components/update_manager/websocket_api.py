@@ -98,10 +98,11 @@ _WS_REGISTERED = f"{DOMAIN}_ws_registered"
 
 # How long a remembered vote (my_votes.py) is trusted before
 # _handle_verdict_for_version cross-checks it against live community-votes
-# data: longer than process-vote.yml needs to process a new vote, short enough
+# data: longer than process-vote.yml needs to process a new vote plus the up
+# to 5 minutes raw.githubusercontent.com can serve the old file, short enough
 # that a deleted vote heals on a later dialog open. See
 # MyVotesManager.is_stale.
-_STALE_VOTE_GRACE_PERIOD = timedelta(minutes=5)
+_STALE_VOTE_GRACE_PERIOD = timedelta(minutes=15)
 
 
 async def async_apply_options(hass: HomeAssistant, options: dict) -> None:
@@ -117,13 +118,16 @@ async def async_apply_options(hass: HomeAssistant, options: dict) -> None:
     # its cache. install_manager and staging_skip_manager are independent, so
     # they run concurrently; staging_skip_manager's two calls stay sequential
     # because they share one lock.
+    # Before the coordinator's, whose recompute fires the listeners that read
+    # install_manager's rules (the "Needs manual install" sensor and
+    # notifications).
+    data.install_manager.update_rules(auto_install_rules_from_options(options))
     await data.coordinator.async_update_rules(
         rules_from_options(options),
         excluded_entities_from_options(options),
         schedule_from_options(options),
         whitelisted_entities_from_options(options),
     )
-    data.install_manager.update_rules(auto_install_rules_from_options(options))
     data.community_verdict_manager.set_trusted_voters(trusted_voters_from_options(options))
     notify_settings = notify_settings_from_options(options)
     data.install_manager.update_notify_settings(notify_settings)
@@ -974,6 +978,44 @@ async def _async_run_manual_install(
                 data.install_manager.handle_manual_install_failure(entity_id, to_version, reason=reason)
 
 
+async def async_start_manual_install(hass: HomeAssistant, entity_id: str, ha_context: Context) -> bool:
+    """A user-initiated install, from the panel's Install button or a phone
+    notification's Install action: clears a postponement or skip, requests a
+    backup where supported, goes through the Zigbee rollout queue, and runs
+    the install with the same failure handling as an automatic one. Returns
+    whether the install was queued behind a rollout sibling."""
+    data = _get_data(hass)
+    if data:
+        await data.staging_skip_manager.async_forget(entity_id)
+    state = hass.states.get(entity_id)
+    if state is not None and state.attributes.get("skipped_version"):
+        await hass.services.async_call("update", "clear_skipped", {"entity_id": entity_id}, blocking=True)
+    service_data = install_service_data(hass, entity_id)
+
+    # A no-op for anything that isn't part of an active multi-device Zigbee
+    # rollout (see rollout_manager.py's own docstring): queued means a
+    # sibling device from the same network/model/version is already
+    # installing right now; RolloutManager calls update.install for this
+    # one itself once it's this entity's turn, so this handler must not
+    # also dispatch it here. is_auto=False: a real, user-initiated click,
+    # never attributed as "auto_installed" in install_log.py even if it
+    # ends up dispatched later by RolloutManager instead of immediately.
+    to_version = state.attributes.get("latest_version") if state else None
+    queued = False
+    if data and to_version:
+        result = await data.rollout_manager.async_request_install(
+            entity_id, to_version, service_data, is_auto=False, ha_context=ha_context
+        )
+        queued = result == "queued"
+    if not queued:
+        hass.async_create_task(_async_run_manual_install(hass, data, entity_id, to_version, service_data, ha_context))
+    if data:
+        # Awaited, because the state change from clear_skipped is handled in a
+        # background task that may not have run before the panel reloads.
+        await data.coordinator.async_refresh_one(entity_id)
+    return queued
+
+
 @websocket_api.require_admin
 @websocket_api.async_response
 @websocket_api.websocket_command(
@@ -1007,41 +1049,10 @@ async def _handle_install(hass: HomeAssistant, connection: websocket_api.ActiveC
     A backup is requested under the same condition as install_manager.py's
     _async_execute (the entity supports UpdateEntityFeature.BACKUP), not
     from a frontend flag."""
-    entity_id = msg["entity_id"]
-    data = _get_data(hass)
-    if data:
-        await data.staging_skip_manager.async_forget(entity_id)
-    state = hass.states.get(entity_id)
-    if state is not None and state.attributes.get("skipped_version"):
-        await hass.services.async_call("update", "clear_skipped", {"entity_id": entity_id}, blocking=True)
-    service_data = install_service_data(hass, entity_id)
-
     # This connection's user context rather than a fresh one, so History
     # records the install as "manual" instead of "external" (see __init__.py's
     # "manual" vs "external" comment and _QueuedEntry.ha_context).
-    ha_context = connection.context(msg)
-
-    # A no-op for anything that isn't part of an active multi-device Zigbee
-    # rollout (see rollout_manager.py's own docstring): queued means a
-    # sibling device from the same network/model/version is already
-    # installing right now; RolloutManager calls update.install for this
-    # one itself once it's this entity's turn, so this handler must not
-    # also dispatch it here. is_auto=False: a real, user-initiated click,
-    # never attributed as "auto_installed" in install_log.py even if it
-    # ends up dispatched later by RolloutManager instead of immediately.
-    to_version = state.attributes.get("latest_version") if state else None
-    queued = False
-    if data and to_version:
-        result = await data.rollout_manager.async_request_install(
-            entity_id, to_version, service_data, is_auto=False, ha_context=ha_context
-        )
-        queued = result == "queued"
-    if not queued:
-        hass.async_create_task(_async_run_manual_install(hass, data, entity_id, to_version, service_data, ha_context))
-    if data:
-        # Awaited, because the state change from clear_skipped is handled in a
-        # background task that may not have run before the panel reloads.
-        await data.coordinator.async_refresh_one(entity_id)
+    queued = await async_start_manual_install(hass, msg["entity_id"], connection.context(msg))
     connection.send_result(msg["id"], {"queued": queued})
 
 

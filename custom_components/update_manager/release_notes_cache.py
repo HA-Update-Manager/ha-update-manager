@@ -45,6 +45,10 @@ class ReleaseNotesCache:
         result = self._pending.get(entity_id)
         return result if self._matches(result, from_version, to_version) else None
 
+    def peek_pending(self, entity_id: str) -> dict[str, Any] | None:
+        """The entity's entry for whichever jump it was built for."""
+        return self._pending.get(entity_id)
+
     def set_pending(self, entity_id: str, result: dict[str, Any]) -> None:
         self._pending[entity_id] = result
 

@@ -114,10 +114,18 @@ class ReleaseNotesPrefetcher:
             if retry_not_before is not None and now < retry_not_before:
                 continue
             self._cache.mark_fetching(entity_id)
-            self.hass.async_create_task(self._async_prefetch(entity_id, to_version, stagger_index * _PREFETCH_STAGGER))
+            self.hass.async_create_task(
+                self._async_prefetch(entity_id, to_version, stagger_index * _PREFETCH_STAGGER, pending_result)
+            )
             stagger_index += 1
 
-    async def _async_prefetch(self, entity_id: str, to_version: str | None, delay: float) -> None:
+    async def _async_prefetch(
+        self, entity_id: str, to_version: str | None, delay: float, previous: dict[str, Any] | None = None
+    ) -> None:
+        """previous is the stale or degraded result being replaced. It is
+        evicted right before the fetch, because get_release_notes would
+        otherwise return it from its cache fast path, and put back if the
+        fetch doesn't produce a better one."""
         try:
             # Calls the get_release_notes pipeline directly rather than the
             # deprecated service. Inside the try, so the finally always clears
@@ -129,7 +137,15 @@ class ReleaseNotesPrefetcher:
             if delay:
                 await asyncio.sleep(delay)
             async with self._semaphore:
-                result = await data.get_release_notes(entity_id, to_version)
+                if previous is not None:
+                    self._cache.evict_pending(entity_id)
+                try:
+                    result = await data.get_release_notes(entity_id, to_version)
+                finally:
+                    if previous is not None and not previous.get("degraded"):
+                        current = self._cache.peek_pending(entity_id)
+                        if current is None or (current.get("degraded") and (current.get("from_version"), current.get("to_version")) == (previous.get("from_version"), previous.get("to_version"))):
+                            self._cache.set_pending(entity_id, previous)
             if result is not None:
                 # services.py's _async_get_release_notes already stored the
                 # result in the shared cache; only the retry bookkeeping is

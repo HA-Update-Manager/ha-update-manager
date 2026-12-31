@@ -26,6 +26,7 @@ from urllib.parse import urlencode
 from homeassistant.components.logbook import async_log_entry
 from homeassistant.core import CoreState, Event, HomeAssistant, State, callback
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.start import async_at_started
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -68,18 +69,19 @@ _PHONE_TOGGLE_KEY = {
     "stuck": CONF_NOTIFY_STUCK_PHONE,
 }
 
-# Matches the blueprint's own UM_INSTALL_<entity_id> action id (notifications.
-# yaml's own comment: the entity_id lives inside the action id itself, not a
-# separate data field, since the Companion App only echoes other data fields
-# back on Android, never on iOS).
-_INSTALL_ACTION_PREFIX = "UM_INSTALL_"
+# The entity_id lives inside the action id, because the Companion App only
+# echoes other data fields back on Android. A prefix of its own, not the
+# blueprint's UM_INSTALL_, so a blueprint user's tap isn't installed twice.
+_INSTALL_ACTION_PREFIX = "UM_PHONE_INSTALL_"
 _NOTIFICATION_ACTION_EVENT = "mobile_app_notification_action"
 
 # Like coordinator.py's _RESTART_LAG_GRACE: after a restart, community verdicts
 # and firmware versions arrive in the background without a recompute of their
-# own, so entities can look new on a later call. Every call in this window only
-# updates self._seen.
+# own, so entities can look new on a later call. Calls in this window only
+# update self._seen for the categories that enrichment can change; a failure
+# or a stuck install in this window is a real event and is still reported.
 _STARTUP_GRACE = timedelta(minutes=10)
+_GRACE_CATEGORIES = frozenset({"scheduled", "manual"})
 
 
 def _missing_target_issue_id(target: str) -> str:
@@ -113,11 +115,11 @@ class NotificationDispatcher:
         # save.
         self._notify_settings: dict[str, bool] = notify_settings if notify_settings is not None else dict(DEFAULT_NOTIFY_SETTINGS)
         self._notify_targets: list[str] = list(notify_targets) if notify_targets is not None else list(DEFAULT_NOTIFY_TARGETS)
-        # category -> entity_ids logged or sent as of the last diff, so an
-        # entity that stays pending isn't logged again. Not persisted, so
-        # self._primed below keeps a restart from replaying everything already
-        # reported.
-        self._seen: dict[str, set[str]] = {"scheduled": set(), "manual": set(), "failed": set(), "stuck": set()}
+        # category -> {entity_id: to_version} logged or sent as of the last
+        # diff, so an entity that stays pending isn't logged again, while a
+        # newer target version is. Not persisted, so self._primed below keeps
+        # a restart from replaying everything already reported.
+        self._seen: dict[str, dict[str, str]] = {"scheduled": {}, "manual": {}, "failed": {}, "stuck": {}}
         # Categories whose first _diff_and_log call has run. That call only
         # records the baseline after startup, without logging or sending.
         self._primed: set[str] = set()
@@ -125,18 +127,28 @@ class NotificationDispatcher:
         # coordinator.py's self._started_at.
         self._started_at: datetime | None = dt_util.utcnow() if hass.state != CoreState.running else None
         self._unsubs: list[Callable[[], None]] = []
+        # Installs seen before Home Assistant has started (the coordinator's
+        # first scan finds those that finished during a restart), held until
+        # notify services are loaded. None once flushed.
+        self._deferred_installs: list[tuple[str, str, str]] | None = []
+
+    def async_listen_installs(self) -> None:
+        """Registered before coordinator.async_start(), whose first scan
+        fires install listeners for installs that finished while Home
+        Assistant was down."""
+        self._unsubs.append(self._coordinator.async_add_install_listener(self._on_installed))
 
     def _within_startup_grace(self) -> bool:
         return self._started_at is not None and dt_util.utcnow() - self._started_at < _STARTUP_GRACE
 
     def async_start(self) -> None:
-        self._unsubs = [
+        self._unsubs += [
             self._install_manager.async_add_listener(self._on_install_manager_change),
             self._rollout_manager.async_add_stalled_listener(self._on_stalled_change),
             self._coordinator.async_add_listener(self._on_manual_action_change),
             self._rollout_manager.async_add_change_listener(self._on_manual_action_change),
-            self._coordinator.async_add_install_listener(self._on_installed),
             self.hass.bus.async_listen(_NOTIFICATION_ACTION_EVENT, self._on_notification_action),
+            async_at_started(self.hass, self._flush_deferred_installs),
         ]
         self._on_install_manager_change()
         self._on_stalled_change()
@@ -227,7 +239,7 @@ class NotificationDispatcher:
         name = friendly_name(self.hass, entity_id)
         title = phone_title(category, language)
         message = phone_message(category, language, name=name, **kwargs)
-        tag = phone_tag(entity_id)
+        tag = phone_tag(entity_id, category)
         data = self._phone_data(category, entity_id, tag, kwargs.get("to_version", ""))
         self.hass.async_create_task(self._async_dispatch_send(title, message, data))
 
@@ -292,15 +304,20 @@ class NotificationDispatcher:
 
     def _diff_and_log(self, category: str, entities: list[dict]) -> None:
         current = {e["entity_id"]: e for e in entities}
-        new_ids = current.keys() - self._seen[category]
-        dropped_ids = self._seen[category] - current.keys()
+        seen = self._seen[category]
+        # New entities, and entities whose target version changed (1.1
+        # released before the 1.0 install ran): the per-entity tag makes the
+        # newer push replace the older one.
+        new_ids = [entity_id for entity_id, entry in current.items() if seen.get(entity_id, None) != (entry["to_version"] or "")]
+        dropped_ids = seen.keys() - current.keys()
         # The first call per category only records the baseline, so nothing is
         # logged or sent and nothing needs clearing. Within _STARTUP_GRACE
-        # later calls stay silent too, because late enrichment can make known
-        # entities look new.
+        # later calls stay silent too for _GRACE_CATEGORIES, because late
+        # enrichment can make known entities look new.
         just_primed = category not in self._primed
         self._primed.add(category)
-        if not just_primed and not self._within_startup_grace():
+        in_grace = category in _GRACE_CATEGORIES and self._within_startup_grace()
+        if not just_primed and not in_grace:
             for entity_id in new_ids:
                 entry = current[entity_id]
                 # "manual" gets no Activity entry: needing manual action is a
@@ -311,7 +328,7 @@ class NotificationDispatcher:
                 self._send_phone_for_entry(category, entity_id, entry)
             for entity_id in dropped_ids:
                 self._async_clear_phone(entity_id)
-        self._seen[category] = set(current)
+        self._seen[category] = {entity_id: entry["to_version"] or "" for entity_id, entry in current.items()}
 
     @callback
     def _on_install_manager_change(self) -> None:
@@ -338,16 +355,29 @@ class NotificationDispatcher:
 
     @callback
     def _on_installed(self, entity_id: str, old_version: str, new_version: str, new_state: State, retroactive: bool) -> None:
+        if self._deferred_installs is not None:
+            self._deferred_installs.append((entity_id, old_version, new_version))
+            return
+        self._send_installed(entity_id, old_version, new_version)
+
+    @callback
+    def _flush_deferred_installs(self, _hass: HomeAssistant | None = None) -> None:
+        deferred, self._deferred_installs = self._deferred_installs or [], None
+        for entity_id, old_version, new_version in deferred:
+            self._send_installed(entity_id, old_version, new_version)
+
+    @callback
+    def _send_installed(self, entity_id: str, old_version: str, new_version: str) -> None:
         # No Activity entry: HA's Logbook already records the entity turning
-        # from on to off. Clears the scheduled Phone push even if
-        # Phone/scheduled has since been turned off.
+        # from on to off. Clears the scheduled or manual Phone push even if
+        # its toggle has since been turned off.
         self._async_clear_phone(entity_id)
         self._async_send_phone("installed", entity_id, from_version=old_version, to_version=new_version)
 
     @callback
     def _on_notification_action(self, event: Event) -> None:
         action = event.data.get("action", "")
-        if not action.startswith(_INSTALL_ACTION_PREFIX):
+        if not action.startswith(_INSTALL_ACTION_PREFIX) or not self._notify_targets:
             return
         # Same top-level condition gate as the blueprint's own "Handles the
         # Install button" branch: if the button's own category is off right
@@ -361,8 +391,16 @@ class NotificationDispatcher:
         if not (self._phone_enabled("manual") or self._phone_enabled("scheduled")):
             return
         entity_id = action[len(_INSTALL_ACTION_PREFIX) :]
-        self.hass.async_create_task(self._async_install_from_notification(entity_id))
+        self.hass.async_create_task(self._async_install_from_notification(entity_id, event))
 
-    async def _async_install_from_notification(self, entity_id: str) -> None:
-        await self.hass.services.async_call("update", "install", {"entity_id": entity_id}, blocking=True)
-        await self._async_dispatch_clear(phone_tag(entity_id))
+    async def _async_install_from_notification(self, entity_id: str, event: Event) -> None:
+        # The panel's install path: backup, rollout queue and failure
+        # handling. Deferred import, because websocket_api imports this
+        # module through runtime_data. The tapping user's context makes
+        # History record the install as "manual".
+        from .websocket_api import async_start_manual_install
+
+        try:
+            await async_start_manual_install(self.hass, entity_id, event.context)
+        except Exception:  # noqa: BLE001 - logged, nothing else to report it to
+            _LOGGER.exception("Could not start the install for %s from a phone notification", entity_id)
