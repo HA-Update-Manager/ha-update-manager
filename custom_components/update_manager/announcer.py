@@ -195,11 +195,11 @@ def decide_action(
     """What should happen right now to this entity's pending-install
     announcement?
 
-    - "announce": start a new cancellable countdown. - "execute": the
-      countdown elapsed uncancelled, install now. - "remove": an
-      announcement no longer applies (rule turned off, update changed or
-      gone, or this version was cancelled), so clear it. - "none": nothing
-      to do.
+    - "announce": start a new cancellable countdown.
+    - "execute": the countdown elapsed uncancelled, install now.
+    - "remove": an announcement no longer applies (rule turned off, update
+      changed or gone, or this version was cancelled), so clear it.
+    - "none": nothing to do.
 
     The announcement only starts once staging reports "ready", so the total
     time is simply the wait plus the announce period, and a waiting update
