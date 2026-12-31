@@ -1,47 +1,20 @@
-"""Settings > Notifications' Activity and Phone halves (the Sidebar half
-lives directly in install_manager.py/rollout_manager.py, next to the
-persistent notifications it's gating -- see their own self._notify_settings).
+"""Settings > Notifications' Activity and Phone halves. The Sidebar half
+lives in install_manager.py and rollout_manager.py next to the notifications
+it gates.
 
-Activity logging isn't configurable: it's a passive, historical record with
-no interruption, unlike Sidebar's and Phone's own opt-in toggles. It happens
-for every category except "manual" (nothing actually happens the moment an
-update is merely recognized as needing manual action, see _diff_and_log) and
-"installed" (HA's own core Logbook already logs the entity's own on->off
-state change at that exact moment, see _on_installed). Activity can't reuse
-that same "rebuild the one notification from the current, complete set"
-approach for the categories it does apply to: an entry is a
-one-off historical record, not something to replace/dismiss, so writing one
-on every recompute for an entity that's been pending for an hour would
-flood it with duplicates. This module instead remembers each category's own
-entity_id set from the last time it looked, and only logs/sends the ones
-that are new (or clears the ones that dropped out) since then -- the same
-"diff from_state/to_state" idea notifications.yaml's own sensor-based
-triggers already use, just done here instead of once per blueprint install.
+Activity logging isn't configurable: it is a passive record. It covers every
+category except "manual" (nothing has happened yet) and "installed" (HA's
+Logbook already records the state change). Because an entry is a one-off
+record, this remembers each category's entity_id set and only logs or sends
+the ones that are new, and clears the ones that dropped out.
 
-Calls the same underlying mechanism as the `logbook.log` service (the
-action the GitHub Discussion that started this feature was already
-hand-writing into an automation, discussions/36), via logbook's own
-async_log_entry() rather than registering an event describer
-(homeassistant.components.logbook.async_describe_event): a describer only
-controls how an entry is *worded*, every firing of a described event still
-logs unconditionally, so it couldn't express "only new entities" on its own.
+Entries are written with logbook's async_log_entry() without a context,
+because a describer can't skip unchanged entities and a service call's
+context would show "Via Activity".
 
-Calling async_log_entry() directly, with no context, instead of going
-through the logbook.log service: a service call's own context would chain
-every entry to that service call, showing "Via Activity" instead of
-nothing (confirmed by reading logbook's own context-attribution code;
-there's no way to make it say "Via Update Manager" instead, since that
-needs a real causing call_service event we don't have).
-
-Phone push is a native port of the Notifications blueprint's own five
-notify_target branches (notifications.yaml) -- see notify_phone.py's own
-docstring for the exact content and the two details deliberately not
-ported. The blueprint itself isn't removed yet: support for it is planned
-to end around February 2027, once this native path has had a real
-transition period, so for a while both can be configured at once (the
-panel's own Notifications dialog warns about the resulting duplicate
-notifications if so, see update-manager-panel.js).
-"""
+Phone push ports the Notifications blueprint's five notify_target branches
+(see notify_phone.py). The blueprint stays supported until around February
+2027; the panel warns about duplicates when both are set up."""
 from __future__ import annotations
 
 import asyncio
@@ -85,8 +58,7 @@ _LOGBOOK_MESSAGES = {
     },
 }
 
-# Settings > Notifications' Phone column, one toggle per category -- see
-# const.py's own CONF_NOTIFY_*_PHONE comment.
+# Settings > Notifications' Phone column, one toggle per category.
 _PHONE_TOGGLE_KEY = {
     "scheduled": CONF_NOTIFY_SCHEDULED_PHONE,
     "manual": CONF_NOTIFY_MANUAL_PHONE,
@@ -102,22 +74,10 @@ _PHONE_TOGGLE_KEY = {
 _INSTALL_ACTION_PREFIX = "UM_INSTALL_"
 _NOTIFICATION_ACTION_EVENT = "mobile_app_notification_action"
 
-# Same 10-minute figure, same reasoning, as coordinator.py's own
-# _RESTART_LAG_GRACE -- found live, 2026-12-27: self._primed below only
-# ever covers a category's literal first post-restart call, but
-# coordinator.py's own community-verdict/firmware-version enrichment is
-# fetched live as background tasks during the startup scan (not awaited,
-# see coordinator.py's own _async_cache_active), so an entity's
-# trusted_vote/community_verdict can still be the pre-restart placeholder
-# at that first call and only land moments later -- with no listener fire
-# of its own when it does (patch_cached_community_verdict doesn't fire
-# one). The next unrelated recompute (a live state_changed, the periodic
-# recheck) is what actually surfaces it, and since that data feeds
-# needs_manual_action_entity_ids's own decision, a handful of entities can
-# look like they just became "new" to _diff_and_log purely because their
-# enrichment finally caught up, not because anything about them is
-# genuinely new. Every call within this window re-syncs self._seen
-# silently instead of just the one literal first call.
+# Like coordinator.py's _RESTART_LAG_GRACE: after a restart, community verdicts
+# and firmware versions arrive in the background without a recompute of their
+# own, so entities can look new on a later call. Every call in this window only
+# updates self._seen.
 _STARTUP_GRACE = timedelta(minutes=10)
 
 
@@ -152,33 +112,16 @@ class NotificationDispatcher:
         # save.
         self._notify_settings: dict[str, bool] = notify_settings if notify_settings is not None else dict(DEFAULT_NOTIFY_SETTINGS)
         self._notify_targets: list[str] = list(notify_targets) if notify_targets is not None else list(DEFAULT_NOTIFY_TARGETS)
-        # category -> entity_ids logged/sent as of the last diff, so a still-
-        # pending entity isn't re-logged/re-sent every time something else
-        # about the same set recomputes. Not persisted across a restart --
-        # the blueprint's own equivalent never needed this distinction in
-        # the first place, since a state trigger's from/to only fires on a
-        # genuine observed transition, never for "already in that state
-        # when HA started". This module's own "catch up on whatever
-        # changed while HA was down" design (unlike the blueprint) has no
-        # such trigger to lean on instead, so without self._primed below,
-        # a restart replayed both an Activity entry and a Phone push for
-        # every already-known pending/failed/stuck/manual entity at once
-        # (found live, 2026-12-27) -- not "harmless" in either place, just
-        # noise repeating what was already reported before the restart.
+        # category -> entity_ids logged or sent as of the last diff, so an
+        # entity that stays pending isn't logged again. Not persisted, so
+        # self._primed below keeps a restart from replaying everything already
+        # reported.
         self._seen: dict[str, set[str]] = {"scheduled": set(), "manual": set(), "failed": set(), "stuck": set()}
-        # Categories whose first _diff_and_log call (always the one
-        # async_start fires immediately) has already happened -- that
-        # first call only ever establishes the startup baseline silently
-        # (see _diff_and_log), logging/sending nothing at all, since every
-        # "new" id in it is really just "already there before HA
-        # restarted", not something that changed just now.
+        # Categories whose first _diff_and_log call has run. That call only
+        # records the baseline after startup, without logging or sending.
         self._primed: set[str] = set()
-        # Same "armed only for a genuine Home Assistant restart, not a
-        # reload while HA was already running" check as coordinator.py's
-        # own self._started_at -- found live, 2026-08-25 there, re-found
-        # live here, 2026-12-27: left unconditional, a reload during active
-        # development/testing re-armed _STARTUP_GRACE on every single
-        # reload instead of only a real restart.
+        # Only armed for a real Home Assistant restart, not a reload, like
+        # coordinator.py's self._started_at.
         self._started_at: datetime | None = dt_util.utcnow() if hass.state != CoreState.running else None
         self._unsubs: list[Callable[[], None]] = []
 
@@ -241,20 +184,14 @@ class NotificationDispatcher:
             "push": {"interruption-level": "passive"},
             "url": url,
             "clickAction": url,
-            # Which app this is from goes in the notification's own
-            # secondary heading, not the title -- iOS calls that field
-            # "subtitle", Android calls it "subject", direct user
-            # feedback, 2026-12-27.
+            # The app name goes in the subtitle (iOS) or subject (Android), not
+            # the title.
             "subtitle": PHONE_APP_NAME,
             "subject": PHONE_APP_NAME,
         }
-        # Scheduled gets the same action as Manual -- direct user feedback,
-        # 2026-12-27: a scheduled install is just as installable right now
-        # as a manual one, the only difference is that nothing's actively
-        # blocking it from happening automatically later. The handler below
-        # (_on_notification_action) checks both categories' own toggles
-        # before honoring a tap, since the action id itself only carries
-        # entity_id, not which category's push it came from.
+        # Scheduled gets the same Install action as Manual, since it can be
+        # installed right away too. _on_notification_action checks both
+        # toggles, because the action id only carries entity_id.
         if category in ("manual", "scheduled"):
             data["actions"] = [
                 {"action": f"{_INSTALL_ACTION_PREFIX}{entity_id}", "title": "Install now", "authenticationRequired": True}
@@ -297,14 +234,8 @@ class NotificationDispatcher:
 
     @callback
     def _async_clear_phone(self, entity_id: str) -> None:
-        # No _phone_enabled(category) guard here, unlike _async_send_phone
-        # above: found by review, a stale push would otherwise sit on the
-        # phone forever once its own category's toggle gets turned off
-        # before the matching clear fires (e.g. an announced-but-not-yet-
-        # installed update, Phone/scheduled turned off, then the install
-        # finishes -- _on_installed's own clear call would silently no-op).
-        # Only needs a target to clear it against, not that category still
-        # being on.
+        # No category toggle check, so a push is still cleared after its toggle
+        # was turned off. Only a target is needed.
         if not self._notify_targets:
             return
         tag = phone_tag(entity_id)
@@ -317,10 +248,8 @@ class NotificationDispatcher:
         await asyncio.gather(*(self._async_send_one(target, title, message, data) for target in self._notify_targets))
 
     async def _async_dispatch_clear(self, tag: str) -> None:
-        # A notify *entity* target never got the tag in the first place
-        # (see _async_send_one's own comment), so there's nothing on it to
-        # clear -- skipped here rather than sending a "clear_notification"
-        # that can't actually identify what to clear.
+        # A notify entity target never got the tag, so there is nothing to
+        # clear on it.
         legacy_targets = [target for target in self._notify_targets if not is_notify_entity(target)]
         await asyncio.gather(*(self._async_send_one(target, None, "clear_notification", {"tag": tag}) for target in legacy_targets))
 
@@ -349,15 +278,9 @@ class NotificationDispatcher:
             payload["title"] = title
         try:
             if is_entity:
-                # notify.send_message's own schema (confirmed against
-                # home-assistant/core's notify/services.py) only accepts
-                # message/title -- no data field at all, so a notify
-                # *entity* target gets a plain, undecorated push here: no
-                # tag-based replace/clear, no Install-now action, no
-                # color/icon. Only a legacy service target (below) carries
-                # that, which is why _async_dispatch_clear above skips
-                # entity targets entirely rather than sending a clear that
-                # can never do anything on this path.
+                # notify.send_message only accepts message and title, so an
+                # entity target gets a plain push without tag, actions or
+                # colour. Only a legacy service target gets the data.
                 await self.hass.services.async_call(
                     "notify", "send_message", payload, target={"entity_id": target}, blocking=False
                 )
@@ -372,34 +295,18 @@ class NotificationDispatcher:
         current = {e["entity_id"]: e for e in entities}
         new_ids = current.keys() - self._seen[category]
         dropped_ids = self._seen[category] - current.keys()
-        # The very first call for this category is always the one
-        # async_start fires immediately, establishing the startup baseline
-        # -- every "new" id in it is really just "already pending/failed/
-        # stuck/manual before HA restarted", not something that changed
-        # just now, so it's silently seeded into self._seen below without
-        # logging or sending anything at all (dropped_ids is empty here
-        # too, self._seen[category] itself starts empty, so there's
-        # nothing to clear yet either). Still within _STARTUP_GRACE below,
-        # though, a *later* call can see the exact same "already there
-        # before HA restarted" entities look "new" too, purely because
-        # their community-verdict/trusted_vote enrichment only just caught
-        # up in the background (see _STARTUP_GRACE's own comment) -- kept
-        # silent the same way for the whole window, not just the one
-        # literal first call.
+        # The first call per category only records the baseline, so nothing is
+        # logged or sent and nothing needs clearing. Within _STARTUP_GRACE
+        # later calls stay silent too, because late enrichment can make known
+        # entities look new.
         just_primed = category not in self._primed
         self._primed.add(category)
         if not just_primed and not self._within_startup_grace():
             for entity_id in new_ids:
                 entry = current[entity_id]
-                # "manual" gets no Activity entry, unlike the other four --
-                # direct user feedback, 2026-12-27: Activity is a record of
-                # things that happened (installed, failed, got stuck,
-                # counted down to an install), but nothing actually happens
-                # the moment an update is merely recognized as needing
-                # manual action -- it's a standing condition, not an event,
-                # and may never resolve into one at all if it's ignored.
-                # Phone/Sidebar still cover it fully; only the passive log
-                # entry is skipped.
+                # "manual" gets no Activity entry: needing manual action is a
+                # standing condition, not an event. Phone and Sidebar still
+                # cover it.
                 if category != "manual":
                     self._log(category, entity_id, entry["to_version"])
                 self._send_phone_for_entry(category, entity_id, entry)
@@ -432,21 +339,9 @@ class NotificationDispatcher:
 
     @callback
     def _on_installed(self, entity_id: str, old_version: str, new_version: str, new_state: State, retroactive: bool) -> None:
-        # No Activity entry of our own here, unlike every other category --
-        # direct user feedback, 2026-12-27: the entity's own state flips
-        # from "on" (update available) to "off" (up to date) right at this
-        # exact moment, and HA's core Logbook already logs that generic
-        # state change for every domain it doesn't explicitly exclude
-        # (confirmed by reading logbook/helpers.py and logbook/const.py:
-        # "update" is in neither ALWAYS_CONTINUOUS_DOMAINS nor
-        # CONDITIONALLY_CONTINUOUS_DOMAINS). Logging our own, more specific
-        # entry on top of that native one would be a genuine duplicate for
-        # the same entity at the same moment, not just a stylistic overlap.
-        # Clears the scheduled-announcement Phone push above, if it was
-        # ever sent -- unlike the blueprint's own installed branch, this
-        # fires regardless of whether Phone/scheduled is still on right
-        # now (see _async_clear_phone's own comment for why that guard
-        # was deliberately dropped).
+        # No Activity entry: HA's Logbook already records the entity turning
+        # from on to off. Clears the scheduled Phone push even if
+        # Phone/scheduled has since been turned off.
         self._async_clear_phone(entity_id)
         self._async_send_phone("installed", entity_id, from_version=old_version, to_version=new_version)
 
