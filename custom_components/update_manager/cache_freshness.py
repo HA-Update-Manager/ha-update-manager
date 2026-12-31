@@ -1,8 +1,4 @@
-"""Shared TTL-staleness check for a cached fetched_at timestamp, split out
-by review (2026-12-01): community_verdict.py/firmware_version_registry.py/
-voter_stats.py's own _fresh_cached methods had each hand-copied the same
-"parse fetched_at, compare against max_age" check.
-"""
+"""Shared TTL check for a cached fetched_at timestamp."""
 from __future__ import annotations
 
 from datetime import timedelta

@@ -1,17 +1,10 @@
-"""Per-project "Open release announcement" link overrides -- home-assistant/
-core and esphome/esphome both publish a real release-announcement blog post
-that explains a monthly .0 release far better than GitHub's own raw PR-list
-release body does; this fetches that post (and, for Core, the right anchor
-into it for a patch release) instead of trusting the generic GitHub link.
+"""Per-project "Open release announcement" overrides: Core and ESPHome
+publish a blog post that explains a monthly .0 release far better than
+GitHub's raw release body. This fetches that post (and for Core the anchor
+for a patch release).
 
-Split out of websocket_api.py and services.py's own identical private copy
-of BLOG_ANNOUNCEMENT_FETCHERS -- found by /simplify, 2026-12-17: neither of
-those two modules is really this dict's own home (one is the frontend-facing
-websocket layer, the other the automation-services layer), and services.py
-importing a leading-underscore "private" name out of websocket_api.py was
-itself a sign the dict belonged somewhere neutral both could import from
-instead.
-"""
+Lives in its own module so websocket_api.py and services.py can both import
+it."""
 from __future__ import annotations
 
 from typing import Awaitable, Callable
@@ -36,14 +29,8 @@ from .semver import strip_version_prefix
 
 
 async def _async_fetch_text(hass: HomeAssistant, url: str) -> str | None:
-    """Plain GET, text body, None on anything but a clean 200 -- shared by
-    both fetches async_fetch_core_announcement and async_fetch_esphome_
-    announcement below each need. No authentication: every file this is
-    ever called with lives in a public repo (home-assistant/home-
-    assistant.io, esphome/esphome.io), no rate-limit-sensitive volume
-    expected here (the frontend caches every result, per exact version, in
-    its own existing _releaseNotesCache -- see _fetchBlogAnnouncement's own
-    comment)."""
+    """Plain unauthenticated GET of a public file, None on anything but a
+    200. The panel caches each result per version."""
     try:
         async with async_get_clientsession(hass).get(url, timeout=10) as response:
             if response.status != 200:
@@ -54,21 +41,12 @@ async def _async_fetch_text(hass: HomeAssistant, url: str) -> str | None:
 
 
 async def async_fetch_core_announcement(hass: HomeAssistant, latest_version: str) -> dict[str, str | None] | None:
-    """{"url": ..., "intro": ...} for a Core update's own "Open release
-    announcement" link -- see core_blog_notes.py's own module docstring for
-    the two-file fetch this does (home-assistant/home-assistant.io's own
-    changelog file, then the blog post it points at). url always has a
-    patch-specific anchor appended once past .0 (e.g. "#202671---july-3"
-    for 2026.7.1); intro is the blog's own frontmatter description, only
-    for a genuine .0 release -- a patch's own "Patch releases" section is
-    just a bare bug-fix list, the same content the GitHub release notes
-    fetch above already shows, so there's nothing extra worth surfacing
-    from the blog post itself for a patch, it would just duplicate that.
+    """{"url": ..., "intro": ...} for a Core update's release announcement
+    (see core_blog_notes.py for the two-file fetch). Past .0 the url gets a
+    patch anchor (for example "#202671---july-3"). The intro is only set for
+    a .0 release, because a patch section repeats the GitHub notes.
 
-    None on any failure (network error, unexpected status, expected content
-    not found in either file) -- callers fall back to the plain GitHub
-    releases tag link (corrected_release_url) instead, never show a
-    broken/guessed URL."""
+    None on any failure; callers then fall back to the GitHub release link."""
     version = strip_version_prefix(latest_version)
     changelog_url = (
         "https://raw.githubusercontent.com/home-assistant/home-assistant.io/current/"
@@ -103,27 +81,11 @@ async def async_fetch_core_announcement(hass: HomeAssistant, latest_version: str
 
 
 async def async_fetch_esphome_announcement(hass: HomeAssistant, latest_version: str) -> dict[str, str | None] | None:
-    """{"url": ..., "intro": ...} for an ESPHome update's own "Open release
-    announcement" link override -- see esphome_blog_notes.py's own module
-    docstring for the two-file fetch this does (esphome/esphome.io's own
-    changelog file, then the blog post it links to). Only ever meaningful
-    for a genuine monthly ".0" release: a patch release's own changelog
-    file links no blog post at all (extract_blog_path returns None, unlike
-    Core's own changelog file, which is shared by a whole month's patches
-    and always has the link) -- None for those, same as any other fetch
-    failure, callers fall back to the plain GitHub releases tag link
-    (hacs_identity.py's own corrected_release_url) instead.
-
-    No patch-anchor concept here (unlike async_fetch_core_announcement's
-    own anchor handling): ESPHome has its own separate changelog file per
-    patch release, so there's never a reason to link into the *middle* of
-    a monthly blog post the way a Core patch does -- every ESPHome version
-    this function is ever called for is itself the exact ".0" the matched
-    blog post is entirely about.
-
-    None on any failure (network error, unexpected status, expected
-    content not found in either file) -- callers fall back to the plain
-    GitHub releases tag link instead, never show a broken/guessed URL."""
+    """{"url": ..., "intro": ...} for an ESPHome update's release
+    announcement (see esphome_blog_notes.py). Only a .0 release has a blog
+    post; a patch, like any failure, gives None and callers fall back to the
+    GitHub release link. ESPHome has a changelog file per patch, so no
+    anchor is needed."""
     version = strip_version_prefix(latest_version)
     changelog_url = (
         "https://raw.githubusercontent.com/esphome/esphome.io/current/"
@@ -141,11 +103,8 @@ async def async_fetch_esphome_announcement(hass: HomeAssistant, latest_version: 
     return {"url": f"https://esphome.io{blog_path}", "intro": intro}
 
 
-# Looked up by (owner, repo) from websocket_api.py's own _async_blog_aware_
-# section/_handle_blog_announcement, and services.py's own
-# _async_get_release_notes -- a dict, not a bool threaded through every
-# caller, so a third project needing this same treatment is one entry here,
-# not a new websocket handler/JS method pair too.
+# Looked up by (owner, repo) wherever release notes are built, so another
+# project only needs an entry here.
 BLOG_ANNOUNCEMENT_FETCHERS: dict[tuple[str, str], Callable[[HomeAssistant, str], Awaitable[dict[str, str | None] | None]]] = {
     ("home-assistant", "core"): async_fetch_core_announcement,
     ("esphome", "esphome"): async_fetch_esphome_announcement,

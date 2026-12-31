@@ -55,53 +55,22 @@ _GITHUB_EMOJI_SHORTCODES = {
 
 _EMOJI_SHORTCODE_RE = re.compile(r":([a-z0-9_+-]+):")
 
-# (?<![\w#[]) -- so this doesn't match in the middle of a longer token (a
-# heading like "### 1234" or an already-composed "##1234"), nor inside an
-# existing GitHub *reference*-style link definition
-# ("[#177201]: https://.../pull/177201", a real shape Home Assistant
-# Core's own release notes use) -- without excluding a preceding "[", the
-# #1234 *inside* that reference label got linkified too, turning
-# "[#177201]: url" into "[[#177201](.../issues/177201)]: url", no longer a
-# link definition a markdown renderer recognizes at all.
+# (?<![\w#[]) skips matches inside a longer token ("### 1234", "##1234") and
+# inside a reference-style link label ("[#177201]: https://.../pull/177201"),
+# which linkifying would break.
 _ISSUE_REF_RE = re.compile(r"(?<![\w#\[])#(\d+)\b")
-# @username -- GitHub handles are alphanumeric/hyphen, 1-39 chars.
-# Negative lookbehind on \w/@/./[ so this doesn't fire mid-email-address
-# ("user@example.com") or inside an existing "[@username]" reference
-# label. Optional trailing "[bot]" captured separately: GitHub's own
-# auto-generated release notes ("bumped by @dependabot[bot] in #1234") are
-# an extremely common shape. A bot's own real profile lives at
-# github.com/apps/{name}, not github.com/{name} (that 404s for most bots).
+# @username: GitHub handles are alphanumeric or hyphen, 1 to 39 characters. The
+# lookbehind skips email addresses and "[@username]" labels. A trailing "[bot]"
+# is captured separately because a bot's profile is github.com/apps/{name}.
 _MENTION_RE = re.compile(r"(?<![\w@.\[])@([a-zA-Z0-9][a-zA-Z0-9-]{0,38})(\[bot\])?")
 
-# A faithful port of update-manager-panel.js's own _stripImageDimensions.
-# Confirmed live, 2026-11-27, against a real release (frenck/spook
-# v5.12.0): GitHub's own release editor writes a raw <img width="1600"
-# height="947" ...> tag for a drag-and-dropped screenshot. ha-markdown's
-# own real CSS (confirmed against its actual source) only ever sets
-# max-width: 100% on img, no height: auto alongside it. The width/height
-# attributes pass through the sanitizer untouched and still map to a
-# real, if low-priority, CSS width/height (the standard HTML
-# "presentational hint" mechanism), so the browser shrinks the image's
-# width to fit a narrow dialog while its height stays pinned at the
-# attribute's own original, unscaled value, stretching/cropping it
-# instead of scaling proportionally. Stripped here instead of patching
-# ha-markdown's own shadow-DOM CSS (which outside CSS can't reach at all,
-# confirmed): with no declared width/height left at all, the image falls
-# back to its own real, correct intrinsic aspect ratio once loaded, and
-# max-width alone already scales that down correctly.
+# A port of the panel's _stripImageDimensions. GitHub writes width and height
+# on a pasted screenshot, and ha-markdown only sets max-width, so a narrow
+# dialog squashes the image. Without the attributes the browser keeps the
+# natural aspect ratio.
 #
-# Only above _LARGE_ENOUGH_TO_SHRINK px (either dimension): confirmed
-# live, 2026-11-27, stripping unconditionally broke a different, real
-# case in that exact same release body. Its own row of small social-media
-# icons (GitHub's own README-badge convention, <img width="18"
-# height="18">) rendered unconstrained-huge once their only sizing hint
-# was removed. A small image like that is never actually wide enough for
-# max-width:100% to ever shrink it in the first place, so its declared
-# size never mismatches anything, there's nothing to fix there, and it's
-# the one sizing hint it has (an SVG icon often has no meaningful
-# "natural" pixel size of its own to fall back on). 100 is comfortably
-# above any real icon convention (GitHub's own badges top out well under
-# that) and comfortably below any real screenshot's own typical width.
+# Only images above _LARGE_ENOUGH_TO_SHRINK px are touched, because small icons
+# (such as 18 px social badges) need their size and are never shrunk anyway.
 _IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 _IMG_WIDTH_ATTR_RE = re.compile(r"""\swidth=["'](\d+)["']""", re.IGNORECASE)
 _IMG_HEIGHT_ATTR_RE = re.compile(r"""\sheight=["'](\d+)["']""", re.IGNORECASE)
@@ -151,26 +120,13 @@ def decorate_release_notes(notes: str | None, owner: str | None, repo: str | Non
     return strip_image_dimensions(replace_github_emoji_shortcodes(linkify_github_references(notes, owner, repo)))
 
 
-# home-assistant/supervisor's own REST layer (supervisor/api/store.py's
-# apps_app_changelog), confirmed against its real source, 2026-12-08: an
-# add-on with no changelog file gets this exact sentence back as an
-# ordinary 200 response (their own code comment admits it's a workaround,
-# "Frontend can't handle error response here, need to return 200 and error
-# as text for now"), not an empty string or an error -- so every caller
-# that only ever checked "is this non-empty" (services.py's own
-# _async_main_notes, the only remaining caller that reads release_summary
-# at all -- update-manager-panel.js's own equivalent branch was removed
-# once "Open update" started handing off to HA's own native dialog
-# instead of rendering release notes itself) took it at face value as a
-# real changelog. The AI safety check then judged this content-free
-# placeholder as if it were a real release, reported live (Scrypted,
-# add-on slug varies per install so the slug itself is deliberately not
-# matched, only the fixed wrapper text around it).
+# Supervisor returns this sentence with a 200 when an add-on has no changelog
+# (supervisor/api/store.py), so it looks like real notes to a plain truthiness
+# check. Only the fixed text around the slug is matched, since the slug varies
+# per install.
 _SUPERVISOR_NO_CHANGELOG_RE = re.compile(r"^No changelog found for .+!$")
 
 
 def is_supervisor_no_changelog_placeholder(text: str | None) -> bool:
-    """True for Supervisor's own "no changelog" placeholder sentence (see
-    the comment above) -- never a real changelog's own content, regardless
-    of how non-empty it looks to a plain truthiness check."""
+    """True for Supervisor's "no changelog" placeholder sentence."""
     return bool(text) and bool(_SUPERVISOR_NO_CHANGELOG_RE.match(text))

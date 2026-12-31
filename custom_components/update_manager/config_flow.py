@@ -27,9 +27,5 @@ class UpdateManagerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type
 
         return self.async_show_form(step_id="user")
 
-    # No options flow: staging rules now live on the Settings tab of
-    # Update Manager's own panel (panel.py), not in a generic HA options
-    # screen -- an options flow here was always meant to be a temporary
-    # stand-in, from before the panel existed. The underlying data (the
-    # config entry's options dict) is unchanged, just written by the
-    # panel's update_manager/save_settings websocket command instead.
+    # No options flow: settings live on the panel's Settings tab and are saved
+    # through update_manager/save_settings into the same config entry options.

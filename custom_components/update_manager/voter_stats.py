@@ -1,18 +1,9 @@
-"""Reads this user's own voting stats from community-votes' daily-
-regenerated, public analysis/voters.json (see that file's own README in
-the community-votes repo for the full shape): total/healthy/problematic
-vote counts and a reliability score, computed across every jump in the
-repo, not just this household's own.
+"""Reads this user's voting stats (vote counts and a reliability score) from
+community-votes' daily analysis/voters.json.
 
-Same shared low-level fetch as community_verdict.py/
-firmware_version_registry.py (community_votes_api.py's own
-async_fetch_public_json: a single, no-auth, no-API-rate-limit static file
-read, direct user feedback, 2026-11-27, after first considering and
-rejecting GitHub's own Search API for this exact purpose over its far
-stricter rate limit, this file needing no live computation at all).
-Deliberately much simpler than firmware_version_registry.py's own
-per-model cache: one file, read whole, this user's own entry picked out of
-it client-side (server side, in this module), nothing cached per key."""
+A static file read through community_votes_api.py needs no auth and no API
+rate limit, unlike GitHub's Search API. The file is read whole and this
+user's entry picked out, with no per-key cache."""
 from __future__ import annotations
 
 import logging

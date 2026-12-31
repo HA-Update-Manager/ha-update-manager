@@ -24,11 +24,7 @@ from homeassistant.helpers import entity_registry as er
 
 
 def device_for_entity(hass: HomeAssistant, entity_id: str) -> dr.DeviceEntry | None:
-    """The device_registry entry backing entity_id, or None if it has no
-    device at all. Shared by rollout_manager.py's own grouping and
-    device_identity.py's devices/apps identity resolution, both of which
-    otherwise needed the exact same entity_registry -> device_id ->
-    device_registry two-step (found by review)."""
+    """The device registry entry behind entity_id, or None."""
     entry = er.async_get(hass).async_get(entity_id)
     if entry is None or entry.device_id is None:
         return None
@@ -111,31 +107,18 @@ def _device_config_entry_ids(device: dr.DeviceEntry) -> set[str]:
 
 
 def is_zigbee_entity(hass: HomeAssistant, entity_id: str) -> bool:
-    """entity_id's own device is on a Zigbee network at all (ZHA or
-    Zigbee2MQTT), regardless of *which* one -- rollout_manager.py's own
-    stuck-issue text uses this to decide whether the "battery-powered
-    devices often need waking up" tip applies at all. Direct user
-    feedback: that tip is specifically a Zigbee end-device thing, showing
-    it for anything else (Raspberry Pi's own board firmware, Supervisor,
-    an ordinary WiFi device like WLED) would just be wrong."""
+    """True if the entity's device is on any Zigbee network (ZHA or
+    Zigbee2MQTT). The stuck-install text uses this for its battery-device
+    tip, which only applies to Zigbee."""
     device = device_for_entity(hass, entity_id)
     return device is not None and zigbee_network_id(hass, device) is not None
 
 
 def is_zha_entity(hass: HomeAssistant, entity_id: str) -> bool:
-    """entity_id's own device is specifically on a ZHA-managed Zigbee
-    network (not Zigbee2MQTT) -- install_tiers.py's own tier_for_entity
-    uses this distinction specifically: ZHA is a built-in part of Home
-    Assistant Core's own process, so a Core restart (Core's own
-    update.install) cuts an in-flight ZHA firmware OTA transfer off
-    mid-air, the same way it would any other in-process state. Every other
-    Zigbee-radio-adjacent firmware-class update this project already
-    treats as safe to run alongside anything -- Zigbee2MQTT included --
-    runs as its own separate process (an add-on, or the device's own
-    onboard flash reached directly over the network), entirely unaffected
-    by Core's own restart. zigbee_network_id's own "zha:"/"z2m:" prefix is
-    the one place that distinction is already made, reused here rather
-    than re-derived."""
+    """True if the entity's device is on a ZHA network specifically. ZHA
+    runs inside Core's process, so a Core restart would cut its OTA transfer
+    off; Zigbee2MQTT runs separately. Uses zigbee_network_id's "zha:"
+    prefix."""
     device = device_for_entity(hass, entity_id)
     network = device is not None and zigbee_network_id(hass, device)
     return bool(network and network.startswith("zha:"))

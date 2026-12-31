@@ -1,8 +1,6 @@
-"""Fix flow for rollout_manager.py's own "install_stuck"/"install_stuck_zigbee"
-Repair issues (see that module's own _async_maybe_raise_stuck_issue) -- a
-single, generic confirm flow, since there's only ever one real action: tell
-our own queue to stop waiting on the entity, never touch the install itself,
-which may still genuinely finish on its own."""
+"""Fix flow for rollout_manager.py's "install_stuck" and
+"install_stuck_zigbee" issues. Its only action is to stop the queue waiting
+on the entity; the install itself is left alone and may still finish."""
 from __future__ import annotations
 
 from typing import Any
@@ -31,10 +29,7 @@ class _StopWaitingRepairFlow(ConfirmRepairFlow):
 async def async_create_fix_flow(
     hass: HomeAssistant, issue_id: str, data: dict[str, Any] | None
 ) -> RepairsFlow:
-    """entity_id comes from the issue's own stored `data` (set when the
-    issue was raised) when available, falling back to parsing it back out
-    of issue_id itself (f"install_stuck_{entity_id}", see
-    _async_maybe_raise_stuck_issue) -- entity_id never legitimately
-    contains that literal prefix, so this is safe either way."""
+    """entity_id comes from the issue's stored data, or else from issue_id
+    itself (f"install_stuck_{entity_id}")."""
     entity_id = (data or {}).get("entity_id") or issue_id.removeprefix(STUCK_ISSUE_ID_PREFIX)
     return _StopWaitingRepairFlow(hass, entity_id)

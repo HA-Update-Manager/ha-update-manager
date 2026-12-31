@@ -1,11 +1,6 @@
-"""The single dataclass entry.runtime_data holds for this integration's one
-config entry (config_flow enforces single-instance, see websocket_api.py's
-own docstring) -- replaces hass.data[DOMAIN], closing quality_scale.yaml's
-own runtime-data gap. A separate module, not defined in __init__.py itself:
-every platform (sensor.py/switch.py/diagnostics.py) and websocket_api.py all
-need this same type for their own annotations, and __init__.py already
-imports from websocket_api, so defining it there would be circular.
-"""
+"""The dataclass stored in entry.runtime_data for this single-instance
+integration. Its own module because every platform and websocket_api.py need
+the type, and defining it in __init__.py would be circular."""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -43,37 +38,16 @@ class UpdateManagerData:
     my_votes_manager: MyVotesManager
     firmware_version_manager: FirmwareVersionManager
     voter_stats_manager: VoterStatsManager
-    # Settings > Notifications' Activity and Phone halves (see
-    # notification_dispatcher.py's own docstring) -- needed here so
-    # websocket_api.py's own async_apply_options can sync a settings save
-    # to it the same way it already does for install_manager/rollout_
-    # manager's own Sidebar halves.
+    # Settings > Notifications' Activity and Phone halves, synced by
+    # async_apply_options like the Sidebar halves.
     notification_dispatcher: NotificationDispatcher
-    # manifest.json's own version (str(Integration.version)), fetched once in
-    # __init__.py's async_setup_entry -- device.py's own device_info reads
-    # this for the device info page's own "Software version" (sw_version),
-    # direct user feedback, 2026-08-07, noting the integration's own version
-    # was missing from that page. Not re-fetched on every device_info() call
-    # (unlike panel.py's own always-fresh read, see that function's own
-    # docstring for why *it* deliberately doesn't cache): device_info() is
-    # a plain sync function, called from several entities' own __init__
-    # (sensor.py/switch.py), not just this async setup -- caching once here
-    # keeps it sync-callable everywhere without threading an async fetch
-    # through every entity constructor, and a version only actually changes
-    # across a reload/restart anyway, exactly when this cache is rebuilt.
+    # manifest.json's version, read once in async_setup_entry for the device
+    # page's sw_version. Cached because device_info() is sync and the version
+    # only changes on a reload.
     integration_version: str
-    # Set once, synchronously, by services.py's own async_setup_services
-    # (always just after this dataclass itself is constructed, see
-    # __init__.py's own ordering) -- lets this integration's own internal
-    # callers (ai_safety_check.py/install_log.py/release_notes_prefetch.py)
-    # reach the exact same get_release_notes pipeline the registered,
-    # deprecated service itself uses, directly, without going through
-    # hass.services.async_call (which would make their own routine
-    # background work look like outside use of a service that's actually
-    # meant to be migrated away from). None only ever so briefly, between
-    # this object's own construction and that assignment, in the same
-    # synchronous span of async_setup_entry -- never actually None by the
-    # time anything else could call it.
+    # Set by services.py's async_setup_services right after construction, so
+    # internal callers reach the get_release_notes pipeline without calling the
+    # deprecated service.
     get_release_notes: Callable[[str, str | None], Awaitable[ServiceResponse]] | None = None
 
 
@@ -86,13 +60,8 @@ UpdateManagerConfigEntry: TypeAlias = ConfigEntry[UpdateManagerData]
 
 
 def get_entry(hass: HomeAssistant) -> UpdateManagerConfigEntry | None:
-    """The one entry this single-instance integration ever has (config_flow
-    enforces this), or None before setup has run. Shared by every websocket
-    handler in websocket_api.py and by repairs.py's own fix-flow -- found by
-    review, 2026-08-08: repairs.py had grown its own second, independent
-    copy of this exact hass.config_entries.async_entries(DOMAIN) lookup,
-    which websocket_api.py's own docstring already noted once being worth
-    centralizing for exactly this reason."""
+    """The integration's only config entry, or None before setup. Shared by
+    the websocket handlers and repairs.py."""
     entries = hass.config_entries.async_entries(DOMAIN)
     return entries[0] if entries else None
 

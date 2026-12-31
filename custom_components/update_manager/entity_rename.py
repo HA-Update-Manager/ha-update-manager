@@ -1,11 +1,6 @@
-"""The one mechanical step every manager's own async_rename_entity method
-needs (see __init__.py's own EVENT_ENTITY_REGISTRY_UPDATED listener):
-moving a plain dict entry from one key to another. Kept separate from each
-manager's own save-timing (immediate/delayed/shared _async_save) and
-nested-field decisions (e.g. a cache entry's own "entity_id" field, or a
-NamedTuple needing _replace) -- those differ per manager and stay in each
-manager's own method, only the pop/reinsert boilerplate is shared.
-"""
+"""Moves a dict entry from an entity's old id to its new one, the step every
+manager's async_rename_entity shares. Save timing and nested fields stay in
+each manager."""
 from __future__ import annotations
 
 from typing import Any

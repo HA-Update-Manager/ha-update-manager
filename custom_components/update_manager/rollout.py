@@ -1,12 +1,8 @@
-"""Rollout-pacing for a group of devices sharing the same pending update
-(e.g. all Zigbee bulbs of the same model): decide which device, if any,
-should install next, given how long ago the previous one started.
+"""Rollout pacing for devices sharing the same pending update, such as
+Zigbee bulbs of one model: which device should install next, given when the
+previous one started.
 
-Kept free of any homeassistant import, same reasoning as semver.py/
-staging.py -- see tests/test_rollout.py. Grouping devices by model, actually
-triggering `update.install`, and persisting the queue across restarts are
-all homeassistant-side concerns layered on top of this, not built yet.
-"""
+Kept free of homeassistant imports so it can be unit tested."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -22,9 +18,8 @@ class RolloutEntry(NamedTuple):
 
 class RolloutQueue(NamedTuple):
     entries: tuple[RolloutEntry, ...]
-    # Minimum time between starting one device's install and the next.
-    # Does *not* delay the very first device -- there's nothing to pace
-    # against yet.
+    # Minimum time between one device's install start and the next. The first
+    # device is never delayed.
     wait_between: timedelta
 
 

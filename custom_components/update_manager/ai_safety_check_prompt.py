@@ -1,23 +1,10 @@
-"""Pure, HA-independent construction of the AI safety check's own
-instructions text for ai_task.generate_data, same split-out reasoning as
-vote_issue_body.py/firmware_version_issue_body.py: this exact wording is
-easy to get subtly wrong and hard to catch by reading alone, and kept in
-its own file specifically so it stays easy to tweak via its own, focused
-pull request without ever touching the surrounding call/structured-output
-logic. The expected output shape (block_update/reason) is deliberately
-NOT defined here at all, only described in prose for the model to follow;
-the real probatio/selector schema that actually enforces that shape lives
-wherever this gets called from instead, so a wording tweak here can never
-accidentally change what a caller expects back.
+"""Builds the instructions text for the AI safety check's
+ai_task.generate_data call.
 
-Based on two real, already-working implementations, not invented from
-scratch: the direct inspiration is the project maintainer's own home-grown
-Home Assistant automation ("Update Manager - AI Safety Check", already in
-daily use, direct user feedback: "werkt vrij aardig"), cross-checked
-against a separate, unrelated HACS integration doing a similar classification
-job for a different purpose (cyclope205/changelog-traduction, which asks an
-ai_task entity to judge release notes for its own "only notify on a
-breaking change" alert mode, not an auto-install decision)."""
+Kept in its own file so the wording can be tweaked without touching the call
+or the structured-output schema, which lives with the caller. The approach
+follows the maintainer's own AI safety check automation and the similar
+classification in cyclope205/changelog-traduction."""
 from __future__ import annotations
 
 

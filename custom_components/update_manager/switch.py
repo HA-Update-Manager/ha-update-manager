@@ -1,13 +1,6 @@
-"""Exposes the master pause switch (const.py's CONF_ENABLED) as a real
-switch entity, not only a Settings-panel toggle, direct user feedback:
-wanted to control/automate this from a dashboard or an automation, not
-only from the panel. Both stay in sync regardless of which one changes
-it: this entity reads/writes the exact same coordinator.master_enabled
-and config entry option the panel's own save_settings already does,
-through the same async_apply_options every settings change already goes
-through (see websocket_api.py's own docstring for why that's shared
-rather than reimplemented a third time here).
-"""
+"""The master pause switch (CONF_ENABLED) as a switch entity, so it can be
+used on dashboards and in automations. It reads and writes the same option
+as the panel, through async_apply_options, so both stay in sync."""
 from __future__ import annotations
 
 from typing import Any
@@ -37,44 +30,18 @@ async def async_setup_entry(
 
 class UpdateManagerEnabledSwitch(SwitchEntity):
     _attr_should_poll = False
-    # unique_id intentionally unchanged (was already f"{DOMAIN}_enabled"
-    # before this entity got a device) -- only entity_id/name are changing
-    # here, and unique_id is the one thing that must never move, or this
-    # would look like a brand-new entity to HA instead of the same one
-    # being renamed, orphaning history/customizations tied to the old id.
-    # __init__.py's own _migrate_enabled_switch_entity_id renames the
-    # *entity_id* in place (switch.update_manager_enabled ->
-    # switch.update_manager) for anyone upgrading from before this device
-    # existed.
+    # unique_id stays f"{DOMAIN}_enabled" so history and customizations
+    # survive; __init__.py's _migrate_enabled_switch_entity_id renames the old
+    # entity_id.
     _attr_unique_id = f"{DOMAIN}_enabled"
-    # has_entity_name True + _attr_name None (not a translated name) --
-    # this is now the device's own unnamed "main feature" entity (direct
-    # user feedback, 2026-08-07, questioning why "Enabled" was even part of
-    # the entity_id at all, given the state itself could just as easily be
-    # "disabled"): its friendly
-    # name is just the device's own name, "Update Manager", the on/off
-    # state itself already says everything "Enabled"/"State" would have
-    # tried to add on top. translation_key is kept (not removed) purely
-    # for icon-translations lookup (icons.json's own state-aware icon) --
-    # confirmed against Entity._name_internal's real source: it returns
-    # _attr_name immediately whenever the attribute is set at all (even to
-    # None), before ever consulting translation_key's own name, so this
-    # combination is safe and does exactly what it looks like.
+    # The device's unnamed main entity, so its name is just "Update Manager".
+    # translation_key is kept for the state icon; a set _attr_name (even None)
+    # wins over the translated name.
     _attr_has_entity_name = True
     _attr_name = None
     _attr_translation_key = "enabled"
-    # Deliberately no entity_category (was EntityCategory.CONFIG until
-    # direct user feedback, 2026-08-07, expecting the main switch under
-    # "Controls" rather than "Configuration"). Confirmed against
-    # developers.home-assistant.io's own entity docs: CONFIG is for an
-    # entity that changes a *secondary* aspect of a device (its own
-    # example: a switch's background-illumination toggle), not the
-    # device's own main function -- and this virtual device's entire
-    # reason to exist *is* this switch (has_entity_name=True + name=None
-    # above already marks it as the device's own unnamed main feature
-    # entity, see that combination's own comment), so it belongs among
-    # primary controls like any other device's main on/off switch, not
-    # tucked into Configuration alongside secondary settings.
+    # No entity_category: this is the device's main control, not a secondary
+    # setting.
 
     def __init__(self, hass: HomeAssistant, entry: UpdateManagerConfigEntry, coordinator: UpdateManagerCoordinator) -> None:
         self.hass = hass

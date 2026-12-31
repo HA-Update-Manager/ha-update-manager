@@ -1,25 +1,11 @@
-"""Proactively learns a release's own minimum Home Assistant Core
-requirement straight from its repository's hacs.json, via GitHub's own
-public Contents API, so install_manager.py can mark an entity postponed
-*before* ever attempting an install, not only after a failed one (see
-semver.py's own min_ha_version_required for that reactive counterpart,
-still relied on for whatever this can't reach, e.g. a release whose
-release_url doesn't parse as a GitHub one at all).
+"""Reads a release's minimum Home Assistant version from its hacs.json
+through GitHub's Contents API, so an update can be postponed before an
+install is attempted. semver.py's min_ha_version_required still covers
+failed installs this can't predict.
 
-Deliberately not read from HACS's/Marketplace's own in-memory repository
-registry instead, even though both already hold this exact value in memory
-(repository_manifest.homeassistant, confirmed against both's real source,
-2026-11-04): neither exposes it through anything public, so that path would
-mean reaching into another integration's own undocumented internals, able
-to break silently on either one's next unrelated refactor. GitHub's own
-Contents API is the same stable, documented surface this project already
-depends on elsewhere (see websocket_api.py's own async_fetch_github_release_
-notes), just one more endpoint on it.
-
-Same (owner, repo, tag) a release_url's own tag will never resolve to a
-different hacs.json body once published (GitHub tags are immutable in
-practice), so a successful lookup is cached forever, never re-fetched for
-the same tag again."""
+HACS and Marketplace hold the same value in memory, but not through a public
+API, so reading it there could break on any refactor. A tag's hacs.json
+never changes, so a successful lookup is cached for good."""
 from __future__ import annotations
 
 import base64

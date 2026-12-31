@@ -1,21 +1,11 @@
-"""Pure, HA-independent construction of a firmware-version-mapping issue's
-body text, same split-out reasoning as vote_issue_body.py (unit-testable
-without a live hass, and this exact string format is easy to get subtly
-wrong and hard to catch by reading alone).
+"""Builds the body of a firmware-version issue, kept free of HA so it can be
+unit tested.
 
-Field labels must match community-votes' own
-`.github/ISSUE_TEMPLATE/firmware-version.yml` exactly for every field its
-own `process-firmware-version.yml` reads back out by name (Manufacturer,
-Model, Raw OTA version, Real firmware version). "Model name" and "Reported
-by Update Manager version" have no parsing counterpart at all, same safe
-"extra field just sits there unread" reasoning as vote_issue_body.py's own
-"Release" field: direct user feedback, 2026-11-25, after a real batch of
-these came back readable only as a bare manufacturer/model_id pair ("Philips/
-929002477901") with no way to tell which actual product that was without
-looking it up by hand. model_id (Model) stays the one thing the conflict
-check/matching logic ever keys on, exactly as unambiguous as before; this is
-purely a human-readable label alongside it.
-"""
+Field labels must match community-votes' firmware-version.yml template for
+every field process-firmware-version.yml reads (Manufacturer, Model, Raw OTA
+version, Real firmware version). "Model name" and "Reported by Update
+Manager version" are only there for human readers; matching always keys on
+Model."""
 from __future__ import annotations
 
 from .vote_issue_body import _field

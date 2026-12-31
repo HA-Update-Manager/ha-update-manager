@@ -1,34 +1,12 @@
-"""Fetches and caches zigpy-ota's own native OTA index (zigpy_v2_ota.json,
-the "firmwares" list inside it) -- the data zigbee_ota_release_notes.py
-matches against. Chosen over the also-published Zigbee2MQTT-compatible
-z2m_v1_ota.json: confirmed against zigpy-ota's own README, zigpy_v2 is what
-zigpy/Home Assistant itself actually consumes, its manufacturer_names/
-model_names fields are real lists (the z2m format splits one image with two
-applicable models into two separate, duplicate-looking entries instead), and
-it retains every real historical version per device, not just the newest
-(confirmed live, 2026-11-13: a real multi-version Sonoff plug history, 5
-entries, present in zigpy_v2 but collapsed to just the latest one in the
-z2m-format export).
+"""Fetches and caches zigpy-ota's OTA index (zigpy_v2_ota.json), which
+zigbee_ota_release_notes.py matches against. The zigpy_v2 format is what HA
+itself uses, lists every model per image and keeps every historical version,
+unlike the z2m export.
 
-The exact download URL isn't hardcoded to a fixed path: zigpy-ota's own
-README recommends discovering it through release/version/{channel}.json
-first (confirmed live: the stable channel's own zigpy_v2 entry currently
-points at a version-pinned GitHub Releases asset URL, not the "release/
-files/stable/..." path this module used before switching to this discovery
-step) -- that pinned-per-release shape is also why this module doesn't try
-to cache *that* across restarts: a new zigpy-ota release simply means a new
-URL to discover next time, nothing to invalidate.
-
-Refetched at most every _REFRESH_INTERVAL: this index only grows when a new
-firmware image is merged into zigpy-ota, never more than a few times a day
-project-wide, so there's no reason to fetch it on every dialog open.
-
-A bare module-level cache (no config entry involved, nothing to persist
-across a restart), same "harmless, process-lifetime-only" scope as the
-panel's own _deviceIdentityCache. Kept out of UpdateManagerData deliberately:
-every other manager there is either stateful config or needs hass at
-construction time, neither of which applies to a single shared HTTP cache.
-"""
+The download URL is discovered through release/version/{channel}.json, as
+zigpy-ota's README recommends, because it points at a pinned release asset.
+The index changes rarely, so it is refetched at most every _REFRESH_INTERVAL
+and only cached in memory."""
 from __future__ import annotations
 
 import asyncio
@@ -47,10 +25,7 @@ _REFRESH_INTERVAL = timedelta(hours=6)
 
 
 async def _async_fetch_firmwares(hass: HomeAssistant) -> list[dict[str, Any]] | None:
-    """The current zigpy_v2 index's own "firmwares" list, or None on any
-    failure (a bad discovery response, a missing/malformed schema entry, a
-    network error, an unexpected top-level shape) -- never raises, same
-    graceful treatment as the rest of this fallback."""
+    """The index's "firmwares" list, or None on any failure; never raises."""
     session = async_get_clientsession(hass)
     try:
         async with session.get(_VERSION_DISCOVERY_URL, timeout=15) as response:
@@ -78,13 +53,9 @@ class _ZigbeeOtaIndexCache:
         self._lock = asyncio.Lock()
 
     async def async_get(self, hass: HomeAssistant) -> list[dict[str, Any]]:
-        """The cached index, refetching first if it's missing or stale.
-        Returns whatever was last fetched successfully (possibly still
-        empty, on a first-ever failure) rather than raising -- same
-        graceful "nothing to add" treatment as every other release-notes
-        enrichment in this project; a transient network hiccup must never
-        break the dialog's own release-notes section over what is, at
-        best, a nice-to-have fallback."""
+        """The cached index, refetched first when missing or stale. Returns
+        the last good result instead of raising, so a network error never
+        breaks the release-notes section."""
         async with self._lock:
             if (
                 self._data is not None

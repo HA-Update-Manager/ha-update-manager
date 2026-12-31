@@ -29,14 +29,9 @@ _LOGGER = logging.getLogger(__name__)
 _RETRY_DELAYS_SECONDS = (5, 10)
 
 AiSafetyCheckStatus = Literal["passed", "blocked", "failed"]
-# A "failed" result this module can fully predict/control the shape of
-# (not raw, arbitrary ai_task/provider-error text) gets one of these,
-# letting the UI show a short, clean, already-translated sentence directly
-# (translations.js's own dialog_timeline_ai_check_failed_<code>) instead of
-# needing its own info button, direct user feedback, 2026-11-27. None for
-# every other case (an ai_task call failing after retries is a raw,
-# unpredictable provider error, kept behind the info button same as
-# before, see install_manager.py's own comment).
+# A short code for failures whose shape this module controls, so the UI can
+# show a translated sentence (dialog_timeline_ai_check_failed_<code>). None for
+# raw provider errors, which stay behind the info button.
 AiSafetyCheckReasonCode = Literal["no_release_notes", "fetch_error"]
 
 
@@ -44,16 +39,9 @@ class AiSafetyCheckResult(NamedTuple):
     status: AiSafetyCheckStatus
     reason: str | None
     reason_code: AiSafetyCheckReasonCode | None = None
-    # Whether reason is worth showing to a person at all, separate from
-    # whether it's worth keeping (reason itself is always kept, even when
-    # this is False, purely for the debug log, direct user feedback,
-    # 2026-11-27: the AI's own routine-pass reason usually just restates
-    # the UI's own generic "found no breaking changes" label, not genuinely
-    # new information, yet forcing the AI to leave reason itself empty for
-    # that case would have thrown away the one thing worth logging for a
-    # passed result in the first place). True for "blocked"/every "failed"
-    # path (each one is inherently worth showing, see each return site's
-    # own comment), the AI's own call only for "passed".
+    # Whether reason is worth showing. reason is always kept for the debug log;
+    # for "passed" the AI decides, because it usually just restates the generic
+    # label. Always True for "blocked" and "failed".
     notable: bool = True
 
 
@@ -70,24 +58,12 @@ async def async_run_ai_safety_check(
     (install_manager.py's own friendly_name, same "Update" suffix strip
     the panel already applies). Not re-derived here, this module has no
     opinion of its own on display names."""
-    # Straight to the same pipeline the get_release_notes service itself
-    # calls (UpdateManagerData.get_release_notes, set once by services.py's
-    # own async_setup_services) -- not hass.services.async_call, which
-    # would make this routine, internal check look like outside use of a
-    # service that's actually deprecated, see services.py's own module
-    # docstring and runtime_data.py's own matching field comment.
-    #
-    # Deferred import, not a top-level one: runtime_data.py imports
-    # install_manager.py, which imports this module (async_run_ai_safety_
-    # check, right below) -- a module-level import back from here would
-    # be a genuine circular import (runtime_data -> install_manager ->
-    # ai_safety_check -> runtime_data), not just a style preference.
+    # Calls the get_release_notes pipeline directly rather than the deprecated
+    # service. Imported here to avoid a circular import (runtime_data,
+    # install_manager, ai_safety_check).
     from .runtime_data import get_data
 
-    # Named manager_data, not data -- this function's own ai_task.
-    # generate_data response further down is itself called `data` (the
-    # structured-output dict HA hands back), and the two must never be
-    # confused for each other.
+    # Named manager_data because the ai_task response below is called `data`.
     manager_data = get_data(hass)
     if manager_data is None or manager_data.get_release_notes is None:
         _LOGGER.debug("AI safety check: Update Manager isn't fully set up yet for %s", entity_id)
@@ -156,17 +132,9 @@ async def async_run_ai_safety_check(
             # might actually matter).
             notable = bool(data.get("notable", True))
             status: AiSafetyCheckStatus = "blocked" if data["block_update"] else "passed"
-            # Logged for every real verdict, not just a failure: direct user
-            # feedback, 2026-11-26, a real "passed" result looked
-            # questionable against its own release notes, with no way
-            # anywhere (not the UI, not the log) to see why the AI decided
-            # that. reason itself is always logged here regardless of
-            # notable, see AiSafetyCheckResult's own comment for why. The
-            # UI's own "why" button (see websocket_api.py's own
-            # ai_check_reason) also shows up for "passed"/"blocked", not
-            # just this debug line; "blocked" already shows its own reason
-            # inline in the timeline ("Cancelled: <reason>"), so the button
-            # there is redundant, but this debug line covers it either way.
+            # Every verdict is logged with its reason, so a questionable
+            # "passed" can be traced. The UI's "why" button shows the same
+            # reason.
             _LOGGER.debug("AI safety check: %s %s %s (%s, notable=%s)", entity_id, to_version, status, reason, notable)
             return AiSafetyCheckResult(status, reason, notable=notable)
         except Exception as err:  # noqa: BLE001 (fail-open: retried below, logged once all retries are spent)
@@ -180,11 +148,6 @@ async def async_run_ai_safety_check(
         attempts,
         last_error,
     )
-    # The real last error, not a generic placeholder. Direct user feedback,
-    # 2026-11-26, a real provider outage ("Sorry, I had a problem getting
-    # a response from Google Generative AI... 503 UNAVAILABLE") was only
-    # visible in an unrelated automation's own log, not here at all, where
-    # it actually matters. This is exactly the detail the UI's own "why"
-    # button exists to surface for a failed check, same as it already does
-    # for a passed one.
+    # The real last error, so the "why" button can show what went wrong (such
+    # as a provider outage).
     return AiSafetyCheckResult("failed", f"Failed after {attempts} attempts: {last_error}")

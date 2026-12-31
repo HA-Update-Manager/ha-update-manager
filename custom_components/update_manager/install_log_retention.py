@@ -1,10 +1,8 @@
-"""Retention logic for install_log.py's persisted entries: which entries
-keep their full release_notes text, and the byte-size backstop that
-degrades that policy further if the store still grows too large.
+"""Retention for install_log.py's entries: which keep their full
+release_notes text, and a size backstop for when the store still grows too
+large.
 
-Kept free of any homeassistant import, same reasoning as staging.py/
-semver.py -- see tests/test_install_log_retention.py.
-"""
+Kept free of homeassistant imports so it can be unit tested."""
 from __future__ import annotations
 
 import json
@@ -32,10 +30,8 @@ DEFAULT_POLICY = RetentionPolicy(fresh_days=90, per_entity_floor=2)
 # must not be missing on first load just because it's older than 30 days.
 DEFAULT_PAGE_POLICY = RetentionPolicy(fresh_days=30, per_entity_floor=2)
 
-# Applied only if DEFAULT_POLICY's own retention still leaves the store over
-# max_bytes -- should not trigger in practice (would need one abnormally
-# large release_notes blob, or MAX_ENTRIES raised well past its current
-# 1000), a backstop rather than the normal operating point.
+# Only used if DEFAULT_POLICY still leaves the store over max_bytes, which
+# shouldn't happen in practice.
 DEGRADED_POLICIES: tuple[RetentionPolicy, ...] = (
     RetentionPolicy(fresh_days=30, per_entity_floor=1),
     RetentionPolicy(fresh_days=0, per_entity_floor=1),
@@ -54,12 +50,9 @@ def _parse_installed_at(value: Any) -> datetime | None:
 def entries_to_keep_full_notes(
     entries: list[dict[str, Any]], policy: RetentionPolicy, now: datetime
 ) -> set[int]:
-    """Indices into `entries` (oldest-first, install_log.py's own order)
-    that should keep full release_notes text. Walked newest-first so "most
-    recent N per entity" is a running counter, not a second pass per
-    entity. `now` must be timezone-aware (or entries' own timestamps must
-    be naive too) -- callers are expected to pass HA's own
-    dt_util.utcnow(), same contract as staging.py's evaluate_staging."""
+    """Indices into `entries` (oldest first) that keep full release_notes,
+    walked newest first. `now` must be timezone-aware, like
+    dt_util.utcnow()."""
     keep: set[int] = set()
     seen_per_entity: dict[str, int] = {}
     for i in range(len(entries) - 1, -1, -1):
@@ -83,9 +76,8 @@ def entries_to_keep_full_notes(
 def apply_release_notes_retention(
     entries: list[dict[str, Any]], policy: RetentionPolicy, now: datetime
 ) -> None:
-    """Mutates `entries` in place: strips release_notes text (sets it to
-    None) on every entry not covered by `policy`. Idempotent -- entries
-    already stripped are left alone."""
+    """Strips release_notes on every entry `policy` doesn't cover, in place.
+    Idempotent."""
     keep = entries_to_keep_full_notes(entries, policy, now)
     for i, entry in enumerate(entries):
         if i not in keep and entry.get("release_notes") is not None:
