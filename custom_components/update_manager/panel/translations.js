@@ -1,30 +1,17 @@
 /**
- * Update Manager panel: all user-facing copy (English + Dutch), kept in its
- * own file so it's easy to find and edit without wading through the rest of
- * the panel's rendering logic -- direct user feedback, 2026-08-07: "Ik wil
- * alle copy, bij alle projecten, centraal kunnen beheren per taal."
+ * Update Manager panel: all user-facing copy (English and Dutch), kept in its
+ * own file so it is easy to find and edit.
  *
- * Loaded via a dynamic import from update-manager-panel.js's own module
- * scope (see that file's own comment right above where it does so), not a
- * plain static `import`: a static import would fetch this file as its own,
- * independently-cached resource, with none of panel.py's own
- * `_panel_js_cache_key` cache-busting -- exactly the "edited but the
- * browser keeps serving the old one" class of bug that mechanism already
- * exists to prevent for the main panel file itself. The dynamic import
- * instead reuses that exact same `?v=` query string (via import.meta.url),
- * so editing this file busts the browser's cache exactly like editing the
- * main file already does.
+ * Loaded with a dynamic import from update-manager-panel.js (see the comment
+ * there) rather than a static `import`, so it reuses the panel's `?v=`
+ * cache-busting query string (through import.meta.url) and an edit here isn't
+ * hidden by the browser cache.
  */
 
-// The real current year/month, not a hardcoded example that would
-// otherwise silently go stale (e.g. "2026.7" still shown as the calendar-
-// versioning example long after that month has passed). Used by
-// TRANSLATIONS' own size_small_desc/size_medium_desc below, direct user
-// feedback. month is already 1-indexed (getMonth() + 1). Also includes the
-// following month/year (found by review, 2026-07-22: this exact rollover
-// arithmetic was independently duplicated in both the en and nl
-// size_medium_desc entries), so both locales can just consume the values
-// instead of each re-deriving them.
+// The real current year and month, so the calendar-versioning examples in
+// size_small_desc and size_medium_desc never go stale. month is 1-indexed
+// (getMonth() + 1). Also gives the following month and year, so both locales
+// use the same rollover.
 function currentCalendarVersion() {
   const now = new Date();
   const year = now.getFullYear();
@@ -34,20 +21,14 @@ function currentCalendarVersion() {
   return { year, month, nextYear, nextMonth };
 }
 
-// hass.language-driven, same convention this project family's other files
-// use (see cover-media-card.js's TRANSLATIONS/_tr) -- flat keys, English as
-// the base/fallback language. Found live: a user with hass.language "en"
-// still saw an all-Dutch panel, since nothing here ever looked at
-// hass.language at all before this.
+// Picked by hass.language, like this project family's other files (see
+// cover-media-card.js's TRANSLATIONS and _tr): flat keys, with English as the
+// fallback.
 export const TRANSLATIONS = {
   en: {
-    // Explicit BCP-47 locale for absoluteWhen's own toLocaleDateString/
-    // toLocaleTimeString calls -- found live: passing `undefined` there
-    // uses the browser's own OS-level locale instead, which isn't
-    // necessarily the same as hass.language (a user can easily have
-    // these two disagree), producing a mixed-language result (e.g. an
-    // English "today" from our own tr object right next to a Dutch
-    // weekday name from the browser's locale).
+    // An explicit BCP-47 locale for absoluteWhen's toLocaleDateString and
+    // toLocaleTimeString calls, because `undefined` uses the browser's locale,
+    // which can differ from hass.language and mix languages.
     locale: "en",
     tab_updates: "Updates",
     tab_history: "History",
@@ -64,44 +45,28 @@ export const TRANSLATIONS = {
     copy_settings_button: "Copy settings",
     copy_settings_toast: "Settings copied to clipboard",
     copy_settings_failed_toast: "Couldn't copy settings to clipboard",
-    // "Update all" button's own click confirmation (see _updateAllInGroup)
-    // -- fired immediately, before the actual dispatch/reload work, direct
-    // user feedback: clicking it didn't show anything happening right away.
+    // The "Update all" button's click confirmation (see _updateAllInGroup),
+    // shown immediately before the dispatch and reload.
     update_all_started_toast: (count) => (count === 1 ? "Installing 1 update…" : `Installing ${count} updates…`),
-    // Updates tab's own overflow (⋮) menu, next to the refresh button --
-    // same interaction/component as Home Assistant's own native
-    // /config/system/updates page (ha-config-section-updates.ts), deliberately
-    // following its pattern. menu_show_skipped_updates matches HA's own real
-    // string verbatim (confirmed against home-assistant/frontend's own
-    // src/translations/en.json, ui.panel.config.updates.show_skipped: "Show
-    // skipped updates") -- menu_show_not_installable_updates has no HA
-    // equivalent to match (HA's own page shares one toggle for both groups,
-    // ours are independent), written to match that same string's own
-    // "Show ... updates" shape and HA's own title_not_installable
-    // vocabulary ("not installable").
+    // The Updates tab's overflow (⋮) menu next to the refresh button,
+    // following HA's own /config/system/updates page
+    // (ha-config-section-updates.ts). menu_show_skipped_updates matches HA's
+    // string ("Show skipped updates"); menu_show_not_installable_updates has
+    // no HA equivalent, because HA uses one toggle for both, so it follows the
+    // same "Show ... updates" shape and HA's "not installable" wording.
     menu_show_skipped_updates: "Show skipped updates",
     menu_show_not_installable_updates: "Show not installable updates",
     dash: "–",
-    // Deliberately generic, not semver's own vocabulary (renamed
-    // 2026-07-16): "Small/Medium/Large" is a scale any version
-    // scheme maps onto -- semver, calendar versioning, and git commit
-    // hashes each have their own notion of "small" (see semver.py). The
-    // _lead/_examples text is the General card's own explanation for each
-    // size (_buildGeneralCard) -- the detail dialog's "Jump" fact row
-    // shows the _short word only, no room/need for the explanation there.
+    // Generic on purpose: "Small/Medium/Large" fits semver, calendar
+    // versioning and commit hashes alike (see semver.py). The _lead and
+    // _examples text explains each size in the General card
+    // (_buildGeneralCard); the dialog's "Jump" row shows only the _short word.
     size_small_short: "Small",
-    // Functions, not plain strings, for the two with a calendar-version
-    // example (currentCalendarVersion): always today's real year/month,
-    // never a hardcoded date that quietly goes stale. size_large_examples
-    // stays a function too, purely so every size_*_examples can be called
-    // the same
-    // way (see computeHelper below) rather than branching per size.
-    // Split from one run-on sentence into a short lead clause plus its own
-    // examples array (2026-08-12, direct user feedback): one bullet per
-    // example reads faster than the same facts packed into one sentence's
-    // worth of parentheticals. The real, live-computed examples
-    // (currentCalendarVersion) carry over unchanged, just no longer
-    // prefixed with "e.g." now that each is its own line.
+    // Functions, not strings, for the two with a calendar-version example
+    // (currentCalendarVersion), so the date is always current.
+    // size_large_examples is a function too, so every size_*_examples is
+    // called the same way (see computeHelper). A short lead plus an examples
+    // array, one bullet per example.
     size_small_lead: "A patch release, or an update within the same calendar month.",
     size_small_examples: () => {
       const { year, month } = currentCalendarVersion();
@@ -116,21 +81,16 @@ export const TRANSLATIONS = {
     size_large_short: "Large",
     size_large_lead: "A major release, a recognized pre-release, or a jump too different to classify.",
     size_large_examples: () => ["1.0.0 → 2.0.0", "1.2.3 → 1.3.0-beta.1"],
-    // Used in the detail dialog's status alert (see statusText/
-    // _openDetailDialog) -- no emoji prefix here, the alert's own color and
-    // icon (a real ha-alert, success/info/warning) already carry that, an
-    // emoji on top would be redundant. Green means the wait is over,
-    // nothing is literally "done" yet on its own -- it may already be
-    // auto-installing (status_pending_install below covers that case
-    // specifically, with a matching download icon instead of the alert's
-    // default one, see timerBadge). Orange is still waiting it out.
+    // Used in the dialog's status alert (see statusText and
+    // _openDetailDialog), without an emoji, because the ha-alert's colour and
+    // icon already carry it. Green means the wait is over (it may already be
+    // auto-installing, see status_pending_install and timerBadge); orange
+    // means still waiting.
     status_ready: "Ready to update",
     status_waiting_manual: (when) => `Ready to update ${when}`,
     status_waiting_soon: "Postponed (almost ready)",
-    // Short, unparameterized form -- for the dialog header's brief .state
-    // value (matching state-card-update.ts's own short state text, not a
-    // full sentence -- the countdown itself already lives in the alert
-    // body below via statusText).
+    // Short form for the dialog header's .state value, like
+    // state-card-update.ts; the countdown is in the alert body (statusText).
     status_waiting_short: "Postponed",
     status_skipped: "Skipped",
     // The detail dialog's header badge, opened for a purely historical
@@ -143,18 +103,14 @@ export const TRANSLATIONS = {
     // longer exists at all. Distinct from both strings above, which imply
     // a real, currently-known entity.
     status_unavailable: "Unavailable",
-    // Lowercase, distinct from the Title Case group heading above -- matches
-    // ha-config-updates.ts's own row template, confirmed against its real
-    // source: `${title} ${latest_version} (${localize("ui.panel.config.updates.skipped")})`.
+    // Lowercase, unlike the group heading above, matching
+    // ha-config-updates.ts's row template: `${title} ${latest_version}
+    // (${localize("ui.panel.config.updates.skipped")})`.
     status_skipped_suffix: "skipped",
-    // Overrides every other status while attributes.in_progress is true
-    // (see statusText/timerBadge's own installing check) -- HA's own
-    // ui.panel.config.updates.update_in_progress is only ever used as an
-    // accessibility label (a spinner's aria-label/ha-progress-ring's own
-    // label, confirmed against ha-config-updates.ts's real source), never
-    // shown as visible text anywhere in HA itself -- this is our own
-    // dialog's status-alert text specifically, which (unlike HA's) has no
-    // other way to say what's happening right now.
+    // Overrides every other status while attributes.in_progress is true (see
+    // statusText and timerBadge). HA only uses
+    // ui.panel.config.updates.update_in_progress as an accessibility label;
+    // this is our dialog's visible status text.
     status_installing: "Installing…",
     status_pending_install: (when) => `Will update automatically ${when}`,
     // Same "Postponed" group as status_waiting_soon/status_pending_install
@@ -164,19 +120,16 @@ export const TRANSLATIONS = {
     // attempt happens until that changes.
     status_postponed: (version) => `Postponed until Home Assistant ${version} or newer`,
     timer_postponed: (version) => `HA ${version}+`,
-    // Plain " ⋅ " separator, not a parenthetical -- same separator already
-    // used elsewhere in this file (e.g. the history entry's
-    // "from → to ⋅ when" line) to combine two independent facts.
+    // A plain " ⋅ " separator, as elsewhere in this file, to combine two
+    // independent facts.
     always_manual_suffix: " ⋅ Always manual",
     field_excluded_entities: "Never auto-update",
-    // "your other auto-update settings", not "what's configured above" --
-    // this same string doubles as both the Settings-page row's own
-    // description AND the modal's (_openEntityListModal), which has
-    // nothing "above" it at all. Direct user feedback, 2026-10-10.
+    // "your other auto-update settings" rather than "what's configured above",
+    // because this string is also used in the modal (_openEntityListModal),
+    // where nothing is above it.
     field_excluded_entities_helper:
       "Still shown normally in Updates and History. Update Manager just never auto-installs these, regardless of your other auto-update settings.",
-    // Answers issue #10's own "instant-install allow list" request, direct
-    // user feedback, 2026-10-10.
+    // The instant-install allow list (#10).
     field_whitelisted_entities: "Always auto-update",
     field_whitelisted_entities_helper:
       "Installs the instant a new version is available, skipping the wait and the community vote check entirely, regardless of your other auto-update settings.",
@@ -186,8 +139,7 @@ export const TRANSLATIONS = {
     field_wait_days_unit: "days",
     field_auto_install: "Update automatically",
     auto_install_section_title: "Auto-update",
-    // Same reasoning as postponement_sizes_label -- a heading over its own
-    // group of size rows, not left to the card header alone.
+    // Like postponement_sizes_label: a heading over its group of size rows.
     auto_install_sizes_label: "Which sizes install automatically?",
     field_hide_postponed: "Hide postponed updates",
     field_hide_postponed_helper: "Hides it from Home Assistant's own update count until it's ready.",
@@ -210,64 +162,42 @@ export const TRANSLATIONS = {
     trusted_voters_configured_count: (count) => (count === 1 ? "1 username" : `${count} usernames`),
     announce_hours_label: "Announcement notice",
     announce_hours_unit: "hours",
-    // "That window" (direct user feedback, 2026-11-26): echoes
-    // announcement_section_intro's own wording on purpose, the two rows
-    // below it build on the concept it introduces rather than each
-    // re-explaining the whole idea from scratch.
+    // "That window" echoes announcement_section_intro, because the rows below
+    // build on what it introduces.
     announce_hours_helper: "How long that window lasts.",
-    // New "Announcement" subsection label (2026-11-26), grouping
-    // announce_hours with the new AI entity-picker below it.
+    // The "Announcement" subsection label, grouping announce_hours with the AI
+    // entity picker below.
     announcement_section_label: "Announcement",
-    // Direct user feedback, 2026-11-26: "ready" on its own reads as "the
-    // update already happened", not "eligible, about to auto-install".
-    // "Ready to install automatically" (echoing this project's own real
-    // status_ready/group_ready label, "Ready to update") plus "still waits
-    // before it actually does" rules that misreading out. Deliberately
-    // doesn't also spell out "by hand or with the AI check below" here
-    // (dropped after a second round of this same feedback): the two rows
-    // right underneath already say that themselves, repeating it here was
-    // redundant.
+    // "Ready" alone reads as "already updated", so this says "Ready to install
+    // automatically" (echoing status_ready and group_ready) and that it still
+    // waits before doing so. The two rows below explain how to act on it.
     announcement_section_intro:
       "An update that's ready to install automatically still waits before it actually does. This is your window to step in.",
-    // Shortened (direct user feedback, 2026-11-26): the original, longer
-    // helper text overlapped the entity selector on a narrow/phone screen,
-    // a real ha-settings-row layout issue this row was the first to
-    // trigger (every other row through _buildSettingsRow so far has
-    // either a short helper or a narrow control, never both this wide a
-    // control with this much text at once).
+    // Kept short, because a longer helper overlapped the entity selector on
+    // narrow screens.
     ai_safety_check_entity_label: "AI safety check (optional)",
     ai_safety_check_entity_helper: "Reviews the release notes during that window and cancels the install if it finds a concrete reason to.",
     ai_safety_check_entity_disabled_reason: "Needs an announcement notice above 0 hours to have time to run.",
-    // The "why" info button next to a "Passed" timeline detail, and its
-    // modal (direct user feedback, 2026-11-26).
+    // The "why" info button next to a "Passed" timeline detail, and its modal.
     ai_safety_check_reason_button_label: "AI safety check details",
     ai_safety_check_reason_title: "AI safety check",
-    // Timeline steps (_buildTimeline) -- Ready to update/Installing reuse
-    // group_ready/installing_section_title below verbatim (must match the
-    // Updates tab's own card names exactly), these two are the only step
-    // labels with no existing equivalent elsewhere.
+    // Timeline steps (_buildTimeline). Ready to update and Installing reuse
+    // group_ready and installing_section_title, which must match the Updates
+    // tab's card names; these two have no equivalent elsewhere.
     dialog_timeline_update_available: "Update available",
     dialog_timeline_auto_install: "Auto-install",
-    // set_custom_message's own free-text slot (services.py), shown as its
-    // own, line-less block below the real timeline steps -- not a step
-    // itself (_buildTimeline's own custom_message block, after .last is
-    // already assigned), so no "Step N" framing.
+    // set_custom_message's free-text slot (services.py), shown as a block
+    // below the timeline steps rather than as a step, so without "Step N".
     dialog_custom_message_heading: "Custom message",
-    // Pointer to the Community section further down this same dialog, not
-    // a restatement of it -- shown on the Auto-install step whenever
-    // heldBackByCommunity is true.
+    // Points to the Community section further down the dialog; shown on the
+    // Auto-install step when heldBackByCommunity is true.
     dialog_timeline_held_back_pointer: "Held back by the community verdict.",
-    // AI safety check outcomes on the Auto-install step (2026-11-26).
-    // Passed/failed stay short and neutral on purpose, shown right next to
-    // a countdown that's still proceeding either way; cancelled is its own
-    // step further down (see u.auto_install_cancelled), reason-less for a
-    // plain manual cancel.
-    // "found no breaking changes", not the vaguer "Passed the AI safety
-    // check" this used to say: direct user feedback, 2026-11-27, a
-    // standard/known case can just say what happened directly. The AI's
-    // own actual stated reason (which can differ from this default, e.g.
-    // "no breaking changes, but note the deprecation warning") is still
-    // one tap away via the info button when it exists, unchanged.
+    // AI safety check outcomes on the Auto-install step. Passed and failed
+    // stay short and neutral, next to a countdown that continues either way;
+    // cancelled is its own step (see u.auto_install_cancelled), without a
+    // reason for a manual cancel. "found no breaking changes" states the usual
+    // outcome directly; the AI's own reason is one tap away through the info
+    // button.
     dialog_timeline_ai_check_passed: "AI safety check found no breaking changes.",
     // Fallback only, for the one "failed" case with no known, standard
     // shape (an ai_task call itself failing after retries: a raw,
@@ -291,26 +221,21 @@ export const TRANSLATIONS = {
       "Home Assistant's own “Auto update” toggle is on for this entity, so it installs this update itself, on its own schedule.",
     dialog_community_verdict_disclaimer:
       "A collected opinion from other users, not a guarantee. Be extra careful with safety-relevant devices (locks, alarms, smoke detectors).",
-    // Also the "nothing at all" row of the Community section's own fact
-    // stack (see _buildCommunitySection) -- same wording either way, direct
-    // user feedback, 2026-07-27: replaces the old question+"not yet rated"
-    // pairing, which read as a non-answer with no clear next step.
+    // Also the "nothing at all" row of the Community section (see
+    // _buildCommunitySection), with the same wording.
     community_not_yet_rated: "No one's reported on this jump yet.",
     community_vote_link_prompt: "Link your GitHub account in Settings to vote.",
-    // Marks a reason in the reported-reasons list as coming from a
-    // configured trusted voter (see buildReasonItem) -- direct user
-    // feedback, 2026-07-27: "dat zie ik niet terug", after a trusted
-    // voter's own vote didn't show up anywhere even though it's exactly
-    // what changes auto-install behavior for this jump (see announcer.py's
-    // own effective_auto_install_state). The trusted voter is also named
-    // directly in the merged verdict sentence itself now (see
-    // community_verdict_named_healthy/problematic), not a separate line.
+    // Marks a reason in the reported-reasons list as coming from a configured
+    // trusted voter (see buildReasonItem), because their vote changes
+    // auto-install behaviour (see announcer.py's
+    // effective_auto_install_state). Trusted voters are also named in the
+    // merged verdict sentence (community_verdict_named_healthy and
+    // _problematic).
     community_trusted_voter_label: "Trusted voter",
     community_other_jumps_heading: "Other jumps to this version",
     community_other_jump_line: (fromVersion, badgeTitle) => `From ${fromVersion}: ${badgeTitle}`,
-    // Shown right after the (server-side-capped) reasons list whenever
-    // more exist than were sent -- see _buildCommunitySection's own
-    // hiddenReasonsCount.
+    // Shown after the server-capped reasons list when more exist than were
+    // sent (see _buildCommunitySection's hiddenReasonsCount).
     community_problematic_reasons_more: (count) => (count === 1 ? "+1 more" : `+${count} more`),
     community_report_toggle: "Report a known issue",
     // Shown instead of community_report_toggle only where the AI safety
@@ -332,21 +257,15 @@ export const TRANSLATIONS = {
     // the vote had registered, reading as if it had silently failed).
     community_vote_problematic_update: "Update your report",
     community_vote_submit: "Submit",
-    // Collapses the form back to the toggle button, same as never opening
-    // it -- found by /code-review, 2026-12-02: the toggle hides itself once
-    // the form opens, and nothing used to show it again, leaving no way
-    // back short of closing and reopening the whole dialog.
+    // Collapses the form back to the toggle button, which hides itself while
+    // the form is open.
     community_vote_cancel: "Cancel",
-    // `updated` (see websocket_api.py's own is_vote_update): a repeat vote
-    // on the same version now replaces your earlier one instead of being
-    // rejected, 2026-07-23, direct user feedback asking whether a vote
-    // could be changed -- said plainly here instead of leaving the previous
-    // vote's confirmation text up as if this were the first time.
-    // ownRepoHealthyVote (see websocket_api.py's own is_own_repo_healthy_vote):
-    // mirrors community-votes' own "asymmetric weight for the repo owner"
-    // rule -- a maintainer's own healthy vote on their own release is
-    // recorded but never counts toward the tally, so said here instead of
-    // showing a generic confirmation the standing then silently contradicts.
+    // `updated` (see websocket_api.py's is_vote_update): a repeat vote on the
+    // same version replaces your earlier one, so this says so instead of a
+    // first-time confirmation. ownRepoHealthyVote (see websocket_api.py's
+    // is_own_repo_healthy_vote): a maintainer's healthy vote on their own
+    // release is recorded but doesn't count, so this explains why the tally
+    // doesn't move.
     community_vote_confirmed_healthy: (updated, ownRepoHealthyVote) => {
       if (ownRepoHealthyVote) {
         return "Marked as healthy. As the maintainer, this doesn't count toward the community tally, but thanks!";
@@ -364,23 +283,14 @@ export const TRANSLATIONS = {
     vote_reason_dev_build: "Dev/pre-release build",
     vote_reason_breaking_change: "Breaking change",
     vote_reason_other: "Other",
-    // Used to match real HA's own more-info-update.ts wording exactly
-    // ("Read release announcement", confirmed live 2026-07-27). Changed to
-    // "Open", 2026-08-01, direct user feedback: unlike HA's own dialog,
-    // this link can now sit right below release notes we've *already*
-    // shown (see appendReleaseNotesSection) -- "Read" implies you haven't
-    // seen it yet, which reads oddly right under content you're looking
-    // at; "Open" is just about visiting the source, correct either way,
-    // whether the notes above are shown or this link is the section's only
-    // content.
+    // "Open" rather than HA's "Read release announcement", because this link
+    // can sit right below notes we already show, where "Read" reads oddly.
     dialog_release_announcement: "Open release announcement",
     dialog_history_heading: "History",
-    // Shortened to the same "Auto-update (...)" shape as the other three
-    // below, direct user feedback, 2026-11-27. "Install method" already
-    // says this is about installation, repeating "Automatic"/"Automatically"
-    // in every value was no longer pulling its weight.
-    // No reason recorded at all: an entry logged before this field existed
-    // (2026-07-23), the generic fallback, not "unknown".
+    // The same "Auto-update (...)" shape as the three below; "Install method"
+    // already says it is about installing. No reason recorded at all: an entry
+    // from before this field existed, so the generic fallback rather than
+    // "unknown".
     dialog_history_auto: "Auto-update",
     dialog_history_changelog: "View changelog",
     dialog_history_installed_at: "Installed",
@@ -433,14 +343,9 @@ export const TRANSLATIONS = {
     // dialog_menu_issue_tracker above for the plain fallback.
     dialog_menu_issue_tracker_count: (n) => `Issues (${n})`,
     paused_banner: "Update Manager is paused. Nothing below will be updated, announced, or hidden automatically.",
-    // Renamed from "Update Manager" (2026-07-21, direct user feedback): now
-    // that this card also covers hide_postponed (merged in from its own
-    // former "Visibility in Home Assistant" card), "the settings page's
-    // own name repeated as a card title on the settings page" read as odd,
-    // and "General" is what this actually is: the settings that aren't
-    // specific to any one size, as opposed to "Update rules" (per size)
-    // and "Auto-update" (the auto-install mechanism's own details) below
-    // it.
+    // "General": the settings that aren't tied to one size, as opposed to
+    // "Update rules" (per size) and "Auto-update" below, and now also
+    // hide_postponed.
     notifications_section_title: "Notifications",
     notifications_section_desc: "Choose what shows up in the Sidebar and on your phone.",
     notifications_configure_button: "Configure",
@@ -468,9 +373,7 @@ export const TRANSLATIONS = {
     community_section_title: "Help others",
     community_section_desc:
       "Become part of the community: link your GitHub account to vote on whether an update turned out healthy or problematic.",
-    // Shown instead of community_section_desc once already linked (direct
-    // user feedback, 2026-11-27): the original kept saying "link your
-    // GitHub account" even after already doing exactly that.
+    // Shown instead of community_section_desc once an account is linked.
     community_section_desc_linked: "Thanks for being part of the community. Vote on whether an update turned out healthy or problematic whenever you get the chance.",
     community_link: "Link GitHub account",
     community_unlink: "Unlink",
@@ -485,49 +388,34 @@ export const TRANSLATIONS = {
     community_link_failed: "Linking failed or was declined, try again.",
     enabled_section_title: "General",
     field_enabled: "Update Manager",
-    // Shortened 2026-08-12, direct user feedback: the full itemized list
-    // (announcements/installs/hiding) lived in this same one-line helper
-    // slot as the settings-row's own control -- the master switch just
-    // needs "everything pauses, nothing is lost", not the full inventory
-    // of what "everything" means. Split into an on/off pair the same day,
-    // further direct user feedback: one static sentence describing what
-    // the switch *does* read oddly while it was already off, since
-    // nothing about it reflected the actual current state.
+    // Short, because the master switch only needs "everything pauses, nothing
+    // is lost". An on and off pair, so the text reflects the current state.
     field_enabled_helper_on: "Turning this off pauses every automatic action. Nothing you've configured is lost, it just won't apply until you turn it back on.",
     field_enabled_helper_off: "Every automatic action is currently paused. Nothing you've configured was lost, turn this back on to resume.",
-    // Lead-in only -- the per-size explanations themselves (what Small/
-    // Medium/Large actually mean) are composed in JS from
-    // size_*_short/size_*_lead/size_*_examples directly, not duplicated
-    // here as static text: those already carry live calendar-version
-    // examples (currentCalendarVersion). Shown in the General card
-    // (_buildGeneralCard), no longer a card of its own.
+    // Lead-in only: the explanations of Small, Medium and Large are composed
+    // in JS from size_*_short, size_*_lead and size_*_examples, which carry
+    // live calendar examples (currentCalendarVersion). Shown in the General
+    // card (_buildGeneralCard).
     sizes_intro_lead:
       "Postponement and Auto-update let you set separate rules per size. Every update is grouped into one of these three sizes, based on how big the version jump is:",
     settings_header: "Postponement",
     settings_hint:
       "Postponing is worth it: it gives a release with a bug time to be noticed and fixed before you commit to it.",
-    // A real heading over the size rows, not just the intro paragraph above
-    // them -- direct user feedback, 2026-08-11 ("de hierarchie is iets wat
-    // op de pagina goed is maar in de secties/cards zelf nog niet"): a group
-    // of related rows needs its own label to read as one group, the same
-    // way excludedLabel/trustedLabel already head their own groups below in
-    // Auto-update.
+    // A real heading over the size rows, so they read as one group, like
+    // excludedLabel and trustedLabel in Auto-update.
     postponement_sizes_label: "How long do you want to postpone?",
     save: "Save",
     settings_saved_toast: "Settings saved",
     cancel_auto_install: "Cancel",
-    // The pending-update dialog's own button, next to Cancel, only while a
-    // failed AI safety check hasn't blocked or executed yet -- see
-    // install_manager.py's own async_retry_ai_check docstring.
+    // The pending-update dialog's button next to Cancel, shown only while a
+    // failed AI safety check hasn't blocked or executed yet (see
+    // install_manager.py's async_retry_ai_check).
     retry_ai_check: "Try again",
-    // The pending-update dialog's own button, next to Cancel -- forces
-    // this one jump to evaluate as ready immediately, skipping the rest of
-    // its postponement period. Not bare "Ready" (reads as a status, not an
-    // action) and not "Ready to install" either (collides with the
-    // timeline's own "Ready to update" step, group_ready below). "Ready
-    // now" shares its "Ready ___" core word with mark_all_ready's own
-    // "Ready all" (the same action applied in bulk) without that
-    // collision.
+    // The pending-update dialog's button next to Cancel: makes this jump ready
+    // immediately, skipping the rest of its postponement. Not "Ready" (reads
+    // as a status) nor "Ready to install" (clashes with the timeline's "Ready
+    // to update" step); "Ready now" shares its core word with mark_all_ready's
+    // "Ready all".
     dialog_force_ready: "Ready now",
     dialog_open_update: "Open update",
     dialog_skip: "Skip",
@@ -535,12 +423,9 @@ export const TRANSLATIONS = {
     group_ready: "Ready to update",
     group_waiting: "Postponed",
     update_all: "Update all",
-    // Postponed group's own header button (see _markAllReadyInGroup) --
-    // same effect as the per-entity dialog_force_ready button above, just
-    // applied to every postponed update at once. "Ready all", matching
-    // update_all's own "<verb> all" shape, not "Mark all ready" -- shorter,
-    // and shares its own core word with dialog_force_ready, so it reads as
-    // the same action applied in bulk.
+    // The Postponed group's header button (see _markAllReadyInGroup):
+    // dialog_force_ready for every postponed update at once. "Ready all"
+    // matches update_all's "<verb> all" shape.
     mark_all_ready: "Ready all",
     mark_all_ready_started_toast: (count) => (count === 1 ? "Marking 1 update ready…" : `Marking ${count} updates ready…`),
     // The "Installing" section's own title (see _buildInstallingCard) --
@@ -549,130 +434,88 @@ export const TRANSLATIONS = {
     // out of "Ready to update" entirely rather than reordered there.
     // Generalizes what used to be a per-Zigbee-group-only card.
     installing_section_title: "Installing",
-    // Shown instead of the normal timer badge for an entity held back by
-    // install_tiers.py's own tier gate -- deliberately generic, not naming
-    // which specific update it's waiting for, unlike the Zigbee rollout
-    // queue's own single-file "waiting for X" below (always exactly one
-    // thing directly in front): the tier ahead here can be several
-    // entities at once (every "safe" update in the same batch), so
-    // there's no one name to point at.
+    // Shown instead of the timer badge for an entity held back by
+    // install_tiers.py's tier gate. Generic, because the tier ahead can be
+    // several entities at once, unlike the Zigbee queue's single "waiting for
+    // X".
     tier_waiting_text: "Waiting for other updates to finish first",
-    // Shown instead of waiting_for_entity below specifically when
-    // rollout_manager.py's own tier-blocking entity is Home Assistant's
-    // own Backup Manager sensor (see that module's own
-    // _backup_in_progress_entity) -- naming it via waiting_for_entity's
-    // own generic phrasing would read as "Waiting for Backup Manager
-    // state to finish", technical and unclear about what's actually
-    // happening; this says the real, plain fact instead.
+    // Shown instead of waiting_for_entity when the blocking entity is HA's
+    // Backup Manager sensor (see rollout_manager.py's
+    // _backup_in_progress_entity), because "Waiting for Backup Manager state
+    // to finish" would be unclear.
     waiting_for_backup_text: "Waiting for backup to finish",
-    // Shown instead of the plain waiting_for_backup_text above once
-    // rollout_manager.py's own _entity_likely_causing_backup can confidently
-    // name whose backup it is -- deliberately not waiting_for_entity below
-    // (its own "Waiting for X to finish" phrasing, direct user feedback,
-    // 2026-11-24: that reads as waiting for X's whole *install*, when only
-    // X's own backup step is actually what's being waited on; X itself may
-    // keep installing well after its own backup finishes).
+    // Shown instead of waiting_for_backup_text once rollout_manager.py's
+    // _entity_likely_causing_backup can name whose backup it is. Not
+    // waiting_for_entity, because only X's backup is being waited on, not its
+    // whole install.
     waiting_for_entity_backup_text: (name) => `Waiting for ${name} to finish backing up`,
-    // Shown once an entity crosses rollout_manager.py's own
-    // _STUCK_THRESHOLD (a Repair issue is raised at the same time, see
-    // that module's own _async_maybe_raise_stuck_issue) -- deliberately
-    // different text than tier_waiting_text above: this entity isn't
-    // waiting on anything, it IS the obstacle everything else is waiting
-    // behind.
+    // Shown once an entity crosses rollout_manager.py's _STUCK_THRESHOLD (a
+    // Repair issue is raised then too, see _async_maybe_raise_stuck_issue).
+    // Different from tier_waiting_text: this entity is the obstacle, not the
+    // one waiting.
     stuck_waiting_text: (duration) => `Installing for ${duration}, longer than usual`,
     duration_hours_minutes: (hours, minutes) => `${hours}h ${minutes}m`,
     duration_minutes: (minutes) => `${minutes}m`,
-    // The detail dialog's own stuck alert (see the pending-update dialog's
-    // own stuckInfo block) -- states the plain fact, never a guessed
-    // cause; dialog_stuck_body_zigbee/_neutral below is where the real,
-    // per-entity explanation (or the honest absence of one) lives.
+    // The dialog's stuck alert (the stuckInfo block): states the fact without
+    // guessing a cause; dialog_stuck_body_zigbee and _neutral carry the
+    // per-entity explanation.
     dialog_stuck_title: (duration) => `Taking longer than usual (${duration})`,
     dialog_stuck_body_zigbee:
       "Is this a battery-powered device? It may need to be woken up first (for example by pressing a button on the device) before the update can actually start.",
     dialog_stuck_body_neutral: "This can still finish on its own. If you'd rather not wait, the rest of the queue can continue.",
-    // Deliberately not called "Skip" -- that already exists and means
-    // something else (stop suggesting this version). Doesn't cancel the
-    // install, which may still finish on its own, it only stops this
-    // entity from holding anything else back.
+    // Not called "Skip", which already means something else. It doesn't cancel
+    // the install; it only stops this entity from holding others back.
     dialog_stop_waiting: "Stop waiting",
-    // Rollout-pacing (see rollout_manager.py): one Zigbee firmware install
-    // at a time per network, not several at once (real radio traffic that
-    // can destabilize the mesh). Only ever relevant once a second device
-    // on the same Zigbee network is asked to install while one is already
-    // in flight -- see _buildInstallingCard's own rolloutStatus handling.
-    // Reused verbatim for the dialog's own Install button while an entity
-    // is queued (not yet its turn): no override, direct user feedback,
-    // the queue must stay authoritative, not something a hurried click can
-    // jump. "...to finish" (not just the bare name) -- direct user
-    // feedback, 2026-08-09: read ambiguously on its own. Shared by the
-    // disruption-order tier gate's own "waiting" badge too, 2026-11-13
-    // (install_tiers.py, a separate gate from the Zigbee rollout queue
-    // this was originally written for) -- same "name the one thing you're
-    // actually waiting on" phrasing fits either gate equally well, no
-    // gate-specific wording to duplicate for the second one.
+    // Rollout pacing (see rollout_manager.py): one Zigbee firmware install at
+    // a time per network, only relevant once a second device on the network is
+    // asked to install while one is in flight (see _buildInstallingCard's
+    // rolloutStatus). Also used for the dialog's Install button while an
+    // entity is queued, with no override, so the queue stays authoritative.
+    // "...to finish", because the bare name was ambiguous. The tier gate's
+    // "waiting" badge (install_tiers.py) uses it too.
     waiting_for_entity: (name) => `Waiting for ${name} to finish`,
-    // Community-verdict fact rows (see communityVerdictLines for how these
-    // get picked), read-only slice added 2026-07-22:
-    // https://github.com/HA-Update-Manager/community-votes. Redesigned
-    // 2026-07-27, direct user feedback: rather than one sentence that
-    // silently drops whichever count loses (problematic used to always win,
-    // even when e.g. 2 people said healthy and only 1 said problematic), a
-    // "_mixed" variant shows both numbers whenever both exist. Used
-    // whenever nobody named (you, a trusted voter) is in this direction --
-    // see community_verdict_named_healthy/problematic below for the
-    // attributed version.
+    // Community-verdict rows (see communityVerdictLines; data from
+    // https://github.com/HA-Update-Manager/community-votes). A "_mixed"
+    // variant shows both numbers when both directions have votes, instead of
+    // dropping one. Used when nobody named (you, a trusted voter) voted in
+    // this direction; see community_verdict_named_healthy and _problematic for
+    // the attributed version.
     community_verdict_healthy: (count) =>
       `${count} ${count === 1 ? "person" : "people"} reported this jump as healthy.`,
     community_verdict_problematic: (count) =>
       `${count} ${count === 1 ? "person" : "people"} reported this jump as problematic.`,
     community_verdict_mixed: (healthyCount, problematicCount) =>
       `${healthyCount} reported this jump as healthy, ${problematicCount} as problematic.`,
-    // The bare word used as the first item in communityDirectionSentence's
-    // own name list ("You, @colfin and 2 others reported...") -- always
-    // capitalized, it's always the first named item when present.
+    // The word used as the first item in communityDirectionSentence's name
+    // list ("You, @colfin and 2 others reported..."), always capitalised
+    // because it always comes first.
     community_you_label: "You",
-    // The trailing "N others" item in that same name list, once at least
-    // one named actor (you or a trusted voter) is already in it -- direct
-    // user feedback, 2026-08-19: "others" must never appear on its own,
-    // only ever after someone's actually been named.
+    // The trailing "N others" item in that list, only once someone is named;
+    // "others" never appears alone.
     community_n_others: (count) => (count === 1 ? "1 other" : `${count} others`),
-    // Redesigned 2026-08-19, direct user feedback: one merged sentence per
-    // direction, named actors first (you, then trusted voters by @name),
-    // then a trailing "and N others" -- replaces the old separate "you
-    // row"/"trusted-vote row"/"others" split, and no longer silently omits
-    // a direction just because a trusted voter picked the other one.
-    // `names` arrives already Oxford-joined (oxfordJoin/communityDirectionSentence).
-    // `count` (the direction's total, named + remaining) is unused here --
-    // "reported" doesn't conjugate by number in English -- but is passed
-    // through for languages that do (see the Dutch block below).
+    // One sentence per direction: named actors first (you, then trusted voters
+    // by @name), then "and N others". `names` arrives already joined
+    // (oxfordJoin, communityDirectionSentence). `count` (named plus the rest)
+    // is unused in English, because "reported" doesn't change with number, but
+    // other languages need it (see the Dutch block).
     community_verdict_named_healthy: (names) => `${names} reported this jump as healthy.`,
     community_verdict_named_problematic: (names) => `${names} reported this jump as problematic.`,
-    // Count+pluralized, matching ha-config-section-updates.ts's own real
-    // title_skipped/title_not_installable convention (confirmed against its
-    // source: both are passed {count} and pluralize the same way
-    // ui.card.updates.count_updates does) -- direct user feedback: "HA doet
-    // '3 skipped updates' en '1 not installable update'. Waarom heb je deze
-    // logica niet overgenomen?".
+    // Counted and pluralised, matching ha-config-section-updates.ts's
+    // title_skipped and title_not_installable ("3 skipped updates", "1 not
+    // installable update").
     group_skipped: (count) => `${count} ${count === 1 ? "skipped update" : "skipped updates"}`,
     group_not_installable: (count) => `${count} ${count === 1 ? "not installable update" : "not installable updates"}`,
-    // Shared by both empty states below (genuinely nothing left, or
-    // everything hidden by choice) -- direct user feedback: hiding
-    // skipped/not-installable updates is itself a deliberate choice, so
-    // "done" is still the honest headline experience either way; the body
-    // text right under it is what actually carries the distinction (and,
-    // for the filtered case, that those updates still genuinely exist).
+    // Shared by both empty states below (nothing left, or everything hidden by
+    // choice): hiding updates is a choice, so "done" is still the headline;
+    // the body text carries the difference.
     updates_empty_title: "All caught up!",
     updates_empty: "You're all caught up, nothing needs your attention right now.",
-    // Shown instead of updates_empty whenever there genuinely are updates
-    // but every one of them is currently hidden by the overflow (⋮) menu's
-    // own Show skipped/Show not installable toggles -- direct user
-    // feedback: with both switched off, the tab used to render nothing at
-    // all, no message, indistinguishable from an actual empty state.
+    // Shown instead of updates_empty when updates exist but the overflow (⋮)
+    // menu's toggles hide them all, so the tab isn't silently blank.
     updates_hidden_by_filter: "Every update is currently hidden. Open the ⋮ menu to show skipped or not installable updates.",
-    // The vote-nudge section underneath either empty state above (see
-    // _buildUpdatesEmptyState/_renderVoteNudgeCandidate) -- a direct
-    // question about the user's own experience with the update, not a
-    // flat instruction, matching the row+buttons right under it.
+    // The vote nudge below either empty state (see _buildUpdatesEmptyState and
+    // _renderVoteNudgeCandidate): a question about the user's experience,
+    // matching the buttons under it.
     vote_nudge_heading: "How did this update treat you?",
     // Skips to the next candidate without voting (see _advanceVoteNudge) --
     // a plain, no-opinion way out for whoever genuinely doesn't know/care
@@ -689,17 +532,15 @@ export const TRANSLATIONS = {
     history_section_this_week: "This week",
     history_section_this_month: "This month",
     history_section_earlier: "Earlier",
-    // The History tab's own click-to-load button, shown until the older
-    // history has been fetched once (see _loadOlderHistory) -- keeps the
-    // default page small so a single websocket response never risks HA's
-    // ~4MB message ceiling as the log grows.
+    // The History tab's click-to-load button, shown until older history was
+    // fetched once (see _loadOlderHistory), so a single websocket response
+    // stays well below HA's ~4MB message limit.
     history_load_older: "Show older history",
     loading: "Loading…",
     load_error_title: "Couldn't load Update Manager",
-    // home-assistant-js-websocket's own ERR_CONNECTION_LOST case (see
-    // WS_ERR_CONNECTION_LOST's own comment) -- a dropped connection, not a
-    // genuine backend error, so this says so plainly and suggests the
-    // actual fix instead of showing the raw, meaningless numeric code.
+    // home-assistant-js-websocket's ERR_CONNECTION_LOST (see
+    // WS_ERR_CONNECTION_LOST): a dropped connection, not a backend error, so
+    // this says so and suggests the fix instead of a numeric code.
     load_error_connection_lost: "Connection to Home Assistant was lost. Reload the page once it's back.",
     units: [
       ["year", "years"],
@@ -713,9 +554,8 @@ export const TRANSLATIONS = {
     relative_future: (n, unit) => `in ${n} ${unit}`,
     relative_just_now: "just now",
     relative_soon: "very soon",
-    // `time` is null whenever the target is exactly midnight (see
-    // absoluteWhen's own comment) -- dropped instead of shown as "00:00",
-    // which read as genuinely ambiguous (start or end of that day?).
+    // `time` is null when the target is exactly midnight (see absoluteWhen),
+    // so "00:00" with its start-or-end ambiguity is never shown.
     when_today: (time) => (time ? `Today ${time}` : "Today"),
     when_tomorrow: (time) => (time ? `Tomorrow ${time}` : "Tomorrow"),
     when_yesterday: (time) => (time ? `Yesterday ${time}` : "Yesterday"),
@@ -971,10 +811,9 @@ export const TRANSLATIONS = {
       `${healthyCount} ${healthyCount === 1 ? "persoon meldt" : "mensen melden"} deze sprong als probleemloos, ${problematicCount} als problematisch.`,
     community_you_label: "Jij",
     community_n_others: (count) => (count === 1 ? "1 ander" : `${count} anderen`),
-    // count (het totaal voor deze richting, genoemd + rest) bepaalt hier wel
-    // de vervoeging -- "meldde" bij precies 1 (alleen "Jij", niemand anders),
-    // "meldden" zodra er meer dan 1 is (Engels vervoegt "reported" niet mee,
-    // zie dat blok voor waarom count daar ongebruikt is).
+    // count (the total for this direction, named plus the rest) decides the
+    // verb form in Dutch: "meldde" for exactly 1 (only "Jij"), "meldden" for
+    // more (English doesn't change "reported", see that block).
     community_verdict_named_healthy: (names, count) => `${names} ${count === 1 ? "meldde" : "meldden"} deze sprong als probleemloos.`,
     community_verdict_named_problematic: (names, count) => `${names} ${count === 1 ? "meldde" : "meldden"} deze sprong als problematisch.`,
     group_skipped: (count) => `${count} ${count === 1 ? "overgeslagen update" : "overgeslagen updates"}`,
