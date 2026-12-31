@@ -1,29 +1,17 @@
-"""Pure, HA-independent logic for the Phone push channel (Settings >
-Notifications), following the same no-homeassistant-imports pattern as
-announcer.py/semver.py -- independently testable via the importlib trick
-the existing tests already use, without pytest-homeassistant-custom-
-component. notification_dispatcher.py does the actual sending (needs
-hass.services.async_call); this module only decides what to send.
+"""Pure logic for the Phone push channel (Settings > Notifications): what to
+send. notification_dispatcher.py does the sending; no homeassistant imports,
+so it can be unit tested.
 
-Content is a straight port of the Notifications blueprint's own five
-notify_target branches (notifications.yaml), so switching a category's
-Phone toggle on reproduces exactly what that branch already sends --
-same wording, same tag/group/color per category -- minus two details
-deliberately not ported:
+The content ports the Notifications blueprint's five notify_target branches,
+with two differences:
 
-- The blueprint's "in {time_until} (on {date})" phrasing for a scheduled
-  install needs Jinja's own time_until filter; this uses a plain,
-  already-formatted date string instead (see notification_dispatcher.py's
-  own call site), dropping just the relative half.
-- The installed message's "(auto-installed, {reason})"/"(installed
-  manually)" suffix is computed in __init__.py's own install listener,
-  from state private to that closure (requested/user_id), not available
-  here -- dropped rather than duplicating that computation a second time.
+- A scheduled install shows a formatted date instead of the blueprint's "in
+  {time_until}", which needs a Jinja filter.
 
-Unlike the blueprint, titles and messages are bilingual (en/nl), matching
-notification_dispatcher.py's own Activity messages instead of the
-blueprint's English-only text -- a native improvement, not a parity gap.
-"""
+- The installed message drops the "(auto-installed, ...)" suffix, which only
+  __init__.py's install listener can compute.
+
+Titles and messages are in English and Dutch, unlike the blueprint."""
 from __future__ import annotations
 
 _TITLES = {
@@ -43,21 +31,12 @@ _TITLES = {
     },
 }
 
-# Which app sent this stays out of the title itself -- it goes in the
-# notification's secondary heading instead (iOS calls that field
-# "subtitle", Android calls it "subject", see notification_dispatcher.py's
-# own _phone_data), the platform-native place for this, rather than
-# crowding the title with a prefix or suffix.
+# The app name goes in the notification's subtitle (iOS) or subject (Android),
+# not the title.
 PHONE_APP_NAME = "Update Manager"
 
-# Tag is entity-only, not per category: only the latest status for a
-# given entity should ever sit on the phone, so a later category's push
-# replaces an earlier one's for that same entity instead of stacking
-# next to it. Direct user feedback, 2026-12-27 -- a deliberate departure
-# from the blueprint's own per-category tag, which can't unify across
-# categories either (see _GROUP below, which still is per category: that
-# only affects how simultaneous different entities' pushes stack in the
-# notification shade, not this same-entity-replaces rule).
+# The tag is per entity, not per category, so a newer push for an entity
+# replaces the older one. _GROUP stays per category.
 _GROUP = {
     "scheduled": "update_manager_scheduled",
     "installed": "update_manager_installed",
@@ -65,11 +44,8 @@ _GROUP = {
     "manual": "update_manager_manual",
     "stuck": "update_manager_stuck",
 }
-# HA's own design tokens (light mode), same as the blueprint's own four
-# color: lines -- confirmed there against --ha-color-on-primary-normal/
-# -success-normal/-danger-normal/-warning-normal; "stuck" stays the
-# blueprint's own plain, non-token purple (its own comment: "just needs to
-# read as its own, fourth category at a glance").
+# HA's light-mode design tokens, as in the blueprint; "stuck" uses the
+# blueprint's own purple.
 _COLOR = {
     "scheduled": "#009ac7",
     "installed": "#036730",
@@ -80,25 +56,16 @@ _COLOR = {
 
 
 def is_notify_entity(target: str) -> bool:
-    """Entity ids always contain a dot (`notify.xxx`); legacy service
-    names never do (`xxx`). Checked by domain, not just "has a dot": the
-    panel's own target picker allows a free-typed custom value (see
-    update-manager-panel.js's own custom_value: true), so a user could
-    otherwise paste any dotted entity_id at all (e.g. `light.kitchen`) and
-    have it silently treated as a valid notify entity -- it does exist,
-    just not as something notify.send_message can ever do anything useful
-    with, and no missing-target repair issue would ever catch that since
-    the entity itself is real."""
+    """Entity ids contain a dot (`notify.xxx`), legacy service names don't
+    (`xxx`). The domain is checked too, because the target picker accepts
+    free text such as `light.kitchen`."""
     return target.startswith("notify.")
 
 
 def notify_targets_from_options(options: dict) -> list[str]:
-    """options['notify_targets'], same "extract with a default" shape as
-    coordinator.py's own excluded_entities_from_options/
-    whitelisted_entities_from_options. The literal "notify_targets" string
-    here must match const.py's own CONF_NOTIFY_TARGETS -- duplicated, not
-    imported, so this module stays free of any homeassistant import (see
-    this file's own docstring)."""
+    """options['notify_targets'] with a default. The key must match
+    const.py's CONF_NOTIFY_TARGETS; it is duplicated to keep this module
+    free of homeassistant imports."""
     return list(options.get("notify_targets", []))
 
 

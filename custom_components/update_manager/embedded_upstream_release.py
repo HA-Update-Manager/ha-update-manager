@@ -1,16 +1,9 @@
-"""Finds the one external (not an entity's own repo) GitHub release
-referenced inside a piece of release-notes text, and resolves it to a
-fetchable release tag.
+"""Finds the one external GitHub release referenced in a piece of
+release-notes text and resolves it to a fetchable tag.
 
-A faithful port of update-manager-panel.js's own
-_findEmbeddedUpstreamRelease (see that function's own comment for the two
-real confirmed examples this was built from: a Zigbee2MQTT add-on's own
-release notes linking straight to Koenkk/zigbee2mqtt's exact release, and a
-Mealie add-on's own release notes linking to mealie-recipes/mealie's
-general releases page with no specific tag at all). Kept pure and
-HA-independent, same reasoning as changelog_trim.py -- see that module's
-own docstring.
-"""
+A port of the panel's _findEmbeddedUpstreamRelease (for example a
+Zigbee2MQTT add-on linking Koenkk/zigbee2mqtt's release). Kept free of HA,
+like changelog_trim.py."""
 from __future__ import annotations
 
 import re
@@ -18,21 +11,17 @@ from typing import NamedTuple
 
 _LINK_RE = re.compile(r"https?://[^\s)]+")
 _RELEASE_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/releases(?:/(?:tag/)?([^/]+))?")
-# Also recognizes github.com/OWNER/REPO/blob/BRANCH/CHANGELOG.md, not just
-# /releases/... -- a real matterbridge-home-assistant-addon example links a
-# sub-dependency's own changelog this way. Carries no tag of its own (a
-# blob link has no release tag in it at all).
+# Also matches github.com/OWNER/REPO/blob/BRANCH/CHANGELOG.md, which carries no
+# tag.
 _CHANGELOG_BLOB_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/blob/[^/]+/CHANGELOG\.md", re.IGNORECASE)
 
 
 class EmbeddedUpstreamRelease(NamedTuple):
     owner: str
     repo: str
-    # None whenever the embedded link names no specific tag at all (a bare
-    # releases-listing link, or a CHANGELOG.md blob link) -- the caller's
-    # own "current version being installed" is tried as a fallback tag
-    # instead, since an add-on's own version number frequently *is* the
-    # upstream tag verbatim.
+    # None when the link names no tag (a releases listing or a CHANGELOG.md
+    # link); the caller then tries the installed version, which is often the
+    # upstream tag.
     tag: str | None
 
 
@@ -40,16 +29,9 @@ def _strip_v_prefix(version: str) -> str:
     return re.sub(r"^[vV]", "", version, count=1)
 
 
-# Wrapper firmware projects known to embed another project's firmware
-# wholesale, confirmed case by case (not a general name-matching heuristic):
-# QuinLED-Firmware's own release notes just say "WLED vX.Y.Z release for
-# QuinLED boards", with no link at all to Aircoookie/WLED's own, far more
-# detailed release notes for that same tag -- direct user feedback,
-# 2026-12-26. Keyed by this entity's own (owner, repo), lowercase, so this
-# can never fire for some other, unrelated repo that happens to mention
-# "WLED" in passing; only ever a fallback once the link-based scan above
-# finds nothing at all (a real link, if one existed, would always be a
-# stronger, more specific signal than a bare name).
+# Firmware projects that wrap another project's firmware without linking it,
+# such as QuinLED-Firmware for WLED. Keyed by the entity's own (owner, repo)
+# and only used when the link scan finds nothing.
 _KNOWN_WRAPPED_UPSTREAM: dict[tuple[str, str], tuple[str, str]] = {
     ("intermittech", "quinled-firmware"): ("Aircoookie", "WLED"),
 }
@@ -76,30 +58,16 @@ def _find_known_wrapped_upstream(notes: str, own_owner: str | None, own_repo: st
 def find_embedded_upstream_release(
     notes: str | None, own_owner: str | None, own_repo: str | None, from_version: str | None
 ) -> EmbeddedUpstreamRelease | None:
-    """None whenever no such link is found, or more than one *distinct*
-    repo is referenced -- several dependency bumps mentioned at once is a
-    real, common shape too, and guessing which one is "the" upstream
-    project among several would be exactly the kind of unreliable guess
-    this whole feature otherwise avoids.
+    """None when no link is found or more than one distinct repo is
+    referenced, because guessing among several would be unreliable.
 
-    own_owner/own_repo (this entity's own repo, parsed from its own
-    release_url) are excluded so a repo's own release notes linking back
-    to its own earlier release is never mistaken for "an upstream
-    project". from_version (this entity's own previous version) catches
-    the same self-reference a second way, for whenever own_owner/own_repo
-    aren't even available to check against in the first place (a
-    Supervisor add-on's own update entity never sets release_url at all).
+    The entity's own repo (own_owner/own_repo, or from_version when there is
+    no release_url) is excluded so a link back to its own earlier release
+    doesn't count.
 
-    A link that matches neither GitHub shape (an upstream project's own
-    changelog mirrored to a custom domain, say) still can't be resolved to
-    a repo -- there's no reliable, general way to turn an arbitrary docs
-    domain into "this is really this GitHub repo" without guessing. But it
-    still counts as *a* distinct external reference here (keyed by its own
-    URL, unresolved), so an entry mentioning both this kind of link and a
-    real, resolvable GitHub one isn't mistaken for "exactly one" -- picking
-    the resolvable one anyway would show the *wrong* (less relevant)
-    project's notes with no indication anything was left out, worse than
-    showing nothing."""
+    A link on another domain can't be resolved to a repo, but it still
+    counts as a distinct reference, so a mixed entry isn't treated as having
+    exactly one."""
     if not notes:
         return None
     normalized_from_version = _strip_v_prefix(from_version).lower() if from_version else None
@@ -127,9 +95,7 @@ def find_embedded_upstream_release(
         if tag and normalized_from_version and _strip_v_prefix(tag).lower() == normalized_from_version:
             continue
         key = f"{owner.lower()}/{repo.lower()}"
-        # "latest" (github.com/owner/repo/releases/latest, a real, common
-        # GitHub URL shape that always redirects to whatever's newest)
-        # isn't a real tag at all -- treated the same as no tag.
+        # "latest" (releases/latest) isn't a real tag, so it counts as no tag.
         normalized_tag = tag if tag and tag.lower() != "latest" else None
         seen.setdefault(key, EmbeddedUpstreamRelease(owner=owner, repo=repo, tag=normalized_tag))
     if not seen:

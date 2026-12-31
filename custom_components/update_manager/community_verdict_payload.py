@@ -1,28 +1,16 @@
-"""Pure, HA-independent extraction over an already-fetched community-votes
-to_version payload, split out from community_verdict.py specifically so this
-stays unit-testable without a live hass, same reasoning as semver.py/
-staging.py/hacs_identity.py/vote_issue_body.py being their own dependency-
-free modules.
+"""Pure extraction over an already fetched community-votes to_version
+payload, kept free of HA so it can be unit tested.
 
-A vote/verdict is identified by the exact version jump (from_version ->
-to_version), not the destination version alone (see hacs_identity.py's own
-docstring for why). community-votes stores every jump landing on the same
-to_version in one shared file (shape: {"jumps": {"<from_version>": {"votes":
-{...}, "verdict": {...}}, ...}}) -- every function here answers one specific
-question about that same already-fetched payload (my own jump's verdict, a
-specific username's vote, the trusted-voter check, other jumps to the same
-destination), so community_verdict.py only ever needs to fetch it once per
-call.
-"""
+Votes belong to an exact version jump (from_version to to_version).
+community-votes stores every jump to the same to_version in one file
+({"jumps": {"<from_version>": {"votes": {...}, "verdict": {...}}}}), so each
+function here answers one question about that single payload."""
 from __future__ import annotations
 
 from typing import Any
 
-# Other jumps landing on the same destination version, shown in the dialog
-# below the user's own jump (direct user feedback, 2026-07-24: "als
-# belangrijkste dan natuurlijk de sprong die ik zelf ga nemen") -- capped so
-# a destination version with many rated jumps doesn't turn into a wall of
-# text in a compact dialog section.
+# Other jumps to the same destination, shown below the user's own jump and
+# capped to keep the dialog compact.
 MAX_OTHER_JUMPS = 5
 
 # Same reasoning as MAX_OTHER_JUMPS above, applied to problematic_reasons_from_payload.
@@ -30,15 +18,8 @@ MAX_PROBLEMATIC_REASONS = 5
 
 
 def _lookup_vote(votes: dict[str, Any], username: str) -> dict[str, Any] | None:
-    """votes[username], matched case-insensitively (and with a leading
-    '@' stripped from both sides) instead of a plain, exact dict lookup --
-    found by review, 2026-12-22: every other username comparison in this
-    project already normalizes case this way (voter_stats.py's own
-    _find_voter, websocket_api.py's own _is_own_repo), but this module's
-    own lookups didn't, so a trusted voter configured with different
-    casing than their own vote's stored username (e.g. a GitHub username
-    typed as "KlapTafel" here, stored as "klaptafel" in the payload) never
-    matched at all, silently dropping their override with no error."""
+    """votes[username], matched case-insensitively and without a leading
+    '@', like every other username comparison in this project."""
     normalized = username.lstrip("@").lower()
     for stored_username, entry in votes.items():
         if str(stored_username).lstrip("@").lower() == normalized:
@@ -67,17 +48,9 @@ def my_vote_from_payload(payload: dict[str, Any] | None, from_version: str, user
 def trusted_vote_from_payload(
     payload: dict[str, Any] | None, from_version: str, trusted_voters: list[str]
 ) -> tuple[str | None, list[str]]:
-    """Every configured trusted username's own vote for my exact jump,
-    aggregated the same asymmetric-safety way this project already resolves
-    the *aggregate* auto-install quorum: any
-    "problematic" among them wins outright, even if others among them voted
-    "healthy" -- only if none of them did, and at least one voted "healthy",
-    does that apply instead. A purely synchronous lookup over an already-
-    fetched payload (changed 2026-07-24: used to be its own asyncio.gather
-    over N separate per-username requests, now every username's vote for
-    this jump already lives in the one payload community_verdict.py already
-    fetched). (None, []) with no lookup at all when no trusted voter is
-    configured."""
+    """The trusted voters' votes for my exact jump, aggregated like the
+    auto-install quorum: any "problematic" wins, otherwise at least one
+    "healthy" applies. (None, []) when no trusted voter is configured."""
     if not trusted_voters or not payload:
         return None, []
     votes = payload.get("jumps", {}).get(from_version, {}).get("votes", {})
@@ -96,14 +69,9 @@ def trusted_vote_from_payload(
 
 
 def other_jumps_from_payload(payload: dict[str, Any] | None, from_version: str) -> list[dict[str, Any]]:
-    """Every other jump landing on this same destination version (my own
-    from_version excluded), sorted by total vote count descending and
-    capped at MAX_OTHER_JUMPS -- the dialog's own supplementary "how did
-    other jumps to this version go" section, direct user feedback,
-    2026-07-24. Empty when there simply aren't any yet (a brand new
-    destination version, or one only my own jump has been rated for) --
-    the dialog shows nothing at all in that case, not an empty-state
-    message."""
+    """Every other jump to this destination, sorted by vote count and capped
+    at MAX_OTHER_JUMPS. Empty when there are none; the dialog then shows
+    nothing."""
     if not payload:
         return []
     others = []
@@ -141,26 +109,12 @@ def _reason_entry(username: str, entry: dict[str, Any]) -> dict[str, Any]:
 def problematic_reasons_from_payload(
     payload: dict[str, Any] | None, from_version: str, *, exclude_username: str | None = None
 ) -> list[dict[str, Any]]:
-    """Every *other* problematic voter's own reason for my exact jump, most
-    recent first, capped like other_jumps_from_payload above.
-    reason_category/notes/link are collected at submission time
-    (vote_issue_body.py, the panel's own vote dialog) and are persisted
-    per-voter upstream (community-votes' process-vote.yml writes them
-    straight into each jump.votes[username] entry), but no function in
-    this module used to read anything past the bare verdict string -- a
-    vote's reason was write-only from this integration's own perspective.
-    Direct user feedback, 2026-07-29: "ik zie in de interface nergens de
-    reden staan. Dat had ik wel verwacht."
+    """Every other problematic voter's reason for my exact jump, newest
+    first, capped like other_jumps_from_payload.
 
-    exclude_username is filtered out *before* sorting/capping, not after
-    (found by review, 2026-07-29): filtering the caller's own username out
-    of an already-capped result could silently drop it entirely whenever
-    MAX_PROBLEMATIC_REASONS or more other people voted more recently --
-    my_reason would then come back empty even though a real reason exists,
-    the exact duplication bug this same field was built to fix in the
-    first place. Use my_problematic_reason_from_payload below for that
-    caller's own reason instead, a direct lookup with no cap to fall
-    afoul of."""
+    exclude_username is filtered out before capping, so the caller's own
+    reason can't push others out. Use my_problematic_reason_from_payload for
+    the caller's own reason."""
     if not payload:
         return []
     votes = payload.get("jumps", {}).get(from_version, {}).get("votes", {})
