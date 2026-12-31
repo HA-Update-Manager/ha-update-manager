@@ -371,14 +371,16 @@ async def _handle_refresh_community_verdicts(
 
 
 async def _async_reconcile_my_votes(hass: HomeAssistant, data: UpdateManagerData) -> None:
-    """Force-checks every locally remembered vote against live community-votes
-    data right now, regardless of _STALE_VOTE_GRACE_PERIOD -- the panel's own
-    manual refresh button is an explicit, deliberate "tell me the truth now"
-    action (direct user feedback, 2026-08-01: "ik zou dit alsnog in de
-    refresh knop willen"), unlike the passive per-dialog check in
-    _handle_verdict_for_version, which respects that grace period so a vote
-    just cast isn't second-guessed while community-votes' own Action might
-    still be processing it. A per-jump_key fetch failure is skipped, not
+    """Checks every locally remembered vote against live community-votes data
+    right now -- the panel's own manual refresh button is an explicit,
+    deliberate "tell me the truth now" action (direct user feedback,
+    2026-08-01: "ik zou dit alsnog in de refresh knop willen"). A vote still
+    within _STALE_VOTE_GRACE_PERIOD is left alone, same as in
+    _handle_verdict_for_version: its absence says nothing yet, since
+    community-votes' own Action might still be processing it and
+    raw.githubusercontent.com may serve a copy from before it for up to 5
+    minutes (cache-control: max-age=300), so forgetting it would offer the
+    vote again (#41). A per-jump_key fetch failure is skipped, not
     treated as "confirmed gone" -- same reasoning as fetch_ok elsewhere in
     this file (a transient network hiccup must never forget a real vote).
 
@@ -398,7 +400,8 @@ async def _async_reconcile_my_votes(hass: HomeAssistant, data: UpdateManagerData
         except Exception:
             return None
 
-    results = await asyncio.gather(*(_fetch(jump_key) for jump_key in data.my_votes_manager.jump_keys()))
+    jump_keys = data.my_votes_manager.stale_jump_keys(_STALE_VOTE_GRACE_PERIOD)
+    results = await asyncio.gather(*(_fetch(jump_key) for jump_key in jump_keys))
     # async_forget_many, not async_forget in a loop -- found by review,
     # 2026-08-01: a per-key await here meant N genuinely-gone votes did N
     # sequential full Store.async_save() writes for no reason (nothing

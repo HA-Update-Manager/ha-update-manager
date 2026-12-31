@@ -41,3 +41,21 @@ class TestIsVoteStale:
         # via plain datetime.fromisoformat, no HA import needed here.
         voted_at = "2026-08-01T11:59:00+00:00"
         assert vote_freshness.is_vote_stale(voted_at, _NOW, _GRACE_PERIOD) is False
+
+
+class TestStaleJumpKeys:
+    def test_leaves_out_a_vote_that_was_just_cast(self):
+        # The refresh button must not forget these: the live data it checks
+        # against may still be a cached copy from before the vote.
+        def entry(age: timedelta) -> dict[str, str]:
+            return {"verdict": "healthy", "voted_at": (_NOW - age).isoformat()}
+
+        votes = {
+            "just-cast": entry(timedelta(seconds=30)),
+            "old": entry(timedelta(days=1)),
+            "migrated": {"verdict": "healthy", "voted_at": None},
+        }
+        assert vote_freshness.stale_jump_keys(votes, _NOW, _GRACE_PERIOD) == ["old", "migrated"]
+
+    def test_no_votes(self):
+        assert vote_freshness.stale_jump_keys({}, _NOW, _GRACE_PERIOD) == []
