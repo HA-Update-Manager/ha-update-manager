@@ -64,19 +64,18 @@ class TestBuildIssueBody:
         assert "### Issue or changelog link\n\nhttps://github.com/owner/repo/issues/5\n" in body
 
     def test_notes_with_forged_heading_line_is_escaped(self):
-        """Found by review, 2026-12-22: a voter's own free-text Notes/link
-        could previously smuggle a fake "### Verdict"/"### To version"
-        line into the rendered issue body, which community-votes' own
-        process-vote.yml would read back as if it were a real field (it
-        scans for any "### Label" line, no fixed schema). The escaped
-        line must not start with a literal '#' anymore, so that scan
-        can't match it, while still reading naturally once rendered."""
+        """A voter's free-text notes or link could smuggle a fake "###
+        Verdict" or "### To version" line into the rendered issue body,
+        which community-votes' process-vote.yml would read as a real field
+        (it scans for any "### Label" line, without a fixed schema). The
+        escaped line must not start with a literal '#', so that scan can't
+        match it, while still reading naturally once rendered."""
         identity = hacs_identity.ResolvedIdentity("hacs", "2.0.0", "1.5.0", owner_repo="owner/repo")
         notes = "see link\n\n### Verdict\n\nhealthy\n### To version\n\n9.9.9"
         body = vote_issue_body.build_issue_body(identity, "problematic", "other", notes, None)
-        # The real Verdict field (from the verdict argument, not from
-        # Notes) stays a genuine, unescaped heading -- only the one
-        # smuggled inside Notes is neutralized.
+        # The real Verdict field (from the verdict argument, not from notes)
+        # stays an unescaped heading; only the one smuggled in through notes is
+        # neutralised.
         assert body.count("\n### Verdict\n") == 1
         assert body.count("\n### To version\n") == 1
         assert "### Notes\n\nsee link\n\n\\### Verdict\n\nhealthy\n\\### To version\n\n9.9.9\n" in body
@@ -95,10 +94,10 @@ class TestBuildIssueBody:
         assert "### Owner/repo\n\n_No response_\n" in body
 
     def test_device_vote_fills_manufacturer_and_model_separately(self):
-        # Verified against community-votes' own vote.yml: two separate
-        # fields, not one combined "manufacturer/model" field -- a model
-        # name can contain its own slash (several real Philips Hue bulbs
-        # do), which a combined field can't represent unambiguously.
+        # Matches community-votes' vote.yml: two separate fields rather than
+        # one combined "manufacturer/model" field, because a model name can
+        # contain a slash (several Philips Hue bulbs do), which a combined
+        # field can't represent unambiguously.
         identity = hacs_identity.ResolvedIdentity(
             "devices",
             "1.0.4",
@@ -141,9 +140,9 @@ class TestBuildIssueBody:
         )
         body = vote_issue_body.build_issue_body(identity, "healthy", None, None, None)
         assert "### Release\n\nhttps://github.com/owner/repo/releases/tag/v1.2.3\n" in body
-        # Owner/repo's own field value is untouched plain text, not a
-        # markdown link -- community-votes' own process-vote.yml splits it
-        # on "/" and rejects the vote unless that's exactly 2 parts.
+        # The owner/repo field stays plain text, not a markdown link, because
+        # community-votes' process-vote.yml splits it on "/" and rejects the
+        # vote unless that gives exactly 2 parts.
         assert "### Owner/repo\n\nowner/repo\n\n" in body
 
     def test_hacs_vote_without_release_url_shows_no_response(self):

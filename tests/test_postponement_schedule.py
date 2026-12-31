@@ -41,12 +41,11 @@ class TestEmptySchedule:
 
 
 class TestWaitDeadlineAlreadyWithinAnAllowedWindow:
-    """next_allowed_ready never returns None for a non-empty schedule -- it
-    resolves *which* instant matters, the caller (coordinator.py's own
-    _apply_schedule_gate) decides whether that's already arrived by
-    comparing it against the real current time itself. These cases all
-    resolve back to wait_deadline unchanged, the caller's own signal that
-    nothing is actually being held back."""
+    """next_allowed_ready never returns None for a non-empty schedule: it
+    resolves which instant matters, and the caller (coordinator.py's
+    _apply_schedule_gate) compares it with the current time. These cases all
+    resolve to wait_deadline unchanged, the caller's signal that nothing is
+    held back."""
 
     def test_today_enabled_no_time_resolves_to_wait_deadline_itself(self):
         schedule = _schedule({1: DayRule(True, None)})  # Tuesday, any time
@@ -99,9 +98,9 @@ class TestTimedDayMissedOnceWaitDeadlineIsPastIt:
 
 class TestWeekWrapAround:
     def test_only_the_wait_deadlines_own_weekday_enabled_and_already_missed(self):
-        # Only Tuesday enabled, wait_deadline itself already past its own
-        # 10:00 -- needs to wrap a full 7 days to find that same weekday
-        # again, not just scan the other 6 (all disabled).
+        # Only Tuesday enabled and wait_deadline already past its 10:00, so it
+        # must wrap a full 7 days to find the same weekday again, not just scan
+        # the other 6 (all disabled).
         schedule = _schedule({1: DayRule(True, time(10, 0))})
         wait_deadline = TUESDAY.replace(hour=14)
         result = next_allowed_ready(schedule, wait_deadline)

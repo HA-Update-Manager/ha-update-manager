@@ -1,8 +1,7 @@
-"""Tests for the pure, HA-independent changelog-trimming logic -- a
-line-for-line port of update-manager-panel.js's own
-_trimChangelogToVersion/_findChangelogHeadingIndex, so these cases mirror
-the real, confirmed shapes that JS implementation was built against.
-"""
+"""Tests for the pure, HA-independent changelog trimming, a line-for-line
+port of update-manager-panel.js's _trimChangelogToVersion and
+_findChangelogHeadingIndex, so these cases mirror the real shapes the JS
+implementation was built against."""
 from __future__ import annotations
 
 import importlib.util
@@ -53,10 +52,9 @@ class TestTrimChangelogToVersion:
         assert result == notes
 
     def test_matterbridge_style_heading_with_trailing_date(self):
-        """Real confirmed shape: matterbridge-home-assistant-addon's own
-        changelog headings read "## 2026.7.5 - 2026-07-31" -- a version
-        with no "v" prefix, followed by a trailing date, not the entire
-        rest of the line."""
+        """Real shape: matterbridge-home-assistant-addon's changelog headings
+        read "## 2026.7.5 - 2026-07-31": a version without "v" prefix,
+        followed by a trailing date, not the entire rest of the line."""
         notes = (
             "## 2026.7.5 - 2026-07-31\n\nFixed a bug.\n\n"
             "## 2026.7.4 - 2026-07-20\n\nOlder fix.\n"
@@ -65,9 +63,9 @@ class TestTrimChangelogToVersion:
         assert result == "## 2026.7.5 - 2026-07-31\n\nFixed a bug.\n\n"
 
     def test_mealie_style_heading_with_v_prefix_and_parenthesized_date(self):
-        """Real confirmed shape: alexbelgium's mealie add-on's own changelog
-        headings read "## v3.22.0 (2026-08-01)" -- a "v" prefix plus a
-        trailing date in parentheses."""
+        """Real shape: alexbelgium's mealie add-on's changelog headings read
+        "## v3.22.0 (2026-08-01)": a "v" prefix plus a trailing date in
+        parentheses."""
         notes = (
             "## v3.22.0 (2026-08-01)\n\nNew feature.\n\n"
             "## v3.21.0 (2026-07-15)\n\nOlder feature.\n"
@@ -76,7 +74,7 @@ class TestTrimChangelogToVersion:
         assert result == "## v3.22.0 (2026-08-01)\n\nNew feature.\n\n"
 
     def test_disambiguates_a_suffixed_version_from_its_own_prefix(self):
-        """Real confirmed shape: alexbelgium's mealie add-on has both
+        """Real shape: alexbelgium's mealie add-on has both
         "## v3.17.0-1 (2026-05-10)" and, right below it (older),
         "## v3.17.0 (2026-05-09)". Searching for "v3.17.0" must not match
         inside "v3.17.0-1"'s own heading, which appears earlier (newer) in
@@ -90,11 +88,11 @@ class TestTrimChangelogToVersion:
         assert result == "## v3.17.0 (2026-05-09)\n\nRelease.\n\n"
 
     def test_v_prefixed_versions_still_match_headings_without_the_prefix(self):
-        """Real confirmed shape, ha_washdata, 2026-12-16: the entity's own
-        from/to version attributes carry a "v" prefix (matching its GitHub
-        tag names), but its CHANGELOG.md headings don't. An unmatched
-        to_version used to make trim_changelog_to_version return the whole
-        file unchanged, instead of just the one version's own section."""
+        """Real shape (ha_washdata): the entity's from and to versions carry
+        a "v" prefix (matching its GitHub tags), but its CHANGELOG.md
+        headings don't. An unmatched to_version made
+        trim_changelog_to_version return the whole file instead of the one
+        version's section."""
         notes = (
             "## 0.6.3 - 2026-12-15\n\nNewest.\n\n"
             "## 0.6.2 - 2026-11-27\n\nOlder.\n"
@@ -116,16 +114,12 @@ class TestTrimChangelogToVersion:
         assert result == "## 1.0.0\n\nOldest.\n## 2.0.0\n\nMiddle.\n\n## 3.0.0\n\nNewest.\n\n"
 
     def test_downgrade_keeps_each_versions_own_sub_headings_intact(self):
-        """Found live, 2026-12-22: a Keep-a-Changelog-style file has its
-        own "### Added"/"### Fixed" sub-headings nested inside each
-        version's own "## x.y.z" section. A downgrade used to mistake the
-        first sub-heading after to_version's own heading for the boundary
-        of its section (any heading at all, regardless of depth, used to
-        count), truncating to_version's own content there, and also split
-        every version's own sub-headings into their own chunks before
-        reversing, scrambling the reading order within a single version
-        along with the real cross-version reordering this is supposed to
-        do."""
+        """A Keep-a-Changelog file nests "### Added" and "### Fixed"
+        sub-headings inside each "## x.y.z" section. A downgrade took the
+        first sub-heading after to_version's heading as the end of its
+        section (any heading depth counted), cutting its content short, and
+        split each version's sub-headings into separate chunks before
+        reversing, scrambling the order within a version."""
         notes = (
             "## 3.0.0\n\n### Added\n\nThing A.\n\n### Fixed\n\nThing B.\n\n"
             "## 2.0.0\n\n### Fixed\n\nThing C.\n\n"

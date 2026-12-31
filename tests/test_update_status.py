@@ -53,12 +53,11 @@ class TestCategorizeUpdates:
         assert result == {"ready": [], "waiting": [], "skipped": [], "not_installable": []}
 
     def test_unknown_status_is_dropped_silently(self):
-        """A status this grouping doesn't recognize (shouldn't happen given
-        staging.py's own Literal type, but this function takes plain dicts,
-        not that type) simply doesn't land in any bucket, rather than
-        raising -- same "never crash the sensor over unexpected data"
-        principle every other coordinator-reading part of this project
-        already follows."""
+        """A status this grouping doesn't recognise (shouldn't happen given
+        staging.py's Literal type, but this function takes plain dicts)
+        lands in no bucket instead of raising, like every other
+        coordinator-reading part of this project, which never crashes the
+        sensor over unexpected data."""
         result = update_status.categorize_updates([_u("installing")])
         assert sum(len(v) for v in result.values()) == 0
 
@@ -71,10 +70,9 @@ class TestIconForStatus:
         assert update_status.icon_for_status("not_installable", 3) is None
 
     def test_neutral_statuses_never_get_a_calm_icon(self):
-        """ready/waiting/skipped have no "should this catch your eye"
-        connotation -- a count of zero there isn't more noteworthy than any
-        other count, so these always fall back to icons.json's own default,
-        empty or not."""
+        """ready, waiting and skipped carry no "this should catch your eye"
+        meaning, so a zero count there is no more noteworthy than any other
+        and they always use icons.json's default, empty or not."""
         for status in ("ready", "waiting", "skipped"):
             assert update_status.icon_for_status(status, 0) is None
             assert update_status.icon_for_status(status, 4) is None

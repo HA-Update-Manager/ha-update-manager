@@ -19,7 +19,7 @@ _GRACE_PERIOD = timedelta(minutes=5)
 
 class TestIsVoteStale:
     def test_no_voted_at_is_always_stale(self):
-        # A pre-2026-08-01 entry, from before voted_at existed at all.
+        # An entry from before voted_at existed.
         assert vote_freshness.is_vote_stale(None, _NOW, _GRACE_PERIOD) is True
 
     def test_just_voted_is_not_stale(self):
@@ -35,10 +35,10 @@ class TestIsVoteStale:
         assert vote_freshness.is_vote_stale(voted_at, _NOW, _GRACE_PERIOD) is True
 
     def test_parses_a_real_dt_util_utcnow_isoformat_string(self):
-        # Confirms the exact shape MyVotesManager.async_remember stores
-        # (dt_util.utcnow().isoformat(), a timezone-aware UTC datetime's
-        # isoformat -- e.g. "2026-08-01T11:59:00+00:00") parses correctly
-        # via plain datetime.fromisoformat, no HA import needed here.
+        # Confirms the shape MyVotesManager.async_remember stores
+        # (dt_util.utcnow().isoformat(), a timezone-aware UTC isoformat such as
+        # "2026-08-01T11:59:00+00:00") parses with plain
+        # datetime.fromisoformat, without an HA import.
         voted_at = "2026-08-01T11:59:00+00:00"
         assert vote_freshness.is_vote_stale(voted_at, _NOW, _GRACE_PERIOD) is False
 

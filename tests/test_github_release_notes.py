@@ -40,10 +40,10 @@ class TestParseReleaseUrl:
         assert github_release_notes.parse_release_url(url) == ("owner", "repo", "1.2.3")
 
     def test_v_prefix_not_stripped(self):
-        # Unlike hacs_identity.extract_hacs_identity, this must keep the tag
-        # exactly as written -- GitHub's own /releases/tags/{tag} API needs
-        # an exact match, a normalized tag would 404 against a repo that
-        # really does tag with a "v" prefix.
+        # Unlike hacs_identity.extract_hacs_identity, this keeps the tag
+        # exactly as written, because GitHub's /releases/tags/{tag} API needs
+        # an exact match; a normalised tag would 404 for a repo that tags with
+        # a "v" prefix.
         url = "https://github.com/home-assistant/core/releases/tag/v2026.7.4"
         owner, repo, tag = github_release_notes.parse_release_url(url)
         assert tag == "v2026.7.4"
@@ -127,9 +127,9 @@ class TestCompileReleaseRange:
         assert result is None
 
     def test_skipped_prereleases_are_left_out_of_the_walk(self):
-        # Real shape confirmed live against home-assistant/operating-system,
-        # 2026-08-01: jumping 18.1 -> 18.2 otherwise dragged in 18.2.rc1's
-        # own changelog too, even though that rc was never actually installed.
+        # Real shape from home-assistant/operating-system: jumping from 18.1 to
+        # 18.2 otherwise pulled in 18.2.rc1's changelog too, although that rc
+        # was never installed.
         releases = [
             {"tag_name": "18.2", "body": "stable 18.2", "prerelease": False},
             {"tag_name": "18.2.rc1", "body": "rc1 notes", "prerelease": True},
@@ -147,13 +147,10 @@ class TestCompileReleaseRange:
         assert result == "## 18.2.rc1\n\nrc1 notes"
 
     def test_downgrade_with_no_intermediate_releases_shows_target_then_from(self):
-        # Real shape confirmed live, 2026-08-02: a 7.1.10 -> 7.1.9 downgrade
-        # used to walk forward from 7.1.9 (never finding 7.1.10, which sits
-        # *earlier* in this newest-first list) all the way to the very
-        # first release this repo ever tagged, instead of stopping correctly.
-        # Reconsidered the same day: rather than showing only 7.1.9's own
-        # release alone, show both endpoints, oldest first -- what you're
-        # landing on, then what you're giving up.
+        # Real shape: a 7.1.10 -> 7.1.9 downgrade walked forward from 7.1.9
+        # (never finding 7.1.10, which sits earlier in this newest-first list)
+        # to the repo's very first release. Both endpoints are shown instead,
+        # oldest first: what you land on, then what you give up.
         releases = [
             {"tag_name": "7.1.10", "body": "notes for 7.1.10"},
             {"tag_name": "7.1.9", "body": "notes for 7.1.9"},
@@ -198,10 +195,10 @@ class TestCompileReleaseRange:
         assert result is None
 
     def test_from_version_not_in_page_still_walks_forward_normally(self):
-        # from_version genuinely unknown (not a downgrade we can detect,
-        # nor provably an upgrade) -- existing "partial-but-real range"
-        # behavior unaffected by the new downgrade check, since an
-        # unmatched from_index is simply None, never less than start_index.
+        # from_version unknown (neither a detectable downgrade nor a provable
+        # upgrade): the existing partial-but-real range behaviour is unaffected
+        # by the downgrade check, because an unmatched from_index is None,
+        # never less than start_index.
         releases = [
             {"tag_name": "2.0.0", "body": "notes for 2.0.0"},
             {"tag_name": "1.5.0", "body": "notes for 1.5.0"},
@@ -234,8 +231,8 @@ class TestFindReleaseByVersion:
 
 class TestCalendarDotZeroVersionsBetween:
     def test_real_esphome_case_spanning_one_month_boundary(self):
-        # 2026-12-17 live report: 2026.12.0's own blog-substituted summary
-        # never showed for this exact jump, only 2026.12.1's.
+        # 2026.12.0's blog-substituted summary never showed for this jump, only
+        # 2026.12.1's.
         assert github_release_notes.calendar_dot_zero_versions_between("2026.11.3", "2026.12.1") == [
             "2026.11.0",
             "2026.12.0",

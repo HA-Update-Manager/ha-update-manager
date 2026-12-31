@@ -1,7 +1,6 @@
-"""Tests for the pure, HA-independent release-notes decoration logic -- a
-port of update-manager-panel.js's own _decorateReleaseNotes/
-_linkifyGithubReferences/_replaceGithubEmojiShortcodes.
-"""
+"""Tests for the pure, HA-independent release-notes decoration, a port of
+update-manager-panel.js's _decorateReleaseNotes, _linkifyGithubReferences
+and _replaceGithubEmojiShortcodes."""
 from __future__ import annotations
 
 import importlib.util
@@ -86,13 +85,11 @@ class TestStripImageDimensions:
         assert result == '<img src="a.png"><img src="b.png">'
 
     def test_leaves_a_small_icon_sized_image_alone(self):
-        """Real confirmed shape, frenck/spook v5.12.0: its own row of
-        social-media icon links, GitHub's own README-badge convention.
-        Stripping broke these live, 2026-11-27: an SVG icon like this
-        often has no other natural size to fall back on, and unlike the
-        screenshot case, it's never wide enough for max-width:100% to
-        ever shrink it in the first place, so nothing here was ever
-        mismatched to begin with."""
+        """Real shape, frenck/spook v5.12.0: its row of social-media icon
+        links, GitHub's README-badge convention. Stripping broke these,
+        because an SVG icon often has no other natural size, and unlike a
+        screenshot it is never wide enough for max-width:100% to shrink, so
+        nothing was mismatched."""
         text = '<img src="linkedin.svg" width="18" height="18">'
         assert release_notes_decoration.strip_image_dimensions(text) == text
 

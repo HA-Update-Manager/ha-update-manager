@@ -68,8 +68,8 @@ class TestPending:
         assert cache.get_pending("update.foo", "1.0.0", "2.0.0") is None
 
     def test_pop_pending_still_evicts_on_a_version_mismatch(self):
-        """Doubles as this entity's own eviction regardless of whether the
-        match succeeds -- it just stopped being pending either way."""
+        """Doubles as this entity's eviction whether or not the match
+        succeeds, because it stopped being pending either way."""
         cache = ReleaseNotesCache()
         cache.set_pending("update.foo", _result(to_version="2.0.0"))
         assert cache.pop_pending("update.foo", "1.0.0", "9.9.9") is None
@@ -106,9 +106,9 @@ class TestHistoryFloor:
         assert cache.get_from_history("update.foo", "1.0.0", "2.0.0") == result
 
     def test_history_floor_keeps_only_the_most_recent_entries(self):
-        """Older entries beyond HISTORY_FLOOR fall off, oldest first --
-        install_log_retention.py's own per_entity_floor concept, just in
-        memory instead of on disk."""
+        """Entries beyond HISTORY_FLOOR fall off, oldest first:
+        install_log_retention.py's per_entity_floor idea, in memory instead
+        of on disk."""
         cache = ReleaseNotesCache()
         for i in range(HISTORY_FLOOR + 2):
             cache.add_to_history("update.foo", _result(from_version=f"{i}.0.0", to_version=f"{i + 1}.0.0"))

@@ -1,8 +1,6 @@
-"""Tests for the pure, HA-independent half of addon_upstream_repos.py --
-addon_upstream_repo itself is hass-dependent (device registry), same as
-vendor_fallback_urls.py elsewhere in this project, and not unit-tested here;
-only verified live.
-"""
+"""Tests for the pure, HA-independent half of addon_upstream_repos.py.
+addon_upstream_repo itself depends on hass (device registry), like
+vendor_fallback_urls.py, and isn't unit-tested here."""
 from __future__ import annotations
 
 import importlib.util

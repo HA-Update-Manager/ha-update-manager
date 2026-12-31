@@ -84,10 +84,10 @@ class TestEnforceByteBackstop:
         assert json.dumps(entries) == before
 
     def test_degrades_notes_before_dropping_entries(self):
-        # Many old entries for the *same* entity, all with sizeable notes
-        # and all past the per-entity floor -- degrading the release-notes
-        # policy alone (stripping all but the most recent) must be enough,
-        # no entries dropped.
+        # Many old entries for the same entity, all with sizeable notes and all
+        # past the per-entity floor: degrading the release-notes policy alone
+        # (stripping all but the most recent) must be enough, without dropping
+        # entries.
         entries = [_entry("update.a", days_ago=200, notes="x" * 2000) for _ in range(50)]
         count_before = len(entries)
         retention.enforce_byte_backstop(entries, NOW, max_bytes=20_000)
@@ -95,14 +95,13 @@ class TestEnforceByteBackstop:
         assert retention.serialized_size(entries) <= 20_000
 
     def test_drops_oldest_entries_when_notes_alone_are_not_enough(self):
-        # 200 distinct entities, one entry each -- the per-entity floor
-        # protects every single one of them, so degrading the release-notes
-        # policy can't strip anything at all. Must fall back to dropping
-        # the oldest entries outright.
+        # 200 distinct entities with one entry each: the per-entity floor
+        # protects every one, so degrading the release-notes policy can't strip
+        # anything and it must fall back to dropping the oldest entries.
         entries = [_entry(f"update.e{i}", days_ago=1, notes="x" * 500) for i in range(200)]
         retention.enforce_byte_backstop(entries, NOW, max_bytes=5_000)
         assert retention.serialized_size(entries) <= 5_000
         assert len(entries) < 200
-        # Dropped from the front (index 0, install_log.py's own
-        # oldest-first order) -- the earliest entity should be gone.
+        # Dropped from the front (index 0, install_log.py's oldest-first
+        # order), so the earliest entity should be gone.
         assert all(entry["entity_id"] != "update.e0" for entry in entries)

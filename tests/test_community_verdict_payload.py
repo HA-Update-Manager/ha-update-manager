@@ -53,18 +53,17 @@ class TestMyVoteFromPayload:
         assert community_verdict_payload.my_vote_from_payload(payload, "3.5.1", "bob") is None
 
     def test_matches_regardless_of_username_casing(self):
-        """Found by review, 2026-12-22: the lookup used to be a plain,
-        case-sensitive dict access, inconsistent with every other
-        username comparison in this project (voter_stats.py's own
-        _find_voter, websocket_api.py's own _is_own_repo)."""
+        """The lookup was a plain case-sensitive dict access, unlike every
+        other username comparison in this project (voter_stats.py's
+        _find_voter, websocket_api.py's _is_own_repo)."""
         payload = _payload(**{"3.5.1": {"votes": {"KlapTafel": {"verdict": "healthy"}}, "verdict": {}}})
         assert community_verdict_payload.my_vote_from_payload(payload, "3.5.1", "klaptafel") == "healthy"
         assert community_verdict_payload.my_vote_from_payload(payload, "3.5.1", "KLAPTAFEL") == "healthy"
 
     def test_none_when_username_voted_on_a_different_jump_only(self):
-        # Confirms a vote is genuinely scoped to one exact jump, not the
-        # destination version as a whole -- someone who voted on the 0.1.0
-        # jump must not appear to have voted on the 3.5.1 jump too.
+        # A vote is scoped to one exact jump, not the destination version as a
+        # whole: someone who voted on the 0.1.0 jump must not appear to have
+        # voted on the 3.5.1 jump.
         payload = _payload(
             **{
                 "0.1.0": {"votes": {"klaptafel": {"verdict": "healthy"}}, "verdict": {}},
@@ -234,9 +233,9 @@ class TestProblematicReasonsFromPayload:
 
     def test_healthy_votes_are_excluded_even_though_reason_category_is_none(self):
         # A healthy vote never carries a reason (vote_issue_body.py only
-        # renders one for a problematic verdict), so reason_category is
-        # always None for these -- must not be mistaken for "an
-        # unspecified problematic reason" and included anyway.
+        # renders one for a problematic verdict), so reason_category is always
+        # None here and must not be taken for an unspecified problematic
+        # reason.
         payload = _payload(
             **{"3.5.1": {"votes": {"alice": {"verdict": "healthy", "reason_category": None}}, "verdict": {}}}
         )
@@ -306,19 +305,17 @@ class TestProblematicReasonsFromPayload:
         assert [r["username"] for r in reasons] == ["voter9", "voter8", "voter7", "voter6", "voter5"]
 
     def test_exclude_username_filters_before_capping_not_after(self):
-        # Found by review, 2026-07-29: excluding a username from an
-        # already-capped result could silently lose it if it wasn't
-        # already in the top MAX_PROBLEMATIC_REASONS -- exclude_username
-        # must remove it *before* the cap, so the cap always keeps
-        # MAX_PROBLEMATIC_REASONS genuinely-other reasons, not one fewer.
+        # Excluding a username from an already capped result could lose a slot
+        # if it wasn't in the top MAX_PROBLEMATIC_REASONS, so exclude_username
+        # must remove it before the cap, which then always keeps
+        # MAX_PROBLEMATIC_REASONS other reasons.
         votes = {
             f"voter{i}": {"verdict": "problematic", "created_at": f"2026-07-{i + 1:02d}T00:00:00+00:00"}
             for i in range(10)
         }
-        # "me" is the single most recent vote -- if exclusion happened
-        # after capping, this test would still pass by accident (it'd
-        # never have been in the top 5 anyway); the real assertion is that
-        # the cap still yields a full 5 *other* people, not 4.
+        # "me" is the most recent vote. If exclusion happened after capping,
+        # this test would still pass by accident; the real assertion is that
+        # the cap still yields 5 other people, not 4.
         votes["me"] = {"verdict": "problematic", "created_at": "2026-07-11T00:00:00+00:00"}
         payload = _payload(**{"3.5.1": {"votes": votes, "verdict": {}}})
         reasons = community_verdict_payload.problematic_reasons_from_payload(
@@ -350,10 +347,10 @@ class TestMyProblematicReasonFromPayload:
         assert community_verdict_payload.my_problematic_reason_from_payload(payload, "3.5.1", "alice") is None
 
     def test_returns_reason_regardless_of_how_many_others_voted_more_recently(self):
-        # The exact scenario the capped list would get wrong: 5 other
-        # people voted problematic more recently than "me" -- a search
-        # over problematic_reasons_from_payload's own capped top-5 would
-        # never find "me" here, but this direct lookup still does.
+        # The case the capped list gets wrong: 5 other people voted problematic
+        # more recently than "me", so a search in
+        # problematic_reasons_from_payload's capped top 5 would never find
+        # "me", but this direct lookup does.
         votes = {
             f"voter{i}": {"verdict": "problematic", "created_at": f"2026-07-{i + 20:02d}T00:00:00+00:00"}
             for i in range(5)

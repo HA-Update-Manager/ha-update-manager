@@ -1,11 +1,9 @@
-"""Tests for the pure, HA-independent ESPHome release-notes-blog parsing.
+"""Tests for the pure, HA-independent ESPHome release-notes blog parsing.
 
-Fixtures are reconstructed from confirmed-live, verbatim fragments (frontmatter
-field names/values, the changelog's own intro-link markup, 2026-12-17 against
-esphome/esphome.io's real src/content/docs/{changelog,blog}/*.mdx files) --
-not a byte-for-byte copy of either real file, but the exact shapes each
-function actually depends on.
-"""
+Fixtures are reconstructed from verbatim fragments of esphome/esphome.io's
+src/content/docs/{changelog,blog}/*.mdx files (frontmatter field names and
+values, the changelog's intro-link markup): not byte-for-byte copies, but
+the exact shapes each function depends on."""
 from __future__ import annotations
 
 import importlib.util
@@ -97,9 +95,9 @@ class TestBlogSourcePath:
         )
 
     def test_different_publish_day_than_release_day(self):
-        # ESPHome's monthly blog post's own publish day isn't derivable
-        # from the version alone -- confirmed live, 2026.11's post landed
-        # on the 18th, 2026.12's on the 16th.
+        # The publish day of ESPHome's monthly blog post can't be derived from
+        # the version: 2026.11's post landed on the 18th, 2026.12's on the
+        # 16th.
         assert (
             esphome_blog_notes.blog_source_path("/blog/2026/11/18/esphome-2026-11/")
             == "src/content/docs/blog/2026/11/18/esphome-2026-11.mdx"

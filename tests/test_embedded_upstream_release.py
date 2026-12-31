@@ -1,8 +1,6 @@
-"""Tests for the pure, HA-independent embedded-upstream-release detection
--- a port of update-manager-panel.js's own _findEmbeddedUpstreamRelease, so
-these cases mirror the real, confirmed shapes that JS implementation was
-built against.
-"""
+"""Tests for the pure, HA-independent embedded-upstream-release detection, a
+port of update-manager-panel.js's _findEmbeddedUpstreamRelease, so these
+cases mirror the real shapes the JS implementation was built against."""
 from __future__ import annotations
 
 import importlib.util
@@ -54,10 +52,9 @@ class TestFindEmbeddedUpstreamRelease:
         assert found is None
 
     def test_excludes_self_reference_by_from_version_when_own_repo_unknown(self):
-        """Real confirmed shape: a Supervisor add-on entity never sets
-        release_url at all, so own_owner/own_repo aren't available to
-        check against -- from_version catches the same self-reference a
-        second way. Real example: music-assistant/server 2.9.13's only
+        """Real shape: a Supervisor add-on entity never sets release_url, so
+        own_owner and own_repo aren't available; from_version catches the
+        same self-reference. Example: music-assistant/server 2.9.13's only
         embedded link was "_Changes since
         [2.9.12](.../music-assistant/server/releases/tag/2.9.12)_"."""
         notes = "_Changes since [2.9.12](https://github.com/music-assistant/server/releases/tag/2.9.12)_"
@@ -94,10 +91,9 @@ class TestFindEmbeddedUpstreamRelease:
 
     def test_unresolvable_domain_still_counts_toward_ambiguity(self):
         """A matterbridge.io-style link that can't be resolved to a GitHub
-        repo still counts as *a* distinct reference, so a real, resolvable
-        GitHub link mentioned alongside it isn't mistaken for "exactly
-        one" -- picking it anyway would show the wrong project's notes
-        with no indication anything was left out."""
+        repo still counts as a distinct reference, so a resolvable GitHub
+        link next to it isn't taken as "exactly one", which would show the
+        wrong project's notes without saying anything was left out."""
         notes = (
             "See https://matterbridge.io/CHANGELOG.html#140 and "
             "[matterbridge-hass](https://github.com/Luligu/matterbridge-hass/blob/main/CHANGELOG.md#140)"
@@ -106,9 +102,9 @@ class TestFindEmbeddedUpstreamRelease:
         assert found is None
 
     def test_quinled_firmware_bare_wled_mention_with_no_link(self):
-        """Real confirmed shape, 2026-12-26: QuinLED-Firmware's own release
-        notes just say "WLED vX.Y.Z release for QuinLED boards", no link
-        at all to Aircoookie/WLED's own release."""
+        """Real shape: QuinLED-Firmware's release notes only say "WLED
+        vX.Y.Z release for QuinLED boards", without a link to
+        Aircoookie/WLED's release."""
         notes = "## v16.1.0\n\nWLED v16.1.0 release for QuinLED boards"
         found = embedded_upstream_release.find_embedded_upstream_release(notes, "intermittech", "QuinLED-Firmware", None)
         assert found == embedded_upstream_release.EmbeddedUpstreamRelease(owner="Aircoookie", repo="WLED", tag=None)
@@ -121,8 +117,8 @@ class TestFindEmbeddedUpstreamRelease:
 
     def test_wrapped_upstream_fallback_requires_the_name_to_appear(self):
         """Even for a known wrapper repo, no mention of the upstream
-        project's own name at all means no match -- cheap insurance, not
-        an unconditional assumption."""
+        project's name means no match: cheap insurance, not an unconditional
+        assumption."""
         notes = "Fixed a QuinLED-side only bug, nothing upstream changed."
         found = embedded_upstream_release.find_embedded_upstream_release(notes, "intermittech", "QuinLED-Firmware", None)
         assert found is None

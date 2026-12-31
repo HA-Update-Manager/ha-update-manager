@@ -44,9 +44,9 @@ class TestEffectiveAutoInstallState:
         assert announcer.effective_auto_install_state(
             status="ready", size_enabled=True, auto_install_excluded=False, trusted_vote=None
         ) == (True, True, "rules")
-        # reason reflects *why* auto_install_enabled is what it is, decoupled
-        # from readiness -- still "rules" even while still waiting, since
-        # that's already the reason it *would* auto-install once ready.
+        # reason says why auto_install_enabled has its value, independent of
+        # readiness: still "rules" while waiting, because that is why it would
+        # auto-install once ready.
         assert announcer.effective_auto_install_state(
             status="waiting", size_enabled=True, auto_install_excluded=False, trusted_vote=None
         ) == (False, True, "rules")
@@ -56,19 +56,17 @@ class TestEffectiveAutoInstallState:
 
     def test_trusted_healthy_overrides_wait_and_toggle(self):
         # Neither ready nor toggle-enabled, but a trusted healthy vote still
-        # forces both -- the whole point of the feature.
+        # forces both, which is the point of the feature.
         assert announcer.effective_auto_install_state(
             status="waiting", size_enabled=False, auto_install_excluded=False, trusted_vote="healthy"
         ) == (True, True, "trusted_voter")
 
     def test_trusted_problematic_blocks_even_when_otherwise_eligible(self):
-        # A trusted voter's own problematic vote is itself always counted
-        # inside the aggregate community_problematic_count (the real call
-        # site, install_manager.py, reads it straight from the same
-        # verdict payload trusted_vote is derived from) -- there's no
-        # longer a separate branch just for trusted_vote == "problematic",
-        # see test_community_problematic_count_blocks_with_no_trusted_vote
-        # below for the case that dedicated branch used to only cover.
+        # A trusted voter's problematic vote is always counted in the aggregate
+        # community_problematic_count (install_manager.py reads it from the
+        # same verdict payload trusted_vote comes from), so there is no
+        # separate branch for trusted_vote == "problematic"; see
+        # test_community_problematic_count_blocks_with_no_trusted_vote below.
         assert announcer.effective_auto_install_state(
             status="ready",
             size_enabled=True,
@@ -78,10 +76,9 @@ class TestEffectiveAutoInstallState:
         ) == (True, False, None)
 
     def test_community_problematic_count_blocks_with_no_trusted_vote_at_all(self):
-        # The bug this was built for: a 100% negative community verdict
-        # with no trusted voters configured (trusted_vote stays None) used
-        # to have zero effect on auto-install. Any problematic vote at all
-        # blocks now, no quorum needed -- direct user feedback, 2026-07-29.
+        # A 100% negative community verdict without trusted voters
+        # (trusted_vote stays None) used to have no effect on auto-install. Any
+        # problematic vote now blocks, no quorum needed.
         assert announcer.effective_auto_install_state(
             status="ready",
             size_enabled=True,
@@ -89,8 +86,8 @@ class TestEffectiveAutoInstallState:
             trusted_vote=None,
             community_problematic_count=1,
         ) == (True, False, None)
-        # A single problematic vote is enough, same as a lopsided majority --
-        # no percentage/majority logic, deliberately asymmetric-safe.
+        # A single problematic vote is enough, like a lopsided majority: no
+        # percentage or majority logic, deliberately erring on the safe side.
         assert announcer.effective_auto_install_state(
             status="ready",
             size_enabled=True,
@@ -120,10 +117,10 @@ class TestEffectiveAutoInstallState:
         )
 
     def test_trusted_healthy_wins_over_a_nonzero_community_problematic_count(self):
-        # Direct user feedback, 2026-07-29: a trusted healthy vote must still force install
-        # even when some other, untrusted voter reported a problem on the
-        # same jump -- otherwise naming someone as trusted would be
-        # pointless, any random negative report could override them anyway.
+        # A trusted healthy vote still forces the install when an untrusted
+        # voter reported a problem on the same jump; otherwise naming someone
+        # as trusted would be pointless, because any negative report could
+        # override them.
         assert announcer.effective_auto_install_state(
             status="waiting",
             size_enabled=False,
@@ -143,17 +140,17 @@ class TestEffectiveAutoInstallState:
         ) == (False, False, None)
 
     def test_explicit_skip_wins_over_a_healthy_trusted_vote(self):
-        # A direct, deliberate update.skip outranks an indirect trust
-        # setting -- a trusted healthy vote must not silently un-skip a
-        # version the user themselves chose to skip.
+        # A deliberate update.skip outranks an indirect trust setting: a
+        # trusted healthy vote must not un-skip a version the user chose to
+        # skip.
         assert announcer.effective_auto_install_state(
             status="skipped", size_enabled=True, auto_install_excluded=False, trusted_vote="healthy"
         ) == (False, False, None)
 
     def test_whitelisted_overrides_wait_toggle_and_trusted_vote(self):
-        # Not ready, size toggle off, and no trusted vote at all -- the
-        # whitelist override still forces both is_ready and
-        # auto_install_enabled, reason "whitelist".
+        # Not ready, size toggle off and no trusted vote: the whitelist
+        # override still forces is_ready and auto_install_enabled, with reason
+        # "whitelist".
         assert announcer.effective_auto_install_state(
             status="waiting",
             size_enabled=False,
@@ -161,9 +158,9 @@ class TestEffectiveAutoInstallState:
             trusted_vote=None,
             auto_install_whitelisted=True,
         ) == (True, True, "whitelist")
-        # Also wins over an explicit trusted "problematic" vote, direct
-        # user feedback 2026-10-10: a standing whitelist entry is a
-        # stronger signal than any vote about one specific version.
+        # Also wins over an explicit trusted "problematic" vote, because a
+        # standing whitelist entry is a stronger signal than a vote about one
+        # version.
         assert announcer.effective_auto_install_state(
             status="waiting",
             size_enabled=False,
@@ -215,7 +212,7 @@ class TestNeedsManualAction:
         )
 
     def test_ready_with_size_auto_install_enabled_is_not_manual(self):
-        # Going to be handled on its own -- not yours to act on.
+        # Handled on its own; not yours to act on.
         assert (
             announcer.needs_manual_action(
                 status="ready",
@@ -244,9 +241,8 @@ class TestNeedsManualAction:
         )
 
     def test_paused_master_switch_makes_everything_ready_manual(self):
-        # Nothing auto-installs at all while paused, regardless of the
-        # per-size rules otherwise saying yes -- same master_enabled gate
-        # decide_action itself uses.
+        # Nothing auto-installs while paused, whatever the per-size rules say:
+        # the same master_enabled gate decide_action uses.
         assert (
             announcer.needs_manual_action(
                 status="ready",
@@ -328,8 +324,8 @@ class TestDecideAction:
         assert action == "none"
 
     def test_no_longer_ready_removes_existing_announcement(self):
-        # E.g. the wait rule changed, or the update resolved itself --
-        # nothing to fire on anymore.
+        # For example, the wait rule changed or the update resolved itself, so
+        # there is nothing to fire on.
         action = announcer.decide_action(
             is_ready=False, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=_existing(), cancelled_to_version=None, current_to_version="2.0.0",
@@ -346,9 +342,8 @@ class TestDecideAction:
         assert action == "remove"
 
     def test_not_installable_removes_existing_announcement(self):
-        # UpdateEntityFeature.INSTALL missing -- must never be acted on,
-        # even if it was somehow announced before (e.g. feature flags
-        # changed underneath us).
+        # UpdateEntityFeature.INSTALL missing: must never be acted on, even if
+        # it was announced before (for example because feature flags changed).
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=True, installable=False,
             existing=_existing(), cancelled_to_version=None, current_to_version="2.0.0",
@@ -365,10 +360,10 @@ class TestDecideAction:
         assert action == "announce"
 
     def test_recently_announced_same_version_within_cooldown_does_nothing(self):
-        # existing=None here simulates a flapping entity: something wiped
-        # the real PendingAnnouncement (e.g. a "remove" from a momentary
-        # eligibility drop) a moment ago, but the same version was already
-        # announced seconds before that -- must not fire a fresh announce.
+        # existing=None simulates a flapping entity: something removed the real
+        # PendingAnnouncement (such as a "remove" after a momentary eligibility
+        # drop), but the same version was announced seconds earlier, so no
+        # fresh announce may fire.
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=None, cancelled_to_version=None, current_to_version="2.0.0",
@@ -387,9 +382,9 @@ class TestDecideAction:
         assert action == "announce"
 
     def test_recently_announced_a_different_version_announces_immediately(self):
-        # A genuinely newer version showing up right after the last
-        # announcement isn't the flapping case this guards against -- no
-        # reason to make it wait out the cooldown too.
+        # A newer version appearing right after the last announcement isn't the
+        # flapping case this guards against, so it doesn't wait out the
+        # cooldown.
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=None, cancelled_to_version=None, current_to_version="2.1.0",
@@ -399,9 +394,9 @@ class TestDecideAction:
         assert action == "announce"
 
     def test_instant_executes_directly_without_ever_announcing(self):
-        # The whitelist case (see effective_auto_install_state's own
-        # auto_install_whitelisted) -- no countdown, straight to "execute"
-        # even though no announcement ever existed.
+        # The whitelist case (see effective_auto_install_state's
+        # auto_install_whitelisted): no countdown, straight to "execute"
+        # without an announcement.
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=None, cancelled_to_version=None, current_to_version="2.0.0",
@@ -418,9 +413,9 @@ class TestDecideAction:
         assert action == "none"
 
     def test_instant_still_respects_an_explicit_cancellation(self):
-        # A direct cancel_scheduled_install call for this exact version
-        # still outranks the standing whitelist override -- same "direct
-        # action beats indirect setting" precedent as everywhere else.
+        # A direct cancel_scheduled_install for this version still outranks the
+        # standing whitelist override: a direct action beats an indirect
+        # setting, as everywhere else.
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=None, cancelled_to_version="2.0.0", current_to_version="2.0.0",
@@ -429,12 +424,11 @@ class TestDecideAction:
         assert action == "none"
 
     def test_instant_respects_a_failure_backoff_record_instead_of_reexecuting(self):
-        # install_manager.py's own backoff after a hard failure writes a
-        # real PendingAnnouncement into self._pending even for an
-        # otherwise-instant (whitelisted) entity, see handle_install_
-        # failure -- existing takes priority over instant once that
-        # exists, so a retry respects its own backoff instead of
-        # instant-executing again on the very next tick.
+        # install_manager.py's backoff after a hard failure writes a real
+        # PendingAnnouncement into self._pending even for an otherwise instant
+        # (whitelisted) entity (see handle_install_failure). existing takes
+        # priority over instant then, so a retry respects its backoff instead
+        # of executing again on the next tick.
         backoff = announcer.PendingAnnouncement(
             entity_id="update.thing", to_version="2.0.0", announced_at=NOW, execute_at=NOW + timedelta(minutes=5)
         )
@@ -503,9 +497,9 @@ class TestDecideAction:
         assert action == "execute"
 
     def test_target_version_changed_underneath_removes_stale_announcement(self):
-        # A newer version appeared before the older one was ever installed
-        # -- clear the stale announcement rather than firing on it; a fresh
-        # "announce" follows once this runs again with existing=None.
+        # A newer version appeared before the older one was installed, so the
+        # stale announcement is cleared instead of fired; a fresh "announce"
+        # follows on the next run with existing=None.
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=_existing(to_version="2.0.0"), cancelled_to_version=None,
@@ -539,9 +533,8 @@ class TestDecideAction:
         assert action == "announce"
 
     def test_not_ready_never_announces_even_when_close(self):
-        # Deliberately sequential (2026-07-17, direct user feedback):
-        # announcing only ever starts once is_ready is actually True, no
-        # matter how close staging.py's own wait is to finishing.
+        # Deliberately sequential: announcing only starts once is_ready is
+        # True, however close staging.py's wait is to finishing.
         action = announcer.decide_action(
             is_ready=False, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=None, cancelled_to_version=None, current_to_version="2.0.0",
@@ -558,10 +551,9 @@ class TestDecideAction:
         assert action == "none"
 
     def test_paused_freezes_an_existing_announcement_instead_of_removing_it(self):
-        # Direct user feedback (2026-07-17): resuming should continue the
-        # same countdown, not restart a fresh one -- which requires the
-        # announcement to survive the pause untouched, not get "remove"d
-        # the way a real rules change would.
+        # Resuming continues the same countdown instead of starting a new one,
+        # so the announcement must survive the pause untouched rather than be
+        # removed like after a real rules change.
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=False, installable=True,
             existing=_existing(), cancelled_to_version=None, current_to_version="2.0.0",
@@ -578,10 +570,9 @@ class TestDecideAction:
         assert action == "none"
 
     def test_resuming_executes_immediately_if_already_overdue(self):
-        # The countdown itself wasn't reset by the pause (see the two tests
-        # above) -- once master_enabled flips back on, a still-in-the-past
-        # execute_at fires right away rather than waiting a fresh
-        # announce_wait.
+        # The countdown wasn't reset by the pause (see the two tests above), so
+        # once master_enabled is back on, an execute_at in the past fires right
+        # away instead of waiting a fresh announce_wait.
         action = announcer.decide_action(
             is_ready=True, auto_install_enabled=True, master_enabled=True, installable=True,
             existing=_existing(announced_at=NOW), cancelled_to_version=None,

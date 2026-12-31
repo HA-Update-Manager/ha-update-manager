@@ -1,12 +1,11 @@
 """Tests for the pure, HA-independent zigpy-ota native-index matcher.
 
-Fixture entries mirror real shapes sampled from zigpy-ota's own published
-zigpy_v2_ota.json (release/version/stable.json's own zigpy_v2 channel,
-checked 2026-11-13): manufacturer_names/model_names are list fields, most
-entries have neither at all, and a model can have several real historical
-entries sharing the same (manufacturer_id, image_type) slot -- confirmed
-live with Sonoff's own "S60ZBTPF"/"S60ZBTPG" plug (5 successive firmwares).
-"""
+Fixture entries mirror real shapes from zigpy-ota's published
+zigpy_v2_ota.json (release/version/stable.json's zigpy_v2 channel):
+manufacturer_names and model_names are list fields, most entries have
+neither, and a model can have several historical entries in the same
+(manufacturer_id, image_type) slot, like Sonoff's "S60ZBTPF" and "S60ZBTPG"
+plug (5 successive firmwares)."""
 from __future__ import annotations
 
 import importlib.util
@@ -80,16 +79,15 @@ class TestFindZigbeeOtaReleaseNotes:
         assert found.source_url == "https://github.com/zigpy/zigpy-ota/pull/3"
 
     def test_range_excludes_from_version_itself(self):
-        """from_version is what's already installed -- same "excluded, the
-        reader already knows it" reasoning as compile_release_range's own
-        upgrade path."""
+        """from_version is already installed, so it is excluded because the
+        reader knows it, like compile_release_range's upgrade path."""
         found = zigbee_ota_release_notes.find_zigbee_ota_release_notes(_SONOFF_HISTORY, "SONOFF", "S60ZBTPF", 8195, 8451)
         assert "2.0.3" not in found.release_notes
         assert "2.1.3" in found.release_notes
 
     def test_from_version_equal_or_newer_than_to_version_is_single_match_only(self):
-        """A downgrade or no-op jump never expands into a range -- only the
-        exact target version's own entry."""
+        """A downgrade or no-op jump never expands into a range, only the
+        exact target version's entry."""
         found = zigbee_ota_release_notes.find_zigbee_ota_release_notes(_SONOFF_HISTORY, "SONOFF", "S60ZBTPF", 8451, 8195)
         assert found.release_notes == "This updates the Sonoff Plug S60ZBTPF/S60ZBTPG to firmware version 2.0.3."
 
@@ -110,10 +108,9 @@ class TestFindZigbeeOtaReleaseNotes:
         assert found is None
 
     def test_missing_manufacturer_names_on_entry_does_not_block_a_match(self):
-        """Most real entries have no manufacturer_names/model_names at all
-        -- model_id alone (when the entry does have model_names) or just
-        the right slot must still work, never blocked by a field that
-        simply isn't there."""
+        """Most real entries have no manufacturer_names or model_names, so
+        model_id alone (when the entry has model_names) or just the right
+        slot must still work, never blocked by a missing field."""
         entry = dict(_NO_MODEL_FIELD, model_names=["AEOTEC-1"])
         found = zigbee_ota_release_notes.find_zigbee_ota_release_notes([entry], "Aeotec", "AEOTEC-1", None, 17)
         assert found is not None
@@ -128,10 +125,10 @@ class TestFindZigbeeOtaReleaseNotes:
         assert found is None
 
     def test_duplicate_file_version_within_range_keeps_one_entry_not_both(self):
-        """zigpy-ota's own documented specificity tie-break shape (two
-        images for the same nominal version, gated to different hardware
-        revisions) -- deduplicated by file_version rather than refusing
-        the whole range or showing both near-identical texts."""
+        """zigpy-ota's documented specificity tie-break (two images for the
+        same nominal version, gated to different hardware revisions) is
+        deduplicated by file_version instead of refusing the whole range or
+        showing both near-identical texts."""
         tie = dict(_SONOFF_PLUG_V2, release_notes="A different hardware revision's own text for 2.0.3.")
         found = zigbee_ota_release_notes.find_zigbee_ota_release_notes(
             [_SONOFF_PLUG_V1, _SONOFF_PLUG_V2, tie, _SONOFF_PLUG_V3], "SONOFF", "S60ZBTPF", 8194, 8451
@@ -147,11 +144,10 @@ class TestFindZigbeeOtaReleaseNotes:
         assert zigbee_ota_release_notes.find_zigbee_ota_release_notes([], "SONOFF", "S60ZBTPF", None, 8194) is None
 
     def test_malformed_non_dict_entry_is_skipped_not_a_crash(self):
-        """Found by review, 2026-12-22: zigbee_ota_index.py only confirms
-        the remote index's own "firmwares" value is a list, never that
-        every element in it is itself a dict -- a malformed entry (a
-        schema change, or just a bad value from the remote file) used to
-        raise AttributeError here instead of being skipped like any other
+        """zigbee_ota_index.py only checks that the remote index's
+        "firmwares" value is a list, not that every element is a dict, so a
+        malformed entry (a schema change or a bad remote value) raised
+        AttributeError here instead of being skipped like any other
         non-matching entry."""
         index = [None, "not a dict", 42, _SONOFF_PLUG_V1]
         match = zigbee_ota_release_notes.find_zigbee_ota_release_notes(index, "SONOFF", "S60ZBTPF", None, 8194)

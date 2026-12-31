@@ -29,10 +29,10 @@ def _load(module_name):
 
 core_blog_notes = _load("core_blog_notes")
 
-# Real excerpts (2026-08-07), from home-assistant/home-assistant.io's own
-# source/changelogs/core-2026.7.markdown and source/_posts/
-# 2026-07-01-release-20267.markdown -- not synthetic, so a real future
-# format change would actually be caught here rather than only live.
+# Real excerpts from home-assistant/home-assistant.io's
+# source/changelogs/core-2026.7.markdown and
+# source/_posts/2026-07-01-release-20267.markdown, not synthetic, so a real
+# format change is caught here.
 _CHANGELOG_EXCERPT = """---
 title: Full changelog for Home Assistant 2026.7
 description: Detailed changelog for the Home Assistant 2026.7 release
@@ -96,9 +96,8 @@ class TestExtractBlogPath:
         assert core_blog_notes.extract_blog_path(_CHANGELOG_EXCERPT) == "/blog/2026/07/01/release-20267/"
 
     def test_tolerates_colon_and_blank_line_variant(self):
-        # Real wording drift found between 2025.1 and 2026.7's own
-        # changelog files -- the link markup itself doesn't change, only
-        # the sentence around it.
+        # Real wording drift between the 2025.1 and 2026.7 changelog files: the
+        # link markup stays the same, only the sentence around it changes.
         assert (
             core_blog_notes.extract_blog_path(_CHANGELOG_EXCERPT_WITH_COLON_AND_BLANK_LINE)
             == "/blog/2025/01/03/release-20251/"
@@ -146,9 +145,8 @@ class TestFindPatchHeading:
 
 class TestSlugifyHeading:
     def test_real_confirmed_example(self):
-        # Verified against the actual, working anchor on the live site,
-        # 2026-08-07: https://www.home-assistant.io/blog/2026/07/01/
-        # release-20267/#202671---july-3
+        # Matches the working anchor on the live site:
+        # https://www.home-assistant.io/blog/2026/07/01/release-20267/#202671---july-3
         assert core_blog_notes.slugify_heading("2026.7.1 - July 3") == "202671---july-3"
 
     def test_two_digit_day(self):

@@ -104,9 +104,9 @@ class TestEvaluateStagingCustomRules:
 
 
 class TestEvaluateStagingMinReadyAt:
-    """min_ready_at (issue #17 follow-up, WashWise, 2026-12-12): a frozen
-    anchor whose own wait already elapsed used to let a brand new
-    patch-level follow-up inherit a zero remaining wait."""
+    """min_ready_at (#17 follow-up, WashWise): a frozen anchor whose wait
+    had already elapsed let a new patch-level follow-up inherit a zero
+    remaining wait."""
 
     def test_min_ready_at_raises_an_already_elapsed_deadline(self):
         # available_since is 30 days ago, the medium wait (7 days) is long

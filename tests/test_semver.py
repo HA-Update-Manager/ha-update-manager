@@ -25,10 +25,9 @@ class TestStripVersionPrefix:
         assert semver.strip_version_prefix("  v1.2.3  ") == "1.2.3"
 
     def test_v_not_before_a_digit_left_untouched(self):
-        # Made public and shared with hacs_identity.py 2026-07-22
-        # specifically so a real version that happens to start with a word
-        # beginning in v isn't mangled: only v/V directly before a digit
-        # counts as a version-tag prefix.
+        # Public and shared with hacs_identity.py so a version that starts with
+        # a word beginning in v isn't mangled: only v or V directly before a
+        # digit counts as a version-tag prefix.
         assert semver.strip_version_prefix("vNext-2026.1") == "vNext-2026.1"
 
 
@@ -49,8 +48,8 @@ class TestParseSemver:
         assert semver.parse_semver("1.2.3-beta.1+build.5") == (1, 2, 3, 0)
 
     def test_underscore_build_metadata_ignored_for_core(self):
-        # Signify/Hue's own OTA firmware-version format, confirmed live
-        # 2026-11-25: a build hash after "_" instead of "+".
+        # Signify and Hue OTA firmware-version format: a build hash after "_"
+        # instead of "+".
         assert semver.parse_semver("2.44.0_hBB3C188") == (2, 44, 0, 0)
 
     def test_rejects_leading_zeros(self):
@@ -72,10 +71,9 @@ class TestParseSemver:
         assert semver.parse_semver("") is None
 
     def test_rejects_calendar_version_shape(self):
-        # This is valid strict-semver *syntax* (three dot-separated ints),
-        # but is_calendar_version is what excludes it elsewhere -- parse_semver
-        # itself doesn't know about that distinction, and correctly still
-        # parses its numeric core.
+        # Valid strict-semver syntax (three dot-separated ints), but
+        # is_calendar_version excludes it elsewhere; parse_semver doesn't know
+        # about that and correctly still parses its numeric core.
         assert semver.parse_semver("2026.7.1") == (2026, 7, 1, 0)
 
 
@@ -90,8 +88,8 @@ class TestIsCalendarVersion:
         assert not semver.is_calendar_version("2026.0.1")
 
     def test_matches_zero_padded_month(self):
-        # Found live, 2026-07-27: HA Core reports "2026.07.3", not "2026.7.3"
-        # -- the zero-padded form is the real one, not a hypothetical.
+        # HA Core reports "2026.07.3", not "2026.7.3", so the zero-padded form
+        # is real, not hypothetical.
         assert semver.is_calendar_version("2026.07.3")
         assert not semver.is_calendar_version("2026.00.1")
 
@@ -108,8 +106,8 @@ class TestIsGitCommitVersion:
         assert semver.is_git_commit_version("a8b49eb")
 
     def test_matches_longer_abbreviations(self):
-        # Git auto-expands the abbreviation length as needed to stay unique
-        # in a larger repo -- not fixed at 7.
+        # Git extends the abbreviation length as needed to stay unique in a
+        # larger repo, so it isn't fixed at 7.
         assert semver.is_git_commit_version("4c6e21ea9")
         assert semver.is_git_commit_version("4c6e21ea9b3d5f7a1c2e4b6d8f0a1b2c3d4e5f6a")
 
@@ -141,11 +139,11 @@ class TestIsShortSemverVersion:
         assert not semver.is_short_semver_version("1.2.3")
 
     def test_two_part_calendar_looking_version_still_matches(self):
-        # Purely a shape check, same as is_calendar_version/is_git_commit_version
-        # -- whether the numbers happen to look like a year is irrelevant, and
-        # is_calendar_version itself only ever recognizes the three-part
-        # year.month.patch shape, never a two-part one, so there's no real
-        # ambiguity between the two functions to guard against here.
+        # Purely a shape check, like is_calendar_version and
+        # is_git_commit_version: whether the numbers look like a year is
+        # irrelevant, and is_calendar_version only recognises the three-part
+        # year.month.patch shape, never two parts, so the two functions can't
+        # be ambiguous here.
         assert semver.is_short_semver_version("2026.7")
 
     def test_rejects_leading_zeros(self):
@@ -206,11 +204,10 @@ class TestClassifyVersionSize:
         assert semver.classify_version_size("2.0.0", "1.9.9") == "large"
 
     def test_hue_underscore_build_suffix_compares_on_its_real_core(self):
-        # Real device, found live 2026-11-25: Signify/Hue's own OTA
-        # firmware-version string, e.g. "2.44.0_hBB3C188". Before the "_"
-        # was recognized as build metadata, neither side of this matched
-        # any shape at all, so this always fell back to "large" even for
-        # an ordinary minor bump.
+        # A real Signify and Hue OTA firmware-version string, such as
+        # "2.44.0_hBB3C188". Before "_" was recognised as build metadata,
+        # neither side matched any shape, so this always fell back to "large",
+        # even for an ordinary minor bump.
         assert semver.classify_version_size("2.44.0_hBB3C188", "2.46.0_h1A2B3C4") == "medium"
         assert semver.classify_version_size("2.44.0_hBB3C188", "2.44.1_h1A2B3C4") == "small"
 
@@ -227,24 +224,22 @@ class TestClassifyVersionSize:
         assert semver.classify_version_size("2026.7.1", "2026.8.0") == "medium"
 
     def test_calendar_zero_padded_month_same_month_is_small(self):
-        # Found live, 2026-07-27: fell through to "large" before the
-        # zero-padded month fix, since HA Core reports "2026.07.3", not
-        # "2026.7.3".
+        # Fell through to "large" before the zero-padded month fix, because HA
+        # Core reports "2026.07.3", not "2026.7.3".
         assert semver.classify_version_size("2026.07.3", "2026.07.4") == "small"
 
     def test_calendar_year_rollover_is_medium_not_large(self):
-        # A year rollover is just another month boundary in this scheme's
-        # own release cadence -- not a signal of more risk than any other
-        # monthly release, so this is deliberately capped at "medium", the
-        # same as any other month-to-month jump, never "large".
+        # A year rollover is just another month boundary in this release
+        # cadence and no riskier than other monthly releases, so it is capped
+        # at "medium" like any month-to-month jump, never "large".
         assert semver.classify_version_size("2026.12.3", "2027.1.0") == "medium"
 
     def test_calendar_downgrade_is_large(self):
         assert semver.classify_version_size("2026.8.0", "2026.7.1") == "large"
 
     def test_mixed_calendar_and_semver_is_large(self):
-        # Genuinely ambiguous rather than a jump we can meaningfully name --
-        # shouldn't normally happen for the same entity in practice.
+        # Genuinely ambiguous rather than a jump we can name; shouldn't
+        # normally happen for one entity.
         assert semver.classify_version_size("1.2.3", "2026.7.1") == "large"
         assert semver.classify_version_size("2026.7.1", "1.2.3") == "large"
 
@@ -264,9 +259,8 @@ class TestClassifyVersionSize:
         assert semver.classify_version_size("1.2.3", "4c6e21e") == "large"
 
     def test_short_semver_minor_change_is_medium(self):
-        # Found live, 2026-07-25: "18.0" -> "18.1" used to be "large" purely
-        # for not being strict three-part semver, despite being an ordered,
-        # clearly-tracked jump.
+        # "18.0" -> "18.1" used to be "large" only for not being strict
+        # three-part semver, although it is an ordered, clearly tracked jump.
         assert semver.classify_version_size("18.0", "18.1") == "medium"
 
     def test_short_semver_major_change_is_large(self):
@@ -283,10 +277,9 @@ class TestClassifyVersionSize:
         assert semver.classify_version_size("1.2.3", "18.0") == "large"
 
     def test_mixed_short_semver_and_full_semver_minor_change_is_medium(self):
-        # Found live, 2026-07-27: "0.36.2" -> "0.37" used to be "large" purely
-        # for not being *both* short or *both* full semver, even though the
-        # minor component's own change (36 -> 37) is perfectly ordinary and
-        # detectable once "0.37"'s missing patch is just treated as 0.
+        # "0.36.2" -> "0.37" used to be "large" only because the two weren't
+        # both short or both full semver, although the minor change (36 -> 37)
+        # is ordinary once the missing patch in "0.37" is treated as 0.
         assert semver.classify_version_size("0.36.2", "0.37") == "medium"
 
     def test_mixed_short_semver_and_full_semver_patch_only_change_is_small(self):
@@ -295,8 +288,8 @@ class TestClassifyVersionSize:
         assert semver.classify_version_size("1.2", "1.2.3") == "small"
 
     def test_extended_semver_hotfix_only_change_is_small(self):
-        # Found live, 2026-11-02: v0.5.8 -> v0.5.9.1 was "large" before the
-        # fourth component was recognized at all.
+        # v0.5.8 -> v0.5.9.1 was "large" before a fourth component was
+        # recognised.
         assert semver.classify_version_size("0.5.8", "0.5.9.1") == "small"
         assert semver.classify_version_size("0.5.9.1", "0.5.9.2") == "small"
 
@@ -337,8 +330,8 @@ class TestIsPrereleaseVersion:
             assert semver.is_prerelease_version(version), version
 
     def test_recognizes_a_real_hacs_repo_using_test(self):
-        # Found live, 2026-11-25, via a real community-votes vote:
-        # PalmManiac/battery-smartflow-ai's own 6.0.10-test8 -> 6.0.11.
+        # A real community-votes vote: PalmManiac/battery-smartflow-ai's
+        # 6.0.10-test8 -> 6.0.11.
         assert semver.is_prerelease_version("6.0.10-test8")
 
     def test_a_plain_version_is_not_a_prerelease(self):
@@ -363,15 +356,14 @@ class TestIsPrereleaseVersion:
 
 
 class TestNonStringVersionInput:
-    """Regression tests for HA-Update-Manager/ha-update-manager#1: a real
-    update.* entity can report installed_version/latest_version as a raw
-    int (some devices/add-ons expose a bare numeric firmware/build number
-    rather than a version string) -- previously an unhandled AttributeError
-    (str.strip() called directly on a non-str) inside coordinator.py's own
-    initial bulk scan (async_start), which took down the *entire*
-    integration's async_setup_entry, not just that one entity. Every
-    non-string input here must classify the same conservative way any other
-    unrecognized shape already does ("large"), never raise."""
+    """Regression tests for HA-Update-Manager/ha-update-manager#1: an update
+    entity can report installed_version or latest_version as a raw int (some
+    devices and add-ons expose a bare numeric firmware or build number).
+    That raised an unhandled AttributeError (str.strip() on a non-str) in
+    coordinator.py's initial bulk scan (async_start), which took down the
+    whole integration's async_setup_entry, not just that entity. Every
+    non-string input must classify the same conservative way as any other
+    unrecognised shape ("large") and never raise."""
 
     def test_classify_version_size_with_int_inputs(self):
         assert semver.classify_version_size(5, 6) == "large"
@@ -424,26 +416,24 @@ class TestIsNewPendingEpisode:
         assert semver.is_new_pending_episode("2.0.0", "2.0.1") is False
 
     def test_chained_patch_level_follow_ups_are_never_a_new_episode(self):
-        # Found by code review, 2026-12-16: an earlier version of this
-        # check compared the step against the stored max_size's own rank,
-        # which always came out true once that max_size was "small" (the
-        # bottom of the scale), reopening the original issue #17 problem
-        # for a chain of ordinary patches that never escalates past small.
+        # An earlier version compared the step with the stored max_size's rank,
+        # which was always true once max_size was "small" (the bottom of the
+        # scale), reopening #17 for a chain of ordinary patches that never
+        # escalates past small.
         assert semver.is_new_pending_episode("1.0.1", "1.0.2") is False
 
     def test_new_major_is_a_new_episode(self):
-        # issue #17 follow-up, found live 2026-12-08: 11.0.0 and 12.0.0 both
-        # classify as "large" against the same installed version, but
-        # 12.0.0 is a genuinely new release on top of 11.0.0, not a patch.
+        # #17 follow-up: 11.0.0 and 12.0.0 both classify as "large" against the
+        # same installed version, but 12.0.0 is a new release on top of 11.0.0,
+        # not a patch.
         assert semver.is_new_pending_episode("11.0.0", "12.0.0") is True
 
     def test_minor_bump_is_not_a_new_episode(self):
-        # issue #17 follow-up, found live 2026-12-15 (Versatile Thermostat
-        # 12.0.0 -> 12.1.0 -> 12.1.1): an ordinary medium step stacked on an
-        # already-large pending episode shouldn't restart the full large wait.
-        # coordinator.py's own separate "overall jump grew past the max
-        # already reached" check is what catches a genuine medium-sized
-        # escalation instead, not this function.
+        # #17 follow-up (Versatile Thermostat 12.0.0 -> 12.1.0 -> 12.1.1): an
+        # ordinary medium step on top of an already large pending episode
+        # shouldn't restart the full large wait. coordinator.py's separate
+        # "overall jump grew past the max already reached" check catches a real
+        # medium-sized escalation instead.
         assert semver.is_new_pending_episode("12.0.0", "12.1.0") is False
 
     def test_prerelease_target_is_always_a_new_episode(self):
