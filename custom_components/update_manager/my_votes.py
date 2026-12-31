@@ -76,10 +76,9 @@ class MyVotesManager:
         return entry["verdict"] if entry else None
 
     def stale_jump_keys(self, grace_period: timedelta) -> list[str]:
-        """Every remembered vote is_stale says may be checked against live
-        data. A snapshot copy, not a live view -- websocket_api.py's own
-        refresh-triggered reconciliation awaits between reading this and
-        forgetting some of them, which mutates self._votes."""
+        """Every remembered vote old enough to check against live data. A
+        copy, not a live view, since the caller forgets some of them after
+        an await."""
         return stale_jump_keys(self._votes, dt_util.utcnow(), grace_period)
 
     def is_stale(self, jump_key: str, grace_period: timedelta) -> bool:

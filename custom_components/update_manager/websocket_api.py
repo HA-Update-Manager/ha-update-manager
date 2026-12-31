@@ -371,24 +371,14 @@ async def _handle_refresh_community_verdicts(
 
 
 async def _async_reconcile_my_votes(hass: HomeAssistant, data: UpdateManagerData) -> None:
-    """Checks every locally remembered vote against live community-votes data
-    right now -- the panel's own manual refresh button is an explicit,
-    deliberate "tell me the truth now" action (direct user feedback,
-    2026-08-01: "ik zou dit alsnog in de refresh knop willen"). A vote still
-    within _STALE_VOTE_GRACE_PERIOD is left alone, same as in
-    _handle_verdict_for_version: its absence says nothing yet, since
-    community-votes' own Action might still be processing it and
-    raw.githubusercontent.com may serve a copy from before it for up to 5
-    minutes (cache-control: max-age=300), so forgetting it would offer the
-    vote again (#41). A per-jump_key fetch failure is skipped, not
-    treated as "confirmed gone" -- same reasoning as fetch_ok elsewhere in
-    this file (a transient network hiccup must never forget a real vote).
+    """Checks remembered votes against live community-votes data when the
+    panel's refresh button is pressed, and forgets the ones that are gone.
 
-    All jump_keys are fetched concurrently (found by review, 2026-08-01:
-    the previous one-at-a-time loop turned N remembered votes into N
-    sequential round-trips, each waiting for the last) -- independent
-    fetches with no shared state until the forgetting step below, so
-    there's nothing to serialize for."""
+    A vote younger than _STALE_VOTE_GRACE_PERIOD is skipped: the live file
+    may still be a cached copy from before it, so its absence proves
+    nothing yet (#41). A failed fetch is skipped too, so a network hiccup
+    never forgets a real vote. The fetches run concurrently since they
+    share no state."""
     username = data.github_auth_manager.linked_username
     if not username:
         return
@@ -402,11 +392,7 @@ async def _async_reconcile_my_votes(hass: HomeAssistant, data: UpdateManagerData
 
     jump_keys = data.my_votes_manager.stale_jump_keys(_STALE_VOTE_GRACE_PERIOD)
     results = await asyncio.gather(*(_fetch(jump_key) for jump_key in jump_keys))
-    # async_forget_many, not async_forget in a loop -- found by review,
-    # 2026-08-01: a per-key await here meant N genuinely-gone votes did N
-    # sequential full Store.async_save() writes for no reason (nothing
-    # reads self._votes in between them), even after the fetches above were
-    # already made concurrent.
+    # One save for all forgotten votes, not one per vote.
     stale_jump_keys = [jump_key for jump_key, live_vote in (r for r in results if r is not None) if live_vote is None]
     await data.my_votes_manager.async_forget_many(stale_jump_keys)
 
