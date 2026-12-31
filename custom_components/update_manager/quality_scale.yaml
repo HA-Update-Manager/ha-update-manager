@@ -9,7 +9,7 @@ rules:
       hass.services.has_service for idempotency. The panel itself still
       talks to this integration over its own websocket commands; these two
       exist so an automation can react to update_manager_announced without
-      the panel involved at all (2026-09-27).
+      the panel.
   appropriate-polling: done
   brands: done
   common-modules: done
@@ -18,7 +18,7 @@ rules:
     comment: >-
       No test file for config_flow.py. Needs pytest-homeassistant-custom-component,
       which doesn't build locally on this machine's Python (lru-dict build failure,
-      same blocker noted for previous-state-tracker) -- needs a different
+      same blocker noted for previous-state-tracker), so it needs a different
       environment or a newer local Python.
   config-flow: done
   dependency-transparency: done
@@ -32,10 +32,10 @@ rules:
   docs-triggers:
     status: done
     comment: >-
-      Stale: trigger.py/triggers.yaml added the three native triggers
-      (scheduled_auto_install/installed/install_failed) after this was last
-      written. The Wiki's "Automating Update Manager" page now documents
-      them under "Native automation triggers (beta)", 2026-11-04.
+      trigger.py and triggers.yaml provide three native triggers
+      (scheduled_auto_install, installed, install_failed). The Wiki's
+      "Automating Update Manager" page documents them under "Native
+      automation triggers (beta)".
   docs-conditions:
     status: exempt
     comment: No conditions exist.
@@ -56,12 +56,12 @@ rules:
   test-before-configure:
     status: exempt
     comment: >-
-      No external connection or credentials to validate during setup -- a
-      single-instance, local rule engine with no user-supplied fields at all.
+      No external connection or credentials to validate during setup: a
+      single-instance, local rule engine without user-supplied fields.
   test-before-setup:
     status: exempt
     comment: >-
-      iot_class: calculated -- async_setup_entry makes no device/cloud-API
+      iot_class: calculated. async_setup_entry makes no device or cloud API
       call that could transiently fail, only local Store reads via HA's own
       helpers/storage.Store. ConfigEntryNotReady exists to let HA retry a
       *transient* failure with backoff; a corrupted local JSON file would
@@ -83,19 +83,19 @@ rules:
   entity-unavailable:
     status: exempt
     comment: >-
-      iot_class is "calculated" -- both entities always reflect locally computed
-      state, there's no remote connection for them to become unavailable from.
+      iot_class is "calculated": both entities reflect locally computed
+      state, so there is no remote connection to become unavailable from.
   integration-owner: done
   log-when-unavailable:
     status: exempt
-    comment: Same reasoning as entity-unavailable -- no remote connection to log.
+    comment: Same reasoning as entity-unavailable, no remote connection to log.
   parallel-updates: done
   reauthentication-flow:
     status: exempt
     comment: >-
       This rule is about re-collecting a credential the config_flow itself
-      asked for at setup -- this integration's own config_flow asks for
-      nothing at all (data={}, see config_flow.py). The GitHub account link
+      asked for at setup, and this integration's config_flow asks for
+      nothing (data={}, see config_flow.py). The GitHub account link
       (github_auth.py) is a separate, optional, panel-only sub-feature with
       no bearing on whether the config entry itself is set up; see
       repair-issues below for how an expired/revoked link is now surfaced
@@ -103,10 +103,11 @@ rules:
   test-coverage:
     status: todo
     comment: >-
-      Only the HA-independent pure-logic modules (semver/staging/hacs_identity/
-      rollout/announcer/community_verdict_payload/vote_issue_body) have tests.
-      Everything touching hass (coordinator, config_flow, websocket_api,
-      __init__, entity platforms) has none -- same
+      Only the HA-independent pure-logic modules (such as semver, staging,
+      hacs_identity, rollout, announcer, community_verdict_payload and
+      vote_issue_body) have tests. Everything touching hass (coordinator,
+      config_flow, websocket_api, __init__, entity platforms) has none, with
+      the same
       pytest-homeassistant-custom-component local-build blocker as
       config-flow-test-coverage above.
 
@@ -114,8 +115,8 @@ rules:
   devices:
     status: exempt
     comment: >-
-      A system-wide rule engine with two domain-level entities -- no natural
-      per-device grouping exists to create devices for.
+      A system-wide rule engine with two domain-level entities, without a
+      natural per-device grouping to create devices for.
   diagnostics: done
   discovery-update-info:
     status: exempt
@@ -123,32 +124,28 @@ rules:
   discovery:
     status: exempt
     comment: >-
-      Nothing to discover -- this manages HA's own existing update. entities,
-      not a network device of its own.
+      Nothing to discover: this manages HA's existing update. entities, not a
+      network device of its own.
   docs-data-update: done
   docs-examples:
     status: done
     comment: >-
-      This rule's own real text (contributors.home-assistant.io, verified
-      2026-11-09) is written for a core integration's own page on
-      home-assistant.io, which a Marketplace-distributed custom integration like
-      this one never has at all -- "a handful" of YAML automation examples
-      somewhere discoverable, not necessarily that one specific place. The Wiki's
-      "Automating Update Manager" page (linked from the README) already
-      gives four: scheduled auto-install, something gets installed, an
-      install fails, and something needs a manual install -- the reasonable
-      equivalent for a project with no home-assistant.io page of its own.
-      A switch.turn_off/state-trigger example for the master pause switch
-      and summary sensor was removed from the README itself 2026-07-29 for
-      conciseness; easy to add back if ever wanted, both entities are plain,
-      automatable HA entities with nothing special about them.
+      This rule (contributors.home-assistant.io) is written for a core
+      integration's page on home-assistant.io, which a Marketplace-distributed
+      custom integration doesn't have; what it asks for is a handful of YAML
+      automation examples somewhere discoverable. The Wiki's "Automating
+      Update Manager" page (linked from the README) gives four: scheduled
+      auto-install, something gets installed, an install fails, and
+      something needs a manual install. A switch.turn_off and state-trigger
+      example for the master pause switch and summary sensor was removed from
+      the README for conciseness; both are plain, automatable HA entities.
   docs-known-limitations:
     status: done
-    comment: Moved from the README to the Wiki's own "Known limitations" page, 2026-11-04.
+    comment: Documented on the Wiki's "Known limitations" page.
   docs-supported-devices:
     status: exempt
     comment: >-
-      No physical devices involved -- covers whatever update. entities already
+      No physical devices involved: covers whatever update. entities already
       exist on the system (HACS/Marketplace, Core/Supervisor/OS, Zigbee firmware, add-ons).
   docs-supported-functions:
     status: done
@@ -158,7 +155,7 @@ rules:
       detail.
   docs-troubleshooting:
     status: done
-    comment: Moved from the README to the Wiki's own "Troubleshooting" page, 2026-11-04.
+    comment: Documented on the Wiki's "Troubleshooting" page.
   docs-use-cases: done
   dynamic-devices:
     status: exempt
@@ -181,16 +178,16 @@ rules:
     status: exempt
     comment: >-
       Nothing to reconfigure via config_flow (no fields at all). Settings live on
-      the panel's own Settings tab instead of a config_flow options step -- a
-      deliberate, if nonstandard, choice for this integration specifically.
+      the panel's Settings tab instead of a config_flow options step, a
+      deliberate, if nonstandard, choice for this integration.
   repair-issues:
     status: done
     comment: >-
       github_auth.py raises a github_link_expired issue the moment the GitHub
       link becomes unusable in a way only a fresh re-link can fix (the refresh
       token itself expired after 6 months unused, or GitHub explicitly
-      rejected the refresh, e.g. a revoked token) -- not for a plain network
-      exception on the refresh call, which is just as likely transient.
+      rejected the refresh, such as for a revoked token), but not for a plain
+      network exception on the refresh call, which is likely transient.
       Cleared automatically the moment a fresh device-flow link succeeds.
   stale-devices:
     status: exempt
@@ -200,8 +197,8 @@ rules:
   async-dependency:
     status: exempt
     comment: >-
-      No third-party PyPI dependency at all (requirements: []) -- all I/O goes
-      straight through Home Assistant's own async aiohttp client.
+      No third-party PyPI dependency (requirements: []); all I/O goes through
+      Home Assistant's async aiohttp client.
   inject-websession: done
   strict-typing:
     status: done
@@ -209,7 +206,5 @@ rules:
       py.typed marker added, plus a root mypy.ini (python_version matching
       HA's own real requirement, ignore_missing_imports since homeassistant
       itself can't be installed locally, see test-coverage above for the
-      same limitation). 36 real findings fixed 2026-11-09 (mostly genuine
-      Optional-handling gaps mypy caught for real, a couple of real
-      follow-through bugs from the same evening's own earlier work), `mypy
-      custom_components/update_manager/` now a clean run.
+      same limitation). `mypy custom_components/update_manager/` runs
+      clean.

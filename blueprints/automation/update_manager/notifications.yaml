@@ -44,10 +44,9 @@ blueprint:
         boolean: {}
 
 mode: queued
-# 30, not the default 10, found live, 2026-11-04: a real "Update all" batch
-# (14 entities, several sensor changes each) queued more runs than 10 could
-# hold, and a run dropped past that limit is gone for good, nothing later
-# ever catches up for it (see the "installed" trigger's own comment below
+# 30 rather than the default 10, because an "Update all" batch (14 entities,
+# several sensor changes each) queued more runs than 10 can hold, and a run
+# dropped past the limit is gone for good (see the "installed" trigger below
 # for why that matters more there than for the sensor-based triggers).
 max: 30
 
@@ -96,29 +95,16 @@ action:
           - condition: trigger
             id: pending_changed
           - "{{ notify_scheduled }}"
-          # Direct user feedback, 2026-11-08: every entity already pending
-          # before an HA restart got re-notified the instant it started
-          # back up. This automation (like every automation) only starts
-          # comparing trigger.from_state/to_state once it reloads, so the
-          # very first time this sensor's own state is set after that has
-          # no genuine "before" to diff against (trigger.from_state is
-          # none) -- before_ids below reads as empty regardless of what was
-          # already shown before the restart, and everything still pending
-          # looks brand new. Skipped outright rather than notified on a
-          # from_state this automation never actually saw happen.
+          # After an HA restart, the first state this sensor gets has no
+          # "before" to compare with (trigger.from_state is none), so
+          # before_ids would be empty and every pending entity would be
+          # notified again. Skipped instead.
           - "{{ trigger.from_state is not none }}"
-          # Direct user feedback, 2026-12-21: reloading Update Manager
-          # itself (not a full HA restart) re-notified every pending entity
-          # too, even with nothing actually changed. Unlike the restart
-          # case above, trigger.from_state there is never none: the sensor
-          # genuinely passes through "unavailable" while its platform
-          # reloads, a real (if short-lived) state with no entities
-          # attribute of its own, so before_ids reads as empty the same way
-          # and everything pending looks brand new again once the reload
-          # finishes and the real state comes back. Both sides of that
-          # unavailable blip are skipped outright -- the sensor going
-          # unavailable is never itself a real content change worth
-          # diffing, in either direction.
+          # Reloading Update Manager (not a full restart) briefly makes the
+          # sensor "unavailable", a state without an entities attribute, so
+          # before_ids would be empty again once the real state returns.
+          # Both sides of that blip are skipped, because going unavailable
+          # is never a real content change.
           - "{{ trigger.from_state.state not in ['unavailable', 'unknown'] }}"
           - "{{ trigger.to_state is not none and trigger.to_state.state not in ['unavailable', 'unknown'] }}"
         sequence:
@@ -138,14 +124,11 @@ action:
           - repeat:
               for_each: "{{ after }}"
               sequence:
-                # entity_id + to_version + execute_at, found live 2026-12-21: this
-                # used to loop over `after` as a whole, so *any* change to this
-                # sensor (an unrelated sibling getting installed, say) re-sent
-                # every other still-scheduled entity's own notification right
-                # along with it, even though nothing about that one had actually
-                # changed since it was last shown. Diffed per entry below instead
-                # of resent wholesale, same fix already applied to the
-                # failed_changed/needs_manual_action branches further down.
+                # Keyed on entity_id + to_version + execute_at and diffed per
+                # entry, so a change to one entity (such as a sibling getting
+                # installed) doesn't resend every other scheduled entity's
+                # notification. The failed_changed and needs_manual_action
+                # branches below do the same.
                 - if: >-
                     {{ before
                        | selectattr('entity_id', 'eq', repeat.item.entity_id)
@@ -240,13 +223,9 @@ action:
           - variables:
               before: "{{ trigger.from_state.attributes.entities | default([]) }}"
               before_ids: "{{ before | map(attribute='entity_id') | list }}"
-              # entity_id + to_version + reason, found live 2026-11-09: the
-              # repeat below used to loop over `after` as a whole, so *any*
-              # change to this sensor (one entity's own failure resolving,
-              # say) re-sent every other still-failed entity's own
-              # notification right along with it, even though nothing about
-              # that one had actually changed since it was last shown.
-              # Diffed per entry below instead of resent wholesale.
+              # Keyed on entity_id + to_version + reason and diffed per entry,
+              # so a change to one entity (such as one failure resolving)
+              # doesn't resend every other failed entity's notification.
               after: "{{ trigger.to_state.attributes.entities | default([]) }}"
               after_ids: "{{ after | map(attribute='entity_id') | list }}"
           - repeat:
@@ -298,10 +277,9 @@ action:
           - condition: trigger
             id: needs_manual_action
           - "{{ notify_manual_action }}"
-          # Same restart-burst reasoning as the pending branch above --
-          # confirmed live, 2026-11-08: every entity already "ready, but
-          # won't auto-install" before a restart got re-notified for it,
-          # all at once, the instant HA started back up.
+          # Same restart reasoning as the pending branch above: otherwise
+          # every entity that is ready but won't auto-install is notified
+          # again right after a restart.
           - "{{ trigger.from_state is not none }}"
           # Same restart-burst and reload-unavailable-blip reasoning as the
           # pending branch above.
@@ -311,14 +289,10 @@ action:
           - variables:
               before: "{{ trigger.from_state.attributes.entities | default([]) }}"
               before_ids: "{{ before | map(attribute='entity_id') | list }}"
-              # entity_id + installed_version + latest_version, found live
-              # 2026-11-09: the repeat below used to loop over `after` as a
-              # whole, so *any* change to this sensor -- another, unrelated
-              # queued sibling finishing, say -- re-sent every other still-
-              # ready-but-manual entity's own notification right along with
-              # it, even though nothing about that one had actually changed
-              # since it was last shown. Diffed per entry below instead of
-              # resent wholesale.
+              # Keyed on entity_id + installed_version + latest_version and
+              # diffed per entry, so a change to one entity (such as a queued
+              # sibling finishing) doesn't resend every other manual entity's
+              # notification.
               after: "{{ trigger.to_state.attributes.entities | default([]) }}"
               after_ids: "{{ after | map(attribute='entity_id') | list }}"
           - repeat:
@@ -414,10 +388,9 @@ action:
                           group: update_manager_stuck
                           channel: "Update Manager"
                           notification_icon: "mdi:update"
-                          # A plain, distinct color, not tied to any particular
-                          # verified HA design token (unlike the other three
-                          # above) -- just needs to read as its own, fourth
-                          # category at a glance.
+                          # A plain, distinct colour, not an HA design token
+                          # like the other three above; it only needs to read
+                          # as a fourth category at a glance.
                           color: "#6a1b9a"
                           importance: low
                           push:
