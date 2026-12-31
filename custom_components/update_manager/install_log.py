@@ -1,13 +1,8 @@
-"""Persists a history of completed updates -- entity, old version, new
-version, when, and release notes -- so the panel has something to show
-under its "History" tab. This is genuinely new data only
-Update Manager creates, unlike coordinator.py's ready/waiting/blocked status
-(a live recomputation of HA's own update-entity state, never stored), so
-unlike that one this does need real persistent storage. No entity: a
-growing, unbounded history list doesn't belong in an entity's state/attribute
-footprint, and the intended reader is the panel's own websocket_api call,
-not the state machine.
-"""
+"""Persists a history of completed updates (entity, old and new version,
+when, release notes) for the panel's History tab. Unlike the coordinator's
+live status this is data only Update Manager creates, so it needs real
+storage. Not an entity, because an ever-growing list doesn't belong in state
+attributes."""
 from __future__ import annotations
 
 import logging
@@ -30,43 +25,24 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}_install_log"
 
-# Keeps the store from growing forever on an instance with a lot of update
-# churn -- generous enough that the future panel will have plenty of history
-# to show without needing to worry about pruning itself.
+# Keeps the store from growing forever on a busy instance, with plenty of
+# history left.
 MAX_ENTRIES = 1000
 
-# Absolute backstop on the store's own serialized size, on top of the
-# release-notes retention policy (install_log_retention.py) that normally
-# keeps this file well under 2 MB even on a busy instance -- see that
-# module's own DEGRADED_POLICIES for what happens if this is ever reached.
+# Absolute size backstop on top of install_log_retention.py's policy, which
+# normally keeps the file well under 2 MB (see its DEGRADED_POLICIES).
 _MAX_STORE_BYTES = 8 * 1024 * 1024
 
 
 async def _async_release_notes(hass: HomeAssistant, entity_id: str, to_version: str) -> dict[str, Any] | None:
-    """Best-effort: the same full release notes the live dialog and the
-    get_release_notes service action already show, not just the native
-    update entity's own async_release_notes() in isolation. Confirmed
-    live, 2026-11-27: a HACS integration with no native release-notes
-    support of its own (arjenhiemstra/ithowifi) showed full notes on the
-    Updates tab (services.py's own full native/GitHub-compiled/zigbee-OTA
-    fallback chain) but nothing at all once logged here to History, back
-    when this only ever tried the bare native call, with none of that
-    fallback. Routed through the exact same pipeline the get_release_notes
-    service itself uses (UpdateManagerData.get_release_notes, set once by
-    services.py's own async_setup_services), same reasoning
-    ai_safety_check.py already uses this for -- not hass.services.
-    async_call, which would make this routine, internal History logging
-    look like outside use of a service that's actually deprecated, see
-    services.py's own module docstring and runtime_data.py's own matching
-    field comment.
+    """Best effort: the same full release notes the dialog and
+    get_release_notes show, through the same pipeline (native,
+    GitHub-compiled, Zigbee OTA), rather than the bare native call that
+    missed many integrations. Calls the pipeline directly rather than the
+    deprecated service.
 
-    Returns the full response dict (notes/owner/repo), not just notes, so
-    a caller can apply the same GitHub-vs-native persist decision
-    async_log_install's own prefetch-cache-hit path already applies --
-    found by /simplify's own altitude review: this retroactive-install
-    path (this cache is always empty right after a restart, so this is
-    the common path then, not a rare corner case) used to always persist
-    full text regardless of source, reverting that decision silently."""
+    Returns the whole response (notes, owner, repo), so the caller can make
+    the same GitHub-versus-native storage decision as the prefetch path."""
     # Deferred, not a top-level import: runtime_data.py itself imports
     # InstallLog from this very module, so a module-level import back
     # from here would be a genuine circular import (runtime_data ->
@@ -100,20 +76,11 @@ class InstallLog:
         return self._entries
 
     def entity_ids_installed_since(self, cutoff: Any) -> set[str]:
-        """Every entity_id with at least one logged install at or after
-        cutoff (a real datetime, same tz-aware shape dt_util.utcnow()
-        returns). Read by websocket_api.py's own manual-refresh handler to
-        scope coordinator.py's own firmware-version submission retry to
-        genuinely recent installs only, direct user feedback, 2026-11-25:
-        a real refresh click submitted three unrelated devices at once,
-        each one installed weeks earlier, simply because nothing had ever
-        checked them before, the exact "every pre-existing device
-        submits at once" risk this feature was always meant to stay away
-        from (see coordinator.py's own _async_refresh_firmware_version_
-        display docstring), just reached a different way than the one
-        already guarded against. A malformed/missing installed_at on an
-        old entry (logged before that field existed) is simply excluded,
-        not an error."""
+        """Every entity_id with a logged install at or after cutoff
+        (tz-aware, like dt_util.utcnow()). The refresh handler uses it so
+        firmware-version submissions only cover recent installs, not every
+        old device at once. Entries without a valid installed_at are
+        skipped."""
         result = set()
         for entry in self._entries:
             installed_at = dt_util.parse_datetime(entry.get("installed_at", ""))
@@ -142,54 +109,26 @@ class InstallLog:
         to_version_display: str | None = None,
         prefetched_release_notes: dict[str, Any] | None = None,
     ) -> None:
-        # "auto_installed" kept as its own bool key too (derived, not a
-        # second independent input) -- existing readers (sensor.py,
-        # diagnostics.py, the panel, the EVENT_INSTALLED event) already
-        # depend on it, and backup_used's own gate right below needs a
-        # plain bool anyway. install_method is the new, more specific
-        # source of truth callers pass in -- see __init__.py's own
-        # _on_install for how "auto"/"manual"/"external" gets decided.
+        # "auto_installed" stays as a derived bool because sensors,
+        # diagnostics, the panel and EVENT_INSTALLED read it. install_method is
+        # the source of truth (see __init__.py's _on_install).
         auto_installed = install_method == "auto"
-        # prefetched_release_notes: whatever release_notes_cache.py's own
-        # `pending` slot already held for this exact (from_version,
-        # to_version) jump, captured synchronously by __init__.py's own
-        # _on_install at the moment this install was first detected -- see
-        # that function's own comment for why it must be read there, not
-        # here (by the time this runs, as its own scheduled task, the
-        # pending slot may already be gone). None (a cache miss: the
-        # background prefetch hadn't finished yet, or this install was
-        # detected retroactively after a restart, when this cache is
-        # always empty) falls back to the exact same fetch this always
-        # used to do, fetching the same owner/repo/notes shape so the
-        # decision right below applies identically either way.
+        # prefetched_release_notes: what release_notes_cache.py's `pending`
+        # slot held for this jump, captured by _on_install at detection time
+        # because the slot may be gone by now. None (prefetch not finished, or
+        # detected after a restart) falls back to a fresh fetch with the same
+        # shape.
         release_notes_result = prefetched_release_notes
         if release_notes_result is None:
             release_notes_result = await _async_release_notes(self._hass, entity_id, to_version)
-        # A GitHub-sourced result (owner/repo both set) is never persisted
-        # as release_notes at all -- release_url alone is always enough to
-        # re-fetch it later (see async_fetch_github_release_notes, called
-        # on demand instead), so it only joins the in-memory `history`
-        # floor here, for an instant re-open of one of this entity's most
-        # recent installs without either a disk write or a second live
-        # fetch. A native-sourced result (GitHub had nothing) is persisted
-        # as release_notes exactly like a fresh fetch would have been --
-        # there's nowhere else to recover that text from later.
+        # A GitHub-sourced result isn't stored, because release_url is enough
+        # to fetch it again; it only joins the in-memory `history` floor for a
+        # quick reopen. A native result is stored, since it can't be recovered
+        # later.
         if release_notes_result is not None and release_notes_result.get("owner") and release_notes_result.get("repo"):
-            # Stored keyed by whichever version a reopen will actually ask
-            # for, not always the raw from_version/to_version this result
-            # itself came tagged with -- found by code review, 2026-12-17:
-            # a known add-on's own History reopen (update-manager-panel.js's
-            # own _fetchGithubReleaseNotesFallback call) sends
-            # from_version_display/to_version_display when they exist
-            # (same fallback idiom as entry.from_version_display ||
-            # entry.from_version below), which get_from_history's own
-            # _matches then compared against this entry's raw versions --
-            # never equal for exactly the add-ons (Scrypted and friends)
-            # whose display strips a Docker-image-tag suffix the real tag
-            # never had, so the "instant reopen" floor silently missed
-            # every single time for those. `or` falls back to the plain
-            # version when no display override exists (every non-add-on
-            # entity), identical either way.
+            # Keyed by the versions a reopen will ask for: the display versions
+            # when they exist (add-ons whose Docker tag suffix is stripped),
+            # otherwise the raw ones.
             self._release_notes_cache.add_to_history(
                 entity_id,
                 {
@@ -211,70 +150,36 @@ class InstallLog:
                 "release_notes": release_notes,
                 "auto_installed": auto_installed,
                 "install_method": install_method,
-                # True for an auto-install, or a manual one this project's
-                # own panel genuinely dispatched itself (dispatched_via_panel,
-                # __init__.py's own rollout_manager.was_manually_requested
-                # check): install_manager.py's own _async_execute, and
-                # websocket_api.py's own _handle_install (our panel's
-                # Install/Update all button, confirmed doing the identical
-                # check since 2026-11-18) both unconditionally set
-                # `backup: True` on the dispatched update.install call
-                # whenever the entity's supported_features includes
-                # UpdateEntityFeature.BACKUP, no other condition, so for
-                # either of those this is a sure fact, not a guess.
-                # Found live, 2026-11-25: install_method alone couldn't
-                # distinguish that case from the OTHER thing "manual" also
-                # covers, a recent context.user_id this project didn't
-                # itself dispatch, most plausibly HA's own native install
-                # dialog (its own separate backup checkbox, entirely
-                # invisible to us), so a real, panel-dispatched "Update
-                # all" batch silently showed nothing here at all, the exact
-                # same "hide the fact entirely rather than show an
-                # unreliable guess" treatment auto_install_reason below
-                # still correctly gets for a case that's genuinely unknown.
-                # Direct user feedback, 2026-08-01: nowhere did the panel
-                # actually show whether that backup succeeded
-                # (following up on an earlier request to verify this
-                # actually happens at all) -- this is what makes that
-                # already-verified behaviour visible per install, not just
-                # true in the code.
+                # True for an auto-install, or a manual install dispatched by
+                # our own panel: both always pass `backup: True` when the
+                # entity supports UpdateEntityFeature.BACKUP, so it is a fact.
+                # A manual install from HA's own dialog has its own backup
+                # checkbox we can't see, so it stays None, like an unknown
+                # auto_install_reason.
                 "backup_used": (
                     bool(supported_features & UpdateEntityFeature.BACKUP)
                     if auto_installed or dispatched_via_panel
                     else None
                 ),
-                # None on a manual install, or on any entry logged before
-                # this field existed at all -- the panel hides these facts
-                # entirely rather than showing "unknown" when they're None,
-                # added alongside CONF_TRUSTED_VOTERS/effective_auto_install_state.
+                # None for a manual install or an older entry; the panel then
+                # hides these facts instead of showing "unknown".
                 "auto_install_reason": auto_install_reason,
                 "trusted_voter_usernames": trusted_voter_usernames or [],
                 "announced_at": announced_at,
                 "available_since": available_since,
-                # The exact to_version's own first-seen date, for the panel
-                # History dialog's "Update available" row -- deliberately
-                # not always the same as available_since just above (that's
-                # the wait-period anchor, which a patch-level follow-up can
-                # leave pointing at an older, superseded version, issue #17
-                # follow-up, found live 2026-12-08). See coordinator.py's
-                # own AvailableSince docstring.
+                # The first-seen date of this exact to_version, for the History
+                # dialog's "Update available" row. It can differ from
+                # available_since, the wait anchor, which a follow-up release
+                # can leave on an older version (#17).
                 "version_available_since": version_available_since,
-                # Whatever was already known at the moment of logging, from
-                # coordinator.cache's own installed_version_real/
-                # latest_version_real -- see __init__.py's own
-                # _async_log_install. May still be None here even when the
-                # real strings become known later; async_backfill_real_versions
-                # below is what catches up an already-logged entry at that
-                # point, direct user feedback, 2026-11-24 ("als we de
-                # versies weten moeten we ze kunnen laten zien").
+                # What was known at logging time (coordinator.cache's
+                # installed_version_real and latest_version_real). May still be
+                # None; async_backfill_real_versions fills it in later.
                 "from_version_real": from_version_real,
                 "to_version_real": to_version_real,
-                # Deterministic, computed once at logging time, unlike
-                # from_version_real/to_version_real above -- a known add-on's
-                # own Docker-image-tag suffix (addon_upstream_repos.py's own
-                # table) is never going to "become known later" the way a
-                # crowd-sourced firmware version can, so this needs no
-                # backfill-style catch-up method of its own.
+                # Computed once: an add-on's Docker tag suffix
+                # (addon_upstream_repos.py) is known up front, so no backfill
+                # is needed.
                 "from_version_display": from_version_display,
                 "to_version_display": to_version_display,
             }
@@ -287,34 +192,17 @@ class InstallLog:
         await self._store.async_save(self._entries)
 
     async def async_backfill_real_versions(self, firmware_version_manager: FirmwareVersionManager | None) -> None:
-        """Fills in from_version_real/to_version_real for every already-
-        logged entry still missing one or both, now that the shared table
-        (or the device's own current sw_version) might know a real string
-        that wasn't available yet at the time this entry was first logged
-        -- direct user feedback, 2026-11-24: "als we de versies weten
-        moeten we ze kunnen laten zien". Triggered by the panel's own
-        manual refresh button (see websocket_api.py), not run
-        automatically on every tick: a full sweep (up to MAX_ENTRIES) isn't
-        worth paying on every coordinator cycle for data that, once
-        learned, essentially never changes again.
+        """Fills in from_version_real and to_version_real for logged entries
+        still missing them, now that the shared table might know them. Runs
+        from the panel's refresh button, not every tick, because the values
+        rarely change once learned.
 
-        Uses backfill_real_versions_for_entry, not real_versions_for_entity
-        -- the latter trusts a live sw_version read as describing whatever
-        raw version it's handed, which only holds for the entity's own
-        *current* state, never a past entry's from_version (the device has
-        since moved past it, by definition) and not even every entry's
-        to_version (not once a later install has superseded it too).
+        Uses backfill_real_versions_for_entry, because a live sw_version
+        only describes the device's current version, never a past entry.
 
-        An entry whose own from_version_real/to_version_real are already
-        both set is normally left alone (nothing left to learn) -- except
-        when they're identical despite from_version != to_version, a sign
-        this entry was filled in before firmware_version_discovery.py's own
-        same-jump-duplicate guard existed (found live, 2026-11-24: entries
-        logged that way can never self-correct otherwise, since they look
-        exactly as "already complete" as a genuinely correct one). Cleared
-        first, then re-derived the normal way below -- which may restore
-        one side, both, or neither, depending on what's actually known now,
-        never just re-applies the same stale guess."""
+        Complete entries are left alone, unless both real versions are
+        identical while the raw ones differ, a stale guess from before the
+        duplicate guard; those are cleared and derived again."""
         if firmware_version_manager is None:
             return
         changed = False
@@ -349,21 +237,9 @@ class InstallLog:
             await self._store.async_save(self._entries)
 
     async def async_backfill_addon_display(self) -> None:
-        """Catches up an already-logged entry for a known add-on (see
-        addon_upstream_repos.py) whose own release_url/from_version_display/
-        to_version_display weren't resolved yet at the time it was first
-        logged -- either because the entry predates addon_upstream_repos.py
-        entirely, or because the install itself raced ahead of a Home
-        Assistant restart that would have picked up a newer entry in its own
-        table (confirmed live, 2026-12-09: Scrypted's own entry stayed
-        unresolved despite a restart, traced back to addon_upstream_repo's
-        own slug lookup matching the bare config slug instead of the real,
-        repository-prefixed one -- fixed there, but this entry was already
-        frozen with the broken result by then).
-
-        Registry-only, no network involved (device_for_entity's own
-        reasoning), so always safe to redo for every entry each time this
-        runs, not just once -- a device registry lookup is cheap."""
+        """Fills in release_url and the display versions for a known add-on
+        (see addon_upstream_repos.py) on entries logged before they could be
+        resolved. Registry lookups only, so it is cheap to redo every run."""
         changed = False
         for entry in self._entries:
             entity_id = entry.get("entity_id")
@@ -390,14 +266,10 @@ class InstallLog:
             await self._store.async_save(self._entries)
 
     def async_rename_entity(self, old_entity_id: str, new_entity_id: str) -> None:
-        """Relabels every existing entry's entity_id after a live HA entity
-        registry rename, so this entity's history doesn't silently split in
-        two -- see __init__.py's own EVENT_ENTITY_REGISTRY_UPDATED listener.
-        Deliberately synchronous, called directly from that listener's own
-        @callback instead of scheduled as a separate task -- see
-        staging_skip.py's own async_rename_entity docstring (issue #28,
-        2026-12-20) for the exact window this closes. The actual save is
-        still deferred below, as a background task rather than awaited."""
+        """Moves every entry to the new entity_id after a registry rename,
+        so the history doesn't split, synchronously from the listener (see
+        staging_skip.py's async_rename_entity, #28). The save runs as a
+        background task."""
         changed = False
         for entry in self._entries:
             if entry.get("entity_id") == old_entity_id:
