@@ -44,16 +44,9 @@ _LOGGER = logging.getLogger(__name__)
 # instant one), not a consequential action worth an escalating retry policy.
 _RETRY_COOLDOWN = timedelta(minutes=5)
 
-# A successful, non-degraded cached result still gets re-fetched once it's
-# older than this -- direct user feedback, 2026-12-27: the compiled notes
-# now embed each release's own GitHub download count (issue #37), which
-# keeps climbing for as long as that release exists, unlike the notes text
-# itself (which is what this cache was originally built to never have to
-# re-check). A whole day, not something tighter: the notes/date half of
-# this result is genuinely immutable, so this exists only to keep the
-# download count roughly current, not to track it in anything close to
-# real time -- still far gentler on GitHub's rate limit than refetching on
-# every recompute just to see whether a slow-moving number moved at all.
+# A good cached result is still refetched after a day, so the download
+# count in the notes stays roughly current without hitting GitHub's rate
+# limit on every recompute.
 _DOWNLOAD_COUNT_REFRESH = timedelta(days=1)
 
 # Same "stay gentle on a large instance" reasoning as coordinator.py's own
@@ -127,15 +120,9 @@ class ReleaseNotesPrefetcher:
                 self._cache.evict_pending(entity_id)
                 self._retry_not_before.pop(entity_id, None)
         now = dt_util.utcnow()
-        # A linked GitHub account is what the download count is gated on
-        # in the first place (websocket_api.py's own _release_meta_line,
-        # issue #37) -- direct user feedback, 2026-12-27: an unlinked
-        # instance never shows that number at all, so there's nothing for
-        # this extra staleness-driven refetch to keep current for it
-        # either, and it would only spend that instance's much tighter
-        # unauthenticated GitHub rate limit (60/hour, shared with every
-        # other GitHub call this integration makes) refreshing a number
-        # nobody sees.
+        # Download counts are only shown with a linked GitHub account, so
+        # an unlinked instance skips the refresh and saves its much smaller
+        # rate limit.
         data = get_data(self.hass)
         linked = data is not None and data.github_auth_manager.is_linked
         stagger_index = 0
@@ -152,9 +139,7 @@ class ReleaseNotesPrefetcher:
             # complete answer, with nothing left to ever retry it. A
             # non-degraded hit still skips entirely, same as before this
             # existed -- unless it's also gone stale (_is_stale, see
-            # _DOWNLOAD_COUNT_REFRESH's own comment) on a linked instance:
-            # a perfectly good result can still be worth refreshing
-            # anyway, just far less urgently than a degraded one.
+            # _DOWNLOAD_COUNT_REFRESH) on a linked instance.
             stale = linked and self._is_stale(pending_result, now) if pending_result is not None else False
             if pending_result is not None and not pending_result.get("degraded") and not stale:
                 continue

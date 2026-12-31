@@ -220,17 +220,8 @@ def compile_release_range(
 
 
 def _release_date_line(published_at: str | None) -> str:
-    """Same "<br><small>{date}</small>" treatment as websocket_api.py's own
-    identically-named helper (issue #37) -- not imported from there since
-    that one calls dt_util.as_local, requiring a running hass this module's
-    own docstring deliberately has none of. A plain UTC date instead of a
-    localized one: a release's own calendar date almost never shifts across
-    a timezone this small a difference could matter for, and there's no
-    hass instance here to ask what the right local timezone even is. <br>
-    (not a blank line before <small>) keeps the date inside the same
-    heading element as the version itself -- a real paragraph break here
-    left visible whitespace between them, direct user feedback once seen
-    live."""
+    """Date line for compile_release_range, in UTC since there is no hass
+    here to ask for the local timezone."""
     if not published_at:
         return ""
     try:
@@ -247,15 +238,12 @@ _MONTHS = (
 
 
 def release_meta_sentence(released_on: date | None, downloads: int | None) -> str:
-    """One running sentence combining a release's date and download count,
-    e.g. "Released on 7 December 2026 and downloaded 1,234 times." -- direct
-    user feedback: the earlier "07-12-2026  ↓ 1234" read as two loose
-    fragments. Always English, also direct user feedback. Either half is
-    dropped when its data is missing, the whole sentence ("") when both
-    are. A count of 0 counts as missing: a release with no assets at all
-    sums to 0 too, and "downloaded 0 times" would misstate it (same rule as
-    the panel's own _applyReleaseNotesDownloads). Month spelled out by hand rather than strftime("%B"), which follows
-    the host's own locale and could come out in another language."""
+    """One English sentence with a release's date and download count, for
+    example "Released on 7 December 2026 and downloaded 1,234 times."
+
+    Either half is left out when unknown, and a count of 0 counts as
+    unknown. Months are spelled out by hand because strftime("%B") follows
+    the host locale."""
     date_text = f"{released_on.day} {_MONTHS[released_on.month - 1]} {released_on.year}" if released_on else None
     count_text = None
     if downloads:
@@ -270,26 +258,14 @@ def release_meta_sentence(released_on: date | None, downloads: int | None) -> st
 
 
 def release_download_count(release: dict[str, Any], repo: str) -> int | None:
-    """The download count of the one asset HACS itself would install from
-    this release, or None when that asset can't be told apart -- direct user
-    feedback on issue #37, 2026-12-30: summing every asset showed 7,412,658
-    downloads for clock-weather-card v3.2.2, whose release ships its card
-    (45,742 downloads, the real figure) plus 168 SVG icons that are each
-    fetched about as often. HACS reports one asset's count too (repositories/
-    base.py's _find_target_asset, plugin.py's update_filenames): the
-    hacs.json "filename", else for a card "{repo}.js"/"-bundle.js"/".umd.js".
+    """The download count of the asset HACS installs from this release, or
+    None when that asset can't be told apart.
 
-    Mirrors that without fetching hacs.json (a separate request per release,
-    and the whole point of this line is to reuse what's already fetched):
-    1. a card's own conventional file name, as above, "lovelace-" prefix
-       stripped the way HACS does;
-    2. else the one .zip asset, if there's exactly one (an integration's
-       zip_release).
-    Anything else gives None: no figure at all beats a misleading one. Not
-    even a release's only asset is used as-is: ViewAssist_Companion_App's
-    single asset is an Android .apk HACS never installs, and HACS itself
-    shows no count for it either. A hacs.json "filename" that matches none of these
-    therefore shows nothing, by design."""
+    Summing every asset overcounts: a card release that also ships icons
+    counts every icon fetch. This mirrors HACS's own choice without
+    fetching hacs.json: the card's conventional file name ("lovelace-"
+    stripped), else a single .zip asset. Anything else gives None, because
+    no figure beats a wrong one."""
     assets = [a for a in (release.get("assets") or []) if isinstance(a, dict) and a.get("name")]
     if not assets:
         return None

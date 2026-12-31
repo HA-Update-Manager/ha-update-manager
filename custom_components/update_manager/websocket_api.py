@@ -653,11 +653,8 @@ async def _async_single_release_result(
     the genuinely correct one depends on whether from_version was ever given at all, something this
     narrower helper has no reason to know about.
 
-    access_token only ever decides whether a download count is computed at
-    all (release_download_count, direct user feedback, 2026-12-27) -- not
-    whether this whole fetch happens, see async_fetch_github_release_notes's
-    own "nice-to-have enrichment" comment for why an unlinked instance still
-    gets everything else here."""
+    access_token only decides whether a download count is added, not
+    whether the release is fetched."""
     downloads = release_download_count(release, repo) if access_token else None
     notes = await _async_blog_aware_section(
         hass, owner, repo, release.get("tag_name", tag), release.get("body"), release.get("published_at"), downloads
@@ -739,74 +736,13 @@ async def _async_ensure_releases_present(
 
 
 def _release_meta_line(published_at: str | None, downloads: int | None) -> str:
-    """"<div><font color="gray" size="1">...</font></div>" as its own block,
-    placed right after the "## {tag_name}" heading (the heading itself stays
-    unchanged) -- issue #37. It sat before the heading for a while, which the
-    changelog trim then cut off, see _async_blog_aware_section.
+    """The small grey date and download line placed under a version
+    heading (#37), or "" when neither is known.
 
-    A <div>, not a plain paragraph (a blank line in the markdown, or
-    none -- an ATX heading always ends its own line regardless, so both
-    produce the same two separate blocks): a <div> carries no default top
-    margin of its own in every browser's own UA stylesheet, unlike <p>, so
-    there's nothing of this div's own to collapse against an adjacent
-    heading's own margin -- the closest this can get to "no gap" while still
-    being a separate block. Nesting it *inside* the heading via <br> instead,
-    tried first, removed the gap completely but made it inherit the
-    heading's own bold weight and large size, with no non-CSS way to undo
-    either -- confirmed live, 2026-12-27/28. Placed before the heading
-    instead of after, tried next: this only has a chance of helping the gap
-    above the meta line itself (if ha-markdown's own container resets a
-    first child's own top margin, unconfirmed), not the gap between the meta
-    line and the heading, nor the heading's own normal gap to the body below
-    it -- confirmed live, 2026-12-28, that a plain gap-after-heading
-    placement didn't reduce anything, gap stayed on both sides of the meta
-    line regardless of tag. Neither position can zero every gap while also
-    keeping the text itself small and non-bold -- this is the ceiling for
-    the markdown itself. The panel tightens the heading's own gap above
-    this line from its side instead (_tightenReleaseMetaSpacing), so keep
-    this exact <div><font color="gray" size="1"> shape: that rule matches
-    on it.
-
-    The text itself is one running sentence (release_meta_sentence, e.g.
-    "Released on 7 December 2026 and downloaded 1,234 times.") rather than
-    the earlier "07-12-2026  ↓ 1234" pair of fragments -- direct user
-    feedback. Writing it out also sidesteps the icon problem entirely: an
-    <ha-svg-icon> rendered oversized here (fixed default size, no style
-    attribute survives the sanitizer, confirmed live 2026-12-27) and a
-    colorful emoji clashed with the muted grey.
-
-    <font size="1">, not <small>: kept even now that this line is its own
-    block rather than nested inside the heading (where <small>'s own
-    *relative* "smaller" shrink, ~80% of its parent, was the actual problem
-    -- 80% of a heading-sized parent is still large), simply to not
-    reintroduce a second font-sizing mechanism for no reason; the legacy
-    HTML font `size` attribute (1-7, 3 is a document's own normal/default).
-    size 1 (~10px, x-small) is the smallest this attribute goes, and with
-    no style attribute surviving the sanitizer, the smallest this line can
-    get at all -- direct user feedback, 2026-12-30, asked for exactly that
-    (it used to be size 2, ~13px, matching the old Marketplace pill).
-
-    <font color="gray"> is the one exception to "no style/class attribute
-    survives" -- confirmed against the `xss` library's own default.js that
-    `font` is still whitelisted with a literal, non-CSS `color` attribute,
-    direct user feedback once asked whether color was really impossible. A
-    literal "gray" instead of var(--secondary-text-color): the HTML color
-    attribute predates CSS custom properties and can't resolve one, but a
-    plain mid-gray reads fine against both HA's light and dark themes.
-
-    downloads is only ever computed by a caller that itself decided to
-    (release_download_count, gated on a linked GitHub account -- direct
-    user feedback, 2026-12-27: an unlinked instance keeps today's own
-    Marketplace-sourced pill above the notes instead, so this per-version
-    figure would otherwise just be a second, less precise copy of the
-    exact same number for whichever version happens to be the latest).
-    None here is indistinguishable from "not linked" and from "linked, but
-    GitHub simply listed no assets for this release" -- both mean the same
-    thing to a reader (nothing to show), so this doesn't need to
-    distinguish them. Either half, or the whole line, is simply omitted
-    when its own data is missing/unparseable. The date is converted to the
-    instance's own local timezone first, so a release published late in the
-    evening UTC doesn't show as the next day."""
+    HA's sanitizer strips style and class, so the size and colour come from
+    <font size="1" color="gray">, which it keeps. The panel's
+    _tightenReleaseMetaSpacing matches this exact div/font shape, so keep
+    it. The date is shown in the instance's local timezone."""
     parsed = dt_util.parse_datetime(published_at) if published_at else None
     released_on = dt_util.as_local(parsed).date() if parsed is not None else None
     sentence = release_meta_sentence(released_on, downloads)
@@ -851,14 +787,8 @@ async def _async_blog_aware_section(
             body = announcement["intro"]
     if not body:
         return None
-    # Right after the heading, not before it: the panel's own
-    # _trimChangelogToVersion (and changelog_trim.py's mirror) cuts from
-    # toVersion's heading onward, so a line placed *above* a heading was
-    # always cut off for the newest version, and in a multi-version jump
-    # each line ended up at the bottom of the previous version's section
-    # instead -- found live, 2026-12-30, the line had vanished completely.
-    # Below the heading it belongs to its own section and survives any trim;
-    # the gap around it is the same either way (see _release_meta_line).
+    # Below the heading rather than above it, so trimming the changelog
+    # from a version's heading onward keeps the line with its own version.
     meta = _release_meta_line(published_at, downloads)
     return f"## {tag_name}\n\n{meta}\n\n{body}" if meta else f"## {tag_name}\n\n{body}"
 

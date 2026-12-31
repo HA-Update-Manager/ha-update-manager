@@ -1457,18 +1457,10 @@ function _applyReleaseNotesDownloads(heading, downloads) {
   heading.appendChild(downloadCount);
 }
 
-// Tightens the gap between a version heading and the small grey
-// "Released on ... and downloaded ... times." line right under it
-// (websocket_api.py's own _release_meta_line) -- direct user feedback on
-// issue #37, 2026-12-30: too roomy. That gap is the browser's own default
-// h2 margin-bottom (~0.83em of a large heading), which ha-markdown exposes
-// no custom property for, and the markdown itself can't carry a style
-// attribute past HA's sanitizer. This panel creates these ha-markdown
-// elements itself, though, so it can add one rule to their own shadow
-// root: only a heading directly followed by that exact meta line is
-// touched, every other heading in the notes keeps its normal spacing. If
-// ha-markdown's internals ever change, this just stops matching and the
-// old spacing comes back; nothing breaks.
+// Shrinks the gap between a version heading and the grey meta line under
+// it (websocket_api.py's _release_meta_line). The markdown can't carry a
+// style past HA's sanitizer, so one rule goes into the ha-markdown shadow
+// root; if ha-markdown changes, it simply stops matching.
 let _releaseMetaSheet = null;
 function _tightenReleaseMetaSpacing(markdown) {
   customElements
@@ -3704,29 +3696,13 @@ class UpdateManagerPanel extends HTMLElement {
     this._openEntityFromDeepLink();
   }
 
-  // A Phone push notification's own tap target (notification_dispatcher.
-  // py's own _phone_url) links straight to a specific entity's detail
-  // dialog, not just the tab it lives on -- ?entity_id=... in the URL,
-  // read and consumed here, once, right after the tab's own content has
-  // already rendered above (the dialog needs that content's real DOM to
-  // open against). Stripped from the URL immediately after, via
-  // replaceState: left in place, the same dialog would reopen on every
-  // later navigation that happens to run set route() again (an internal
-  // tab switch, a scroll-position restore), not just the one tap that put
-  // it there. The param is always stripped once seen, even on a tab this
-  // doesn't open a dialog for (found by review: returning early on tab
-  // before ever touching the URL left it stuck in the address bar
-  // indefinitely). A History link resolves its own install-log entry
-  // first (see _openPendingDeepLink), since an entity_id alone doesn't say
-  // which install to show.
+  // A Phone notification links to ?entity_id=... (and ?to_version=... for
+  // History); the params are removed from the URL right away so later
+  // navigation doesn't reopen the dialog.
   //
-  // Not opened right away, only remembered (this._pendingDeepLink)
-  // until _openPendingDeepLink below finds everything the dialog needs
-  // actually ready -- found live, 2026-12-30: tapping a notification with
-  // the app closed showed a blank screen. On a cold start set route runs
-  // before translations.js and _loadAll have resolved, so the dialog build
-  // threw on a still-null _tr/_dialogEl, and the param was already gone
-  // from the URL by then, so nothing ever retried it.
+  // The link is only remembered here and opened by _openPendingDeepLink
+  // once data, translations and the dialog are ready, because on a cold
+  // start this runs before they have loaded.
   _openEntityFromDeepLink() {
     const params = new URLSearchParams(window.location.search);
     const entityId = params.get("entity_id");
@@ -3741,16 +3717,10 @@ class UpdateManagerPanel extends HTMLElement {
     this._openPendingDeepLink();
   }
 
-  // Called from both _openEntityFromDeepLink (a warm app, everything
-  // already loaded: opens immediately) and the end of _initialLoad (a cold
-  // start: opens once the first load has finished). Whichever runs once
-  // everything is ready opens it, exactly once.
-  //
-  // A History link (an "installed" notification) opens that entity's
-  // newest install-log entry, matching to_version when the link carries
-  // one -- direct user feedback, 2026-12-30: it used to land on the right
-  // tab without opening anything. Nothing opens if no such entry is in
-  // the loaded page; the tab itself is still right.
+  // Runs after a deep link arrives and again when the first load ends,
+  // and opens the link once everything is ready. A History link opens the
+  // entity's newest install-log entry, preferring one that matches
+  // to_version.
   _openPendingDeepLink() {
     const link = this._pendingDeepLink;
     if (!link || !this._initialLoadDone || !this._translations || !this._dialogEl) return;
@@ -6381,11 +6351,8 @@ class UpdateManagerPanel extends HTMLElement {
       // budget re-querying the same ones indefinitely.
       _voteNudgeSeenEntityIds.add(entry.entity_id);
       if (jumpKey) _voteNudgeSeenJumps.add(jumpKey);
-      // restart_pending: installed but not running yet (HACS's own
-      // "restart required" repair issue still active), so there's nothing
-      // to rate -- left out of the nudge entirely, direct user feedback,
-      // 2026-12-30, same as any other not-yet-rateable entry. Marked seen
-      // above like the rest; a restart reloads the panel anyway.
+      // Updates still waiting for a restart are left out: there is
+      // nothing to vote on until the new version runs.
       if (result.identifiable && !result.my_verdict && !result.own_repo && !result.restart_pending) {
         // own_repo (direct user feedback, 2026-11-13: nudging someone to
         // vote on their own release is pointless, that vote is accepted
@@ -6492,20 +6459,15 @@ class UpdateManagerPanel extends HTMLElement {
     }
   }
 
-  // What tapping a greyed-out "Mark as healthy" does while the installed
-  // version isn't running yet (see _buildVoteControls): explain why, with
-  // a shortcut to Repairs, where HACS's own "restart required" issue
-  // offers the restart. A toast rather than a tooltip, direct user
-  // feedback, 2026-12-30: a tooltip never shows on a touchscreen. Repairs
-  // itself, not that one issue: a custom panel can't open HA's own repair
-  // dialog for a specific issue.
+  // Shown when the disabled "Mark as healthy" is tapped before a restart.
+  // A toast rather than a tooltip, because tooltips don't show on touch
+  // screens, with a link to Repairs where the restart is offered.
   _showRestartToRateToast(tr) {
     this.dispatchEvent(
       new CustomEvent("hass-notification", {
         detail: {
           message: tr.community_vote_restart_first,
-          // HA's own "Repairs" label, in the user's own language, rather
-          // than a translation of our own that could drift from it.
+          // HA's own translated "Repairs" label.
           action: {
             text: this._hass.localize("ui.panel.config.repairs.caption") || "Repairs",
             action: () => this._navigate("/config/repairs"),
@@ -7982,12 +7944,8 @@ class UpdateManagerPanel extends HTMLElement {
       onDeviceIdentityResolved(resolvedIdentity);
     });
     let marketplaceInfo = null;
-    // null until known, see maybeShowMarketplaceDownloads's own comment
-    // right below -- direct user feedback, 2026-12-27: once a GitHub
-    // account is linked, the per-version download counts embedded in the
-    // notes themselves (websocket_api.py's own _release_meta_line) take
-    // over, so this repo-wide Marketplace figure is a linked account's own
-    // less precise duplicate, not an addition to show alongside it.
+    // null until known. With a linked account the per-version counts in
+    // the notes replace the repo-wide Marketplace figure.
     let githubLinked = null;
     // Both assigned later, once the menu/release-notes section below is
     // built, and read by the resolve callback right below, which only
@@ -8017,14 +7975,8 @@ class UpdateManagerPanel extends HTMLElement {
     if (repoLinks.configuration && repoLinks.configuration.marketplace) {
       const parsedForInfo = _parseGithubReleaseUrl(releaseUrlForRepo);
       if (parsedForInfo) {
-        // Shared by both async resolutions below (marketplaceInfo and
-        // githubLinked race each other; either can settle last) -- only
-        // actually applies the pill once both are in: a linked account
-        // suppresses it entirely (see githubLinked's own comment above),
-        // so showing it the instant marketplaceInfo alone resolves, then
-        // having to hide it again a moment later once githubLinked
-        // catches up, would read as the count flickering in and out for
-        // no reason.
+        // Waits for both marketplaceInfo and githubLinked, which can settle
+        // in either order, so the pill doesn't flash in and out.
         const maybeShowMarketplaceDownloads = () => {
           if (githubLinked !== false || !marketplaceInfo || !liveReleaseNotesHeading || toVersionIsPrerelease) return;
           _applyReleaseNotesDownloads(liveReleaseNotesHeading, marketplaceInfo.downloads);
@@ -8048,10 +8000,8 @@ class UpdateManagerPanel extends HTMLElement {
         });
         const onLinkStatusSettled = (status) => {
           if (isDialogStale()) return;
-          // A failed fetch (status undefined, the .catch below) must not
-          // permanently hide this pill -- fails open to "not linked",
-          // today's own behavior before this check existed, rather than
-          // a transient network blip silently suppressing it forever.
+          // A failed check counts as "not linked", so a network error
+          // doesn't hide the pill.
           githubLinked = !!status && status.status === "linked";
           maybeShowMarketplaceDownloads();
         };
@@ -8648,15 +8598,8 @@ class UpdateManagerPanel extends HTMLElement {
           u.installed_version_display,
           u.latest_version_display,
           linkUrl,
-          // githubLinked === false, not just truthy marketplaceInfo --
-          // see maybeShowMarketplaceDownloads's own comment above: a
-          // linked account suppresses this pill in favor of the
-          // per-version counts embedded in the notes themselves. Almost
-          // always still null at this exact synchronous point either way
-          // (the fetch above hasn't resolved yet), same as marketplaceInfo
-          // itself usually is here -- that async callback's own
-          // maybeShowMarketplaceDownloads call is what actually applies
-          // this once both are genuinely known.
+          // Usually still unknown at this point; maybeShowMarketplaceDownloads
+          // applies the pill once both values have arrived.
           !toVersionIsPrerelease && githubLinked === false && marketplaceInfo && marketplaceInfo.downloads,
           timelineImmediatelyAboveReleaseNotes
         );
@@ -11028,15 +10971,10 @@ class UpdateManagerPanel extends HTMLElement {
           showConfirmed(tr.community_vote_confirmed_healthy(result.updated, result.own_repo_healthy_vote), "healthy");
         })
       );
-      // Installed but not running yet (HACS's own "restart required"
-      // repair issue still active, see websocket_api.py's own
-      // _is_restart_pending): a healthy vote would rate code that never
-      // ran. Truly disabled, so HA draws it with its own disabled style
-      // rather than an approximation -- direct user feedback, 2026-12-30.
-      // A disabled button swallows the tap though, and the tap is what
-      // explains why (_showRestartToRateToast), so a transparent layer on
-      // top catches it instead. The backend rejects such a vote on its own
-      // too.
+      // While the installed version still needs a restart, a healthy vote
+      // would cover code that never ran, so the button is disabled. A
+      // transparent layer on top takes the tap a disabled button would
+      // swallow and explains why. The backend rejects the vote too.
       if (restartPending) {
         healthyBtn.disabled = true;
         const wrap = document.createElement("span");
