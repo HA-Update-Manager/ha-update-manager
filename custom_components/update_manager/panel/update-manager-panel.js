@@ -9146,15 +9146,12 @@ class UpdateManagerPanel extends HTMLElement {
       }
       hass-tabs-subpage { display: block; height: 100%; }
 
-      /* Plain <a> tags this panel builds by hand (release-announcement/
-         reason/verification links) used to fall back to the browser's own
-         default link color (blue) instead of HA's own -- confirmed
-         against more-info-update.ts's own real source (its static styles,
-         not guessed): its own "a" rule is exactly this one line, color
-         only, underline untouched. ha-markdown's own internal links are
-         unaffected -- that's a separate custom element with its own
-         shadow root, this rule only ever reaches plain <a> elements
-         sitting directly in this panel's own shadow tree. */
+      /* Plain <a> tags this panel builds (release-announcement, reason and
+         verification links) otherwise use the browser's default blue instead
+         of HA's colour. Same as more-info-update.ts's "a" rule: colour only,
+         underline untouched. ha-markdown's links are unaffected, because that
+         element has its own shadow root; this only reaches plain <a> elements
+         in this panel's shadow tree. */
       a { color: var(--primary-color); }
 
       /* The single element actually slotted into hass-tabs-subpage's own
@@ -9165,41 +9162,31 @@ class UpdateManagerPanel extends HTMLElement {
          such elements stack relative to each other). Lays out its own
          children (the refresh button, the overflow menu) in a row itself. */
       .toolbar-icons { display: flex; align-items: center; }
-      /* color: inherit is deliberate, not a default left alone -- it picks
-         up --sidebar-icon-color from hass-tabs-subpage's own
-         ::slotted([slot="toolbar-icon"]) rule (confirmed against its real
-         source), the exact same color HA's own real toolbar icon buttons
-         (ha-icon-button, e.g. its own refresh/overflow icons on
-         /config/system/updates) end up with too, since ha-icon-button
-         itself colors its icon via currentColor rather than a color of
-         its own. */
+      /* color: inherit on purpose: it picks up --sidebar-icon-color from hass-
+         tabs-subpage's ::slotted([slot="toolbar-icon"]) rule, the same colour
+         HA's own toolbar icon buttons (ha-icon-button, such as the refresh and
+         overflow icons on /config/system/updates) get, because ha-icon-button
+         colours its icon through currentColor. */
       .icon-btn {
         border: none; background: none; color: inherit; cursor: pointer;
         display: flex; align-items: center; justify-content: center;
         width: 40px; height: 40px; border-radius: 50%;
       }
-      /* Matches ha-icon-button's own real hover overlay exactly (confirmed
-         against its actual source, home-assistant/frontend's
-         ha-icon-button.ts): a currentColor-tinted background at 10%
-         opacity, not a fixed black -- the old rgba(0,0,0,0.05) barely
-         showed at all in dark theme, since these icons already inherit
-         --sidebar-icon-color (light-ish in dark theme) from
-         hass-tabs-subpage's own ::slotted rule, and a black overlay reads
-         as near-invisible against a light icon color. currentColor
-         adapts automatically to both themes the same way HA's own does. */
+      /* Matches ha-icon-button's hover overlay (ha-icon-button.ts): a
+         currentColor tint at 10% opacity rather than a fixed black, which
+         barely showed in dark theme, where these icons inherit a light
+         --sidebar-icon-color from hass-tabs-subpage's ::slotted rule.
+         currentColor adapts to both themes like HA's own. */
       .icon-btn:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
       .icon-btn:disabled { cursor: default; opacity: 0.6; }
       .icon-btn ha-icon.spinning { animation: um-spin 1s linear infinite; }
       @keyframes um-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-      /* The detail dialog's own "Marketplace/Repository/Issues" menu
-         (_openDetailDialog): ha-dialog-header's own .header-content
-         (the title's real wrapper) has no margin of its own on the side
-         facing .header-action-items, so this icon sat flush against a
-         truncated title with no breathing room at all, direct user
-         feedback, 2026-11-05, compared against HA's own native update
-         dialog (More info > the ⋮ row), which always keeps a visible gap
-         there. var(--ha-space-2), the same spacing token ha-dialog-header's
-         own header-bar padding already uses. */
+      /* The detail dialog's "Marketplace, Repository, Issues" menu
+         (_openDetailDialog): ha-dialog-header's .header-content (the title's
+         wrapper) has no margin facing .header-action-items, so this icon sat
+         flush against a truncated title, unlike HA's native update dialog,
+         which keeps a gap there. var(--ha-space-2) is the spacing token ha-
+         dialog-header's header-bar padding uses. */
       .dialog-menu { margin-inline-start: var(--ha-space-2, 8px); }
       /* _openDetailDialog's own slot="headerTitle" span, the same rule
          (confirmed against its real source) HA's own more-info dialog uses
@@ -9220,35 +9207,22 @@ class UpdateManagerPanel extends HTMLElement {
         color: var(--secondary-text-color); padding: 32px 0; text-align: center;
         font-size: var(--ha-font-size-m, 14px);
       }
-      /* Every tab shares one padded/centered container (.content--groups/
-         --form/--list below all resolve to the same rule). Without this,
-         a loading message shown there stacked its own vertical padding on
-         top of the container's, landing at a different (larger) amount
-         than the rest of the page. The load-error state used to need this
-         too, back when it was a bare, unstyled <div class="error"> -- now
-         a real ha-alert (see _renderContent's own comment), it needs no
-         special-casing here at all. */
+      /* Every tab shares one padded, centred container (.content--groups,
+         --form and --list resolve to the same rule), so a loading message's
+         own vertical padding would stack on top of it and differ from the rest
+         of the page. The load error is a real ha-alert (see _renderContent)
+         and needs no special case here. */
       .content--groups .loading, .content--form .loading, .content--list .loading { padding: 0; }
       ha-list-base { display: block; }
-      /* Found live, 2026-08-11, direct user feedback: this slot's own box
-         (its internal layout used to stretch it to the row's full height,
-         46px, not state-badge's own real, hardcoded 40x40px size, see
-         state-badge.ts) didn't match otherwise -- e.g. a genuine entity
-         picture/logo, not just an mdi icon, sat pinned to the top of that
-         taller box instead of centered in it. HA's own reference CSS
-         (ha-config-updates.ts) has this exact same gap, just apparently
-         unnoticed there. Pinning the height to match state-badge's own
-         real size directly, rather than centering within the extra 6px,
-         removes the mismatch outright instead of working around it. This
-         used to need a second rule alongside it (--md-list-item-leading-icon-size
-         on ha-list-item-button, matching the slot's own box to that same
-         40px first) -- removed 2026.11: ha-md-list-item (and every
-         --md-list-item-* property with it) was removed from HA's own
-         frontend that release (contributors.home-assistant.io/blog,
-         "Frontend component updates in 2026.11"), already acknowledged
-         back in 2026-08-11 as insufficient on its own anyway (see this
-         same comment's own history) -- this one rule already did the real
-         work by itself. Not yet live-verified against 2026.11 itself. */
+      /* This slot's box otherwise stretched to the row's full height (46px)
+         instead of state-badge's fixed 40x40px (state-badge.ts), so an entity
+         picture or logo sat pinned to the top of the taller box. HA's ha-
+         config-updates.ts has the same gap. Pinning the height to state-
+         badge's size removes the mismatch instead of centring within the extra
+         6px. A second rule (--md-list-item-leading-icon-size on ha-list-item-
+         button) is gone, because ha-md-list-item and its --md-list-item-*
+         properties were removed from HA's frontend in 2026.11; this rule alone
+         does the work. */
       div[slot="start"] { position: relative; height: 40px; }
       .row-end { display: flex; align-items: center; gap: var(--ha-space-2, 8px); }
       /* _buildTimerPill, a real ha-badge now (see its own comment). Not a
@@ -9283,27 +9257,23 @@ class UpdateManagerPanel extends HTMLElement {
         --badge-color: var(--ha-color-on-warning-normal);
         color: var(--ha-color-on-warning-normal);
       }
-      /* addDetailWithIcon's own optional variant (the timeline's community
-         verdict/other-jump lines): the exact same two tokens as
-         .timer-pill-healthy/-problematic above, tinting just the icon, not
-         the line's own text (still .step-detail's neutral secondary-text-
-         color). Direct user feedback, 2026-11-29: this icon's shape alone
-         (verdictIcon's alert vs. thumb-up) already matched the row badge's
-         own icon, but with no color of its own it still read as unrelated
-         to that badge at a glance. */
+      /* addDetailWithIcon's optional variant (the timeline's community verdict
+         and other-jump lines): the same two tokens as .timer-pill-healthy and
+         -problematic above, tinting only the icon, not the text (which keeps
+         .step-detail's neutral secondary-text-color). The icon shape alone
+         matched the row badge's icon, but without colour it didn't read as
+         related. */
       .verdict-icon-healthy { color: var(--ha-color-on-success-normal); }
       .verdict-icon-problematic { color: var(--ha-color-on-warning-normal); }
-      /* _buildListRow's own statusIcon/statusText trailing state (see that
-         method's own comment) -- a full replacement for the pill+chevron,
-         not a variant of .timer-pill: that pill is sized for a short
-         countdown, not a full sentence like "Waiting for other updates to
-         finish first". */
+      /* _buildListRow's statusIcon and statusText trailing state (see that
+         method): a full replacement for the pill and chevron, not a .timer-
+         pill variant, because that pill is sized for a short countdown, not a
+         sentence like "Waiting for other updates to finish first". */
       .status-icon { color: var(--secondary-text-color); --mdc-icon-size: 20px; }
       .status-icon.attn { color: var(--warning-color); }
-      /* supporting-text is single-line/ellipsized by default (md3 list
-         item's own styling) -- only overridden for a row that actually has
-         a second, wrapping status line, so every other row keeps its
-         normal one-line truncation untouched. */
+      /* supporting-text is single-line and ellipsized by default (md3 list
+         item styling); only overridden for a row that has a second, wrapping
+         status line, so every other row keeps its one-line truncation. */
       span[slot="supporting-text"].wraps { white-space: normal; overflow: visible; text-overflow: initial; }
       .status-line { display: block; color: var(--secondary-text-color); }
       .status-line.attn { color: var(--warning-color); }
@@ -9317,38 +9287,28 @@ class UpdateManagerPanel extends HTMLElement {
          last section, but .settings-cards had nothing of its own, so
          Settings was the one tab that ended flush with no space at all
          below its last card. */
-      /* Card-to-card gap is --ha-space-6 (24px), not an arbitrary 16px --
-         found live, 2026-07-27, direct user feedback: matches Updates' own
-         per-card margin-bottom below (confirmed against
-         ha-config-section-updates.ts's real static styles: margin-bottom:
-         max(24px, var(--safe-area-inset-bottom))) and History's own
-         between-section margin, so all three tabs read as one consistent
-         rhythm regardless of which one a given card sits on. */
+      /* Card-to-card gap is --ha-space-6 (24px) rather than 16px, matching
+         Updates' per-card margin-bottom below (ha-config-section-updates.ts:
+         margin-bottom: max(24px, var(--safe-area-inset-bottom))) and History's
+         between-section margin, so all three tabs share one rhythm. */
       .settings-cards { display: flex; flex-direction: column; gap: var(--ha-space-6, 24px); }
-      /* Same 600px per-card width as .update-groups ha-card below. All
-         three tabs' cards read as one consistent-width column regardless
-         of which tab put them there (2026-07-21, direct user feedback).
-         Explicit width: 100% (not left at the default auto) plus max-width
-         and margin: 0 auto together, not align-self -- a flex item's auto
-         margins otherwise disable stretch-to-fill and shrink it to content
-         width instead (found live), so align-self alone wouldn't reliably
-         center every card here the way width: 100% + margin: 0 auto does.
-         Same centering mechanism .update-groups ha-card below already uses
-         in its own plain block context, just adapted for this flex one.
-         .page-header shares this exact rule too (2026-08-12) -- it's not
-         a card, but it sits in this same flex column above them and reads
-         oddly wider than every card underneath it otherwise. */
+      /* The same 600px card width as .update-groups ha-card below, so every
+         tab's cards form one consistent column. Explicit width: 100% plus max-
+         width and margin: 0 auto rather than align-self, because a flex item's
+         auto margins disable stretch and shrink it to its content, so align-
+         self alone wouldn't centre every card. The same centring as .update-
+         groups ha-card below, adapted to this flex context. .page-header
+         shares this rule: it isn't a card, but it sits in the same column and
+         looked wider than the cards otherwise. */
       .settings-cards ha-card, .settings-cards .page-header, .settings-cards .settings-footer {
         width: 100%; max-width: 600px; margin: 0 auto;
       }
-      /* "Copy settings" and the same "Update Manager vX.Y.Z" link this
-         project's own sibling Lovelace cards already put at the bottom of
-         their editor, centered side by side with a plain dot between
-         them, direct user feedback, 2026-11-28 (not left/right split: a
-         debug aid, not something meant to stand out from that link).
-         .settings-cards' own flex gap above already gives this the same
-         24px breathing room from the last card as every other section, so
-         this doesn't need its own border-top divider on top of that. */
+      /* "Copy settings" and the same "Update Manager vX.Y.Z" link the sibling
+         Lovelace cards put at the bottom of their editor, centred side by side
+         with a dot between them (not split left and right, because a debug aid
+         shouldn't stand out from the link). .settings-cards' flex gap above
+         already gives the same 24px from the last card as every section, so no
+         border-top divider is needed. */
       .settings-footer { display: flex; align-items: center; justify-content: center; gap: 8px; }
       .settings-footer-separator { font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color); }
       .settings-cards .version-link, .settings-footer-copy-btn {
@@ -9364,91 +9324,66 @@ class UpdateManagerPanel extends HTMLElement {
       ha-card { margin: 0; }
       .card-content { padding: 0 16px 16px; display: flex; flex-direction: column; }
       .card-content > *:not(:first-child) { margin-top: 16px; }
-      /* No padding override of our own -- ha-card's own native
-         ::slotted(.card-actions) styling already gives this a divider and
-         var(--ha-space-2) padding, confirmed against its real source, the
-         exact same values cloud-account-overview.ts's own "Manage
-         account"/"Sign out" row uses. Our own previous 8px/16px/16px
-         override (found live, 2026-08-11, direct user feedback: didn't
-         match the Nabu Casa account page) was left over from a different
-         context and just needs the flex/alignment part, not its own
-         padding fighting the native one. */
+      /* No padding override: ha-card's native ::slotted(.card-actions) styling
+         gives this a divider and var(--ha-space-2) padding, the same values as
+         cloud-account-overview.ts's "Manage account" and "Sign out" row. Only
+         the flex and alignment are needed; an earlier 8px/16px/16px padding
+         override didn't match the Nabu Casa account page. */
       .card-actions { display: flex; justify-content: flex-end; }
-      /* Size explanations, two compact lines each (_buildGeneralCard) --
-         shrunk 2026-08-12, direct user feedback: the earlier stacked
-         label/lead/bullet-list version took up too much height. A plain
-         <ul> was tried even before that (reverted the same day it was
-         first built, confirmed live it read as inconsistent with every
-         other card's own settings-row rows) -- a
-         tight 4px gap now, not that version's own generous 16px: two short
-         lines per size read as one compact fact each, not three separate
-         informational blocks worth deliberate breathing room. */
+      /* Size explanations, two compact lines each (_buildGeneralCard), with a
+         tight 4px gap, because two short lines per size read as one compact
+         fact each, not separate blocks. A stacked label, lead and bullet list
+         took too much height, and a plain <ul> looked inconsistent with the
+         other cards' settings rows. */
       .sizes-group { display: flex; flex-direction: column; gap: var(--ha-space-2, 8px); }
       .field-label + .section-intro,
       .subsection-label + .section-intro { margin-top: var(--ha-space-1, 4px); }
       .size-block { display: flex; flex-direction: column; gap: 2px; }
-      /* Label + lead share this one line -- .subsection-label's own font-
-         size (normally 14px, sized for a standalone heading) inherits
-         this row's smaller size instead, scoped to just this context so
-         Postponement/Auto-update's own group headings elsewhere keep
-         their real 14px. */
-      /* --ha-font-size-m, not -s -- direct user feedback, 2026-08-12: keep
-         this to the page's own two already-established sizes (14px for a
-         main line, matching .section-intro elsewhere; 13px only for the
-         .size-examples-line below, matching .hint's own secondary size),
-         not a third, in-between value. .subsection-label's own font-size
-         (also 14px, unmodified) already matches this row's, no override
-         needed the way .size-examples-line's own smaller context below
-         does need one. */
+      /* Label and lead share this line; .subsection-label's font size
+         (normally 14px, for a standalone heading) inherits this row's size
+         here, scoped to this context so the group headings of Postponement and
+         Auto-update keep their 14px. */
+      /* --ha-font-size-m rather than -s, to keep the page at its two
+         established sizes (14px for a main line, like .section-intro; 13px
+         only for .size-examples-line below, like .hint) without a third in-
+         between value. .subsection-label's 14px already matches this row, so
+         it needs no override here, unlike .size-examples-line's smaller
+         context below. */
       .size-row { margin: 0; font-size: var(--ha-font-size-m, 14px); line-height: 1.3; color: var(--primary-text-color); }
       .size-row .subsection-label { margin-inline-end: var(--ha-space-1, 4px); }
-      /* Each size's own concrete version-jump examples, middot-joined onto
-         one line (see _buildGeneralCard's own Array#join) instead of a
-         multi-line list -- secondary/smaller than .size-row above, this is
-         supporting detail, not the main point of either line. Tabular-nums
-         so the version numbers' own digits line up. */
+      /* Each size's version-jump examples, joined with middots on one line
+         (see _buildGeneralCard's Array#join) instead of a list, smaller and
+         secondary to .size-row above, because they are supporting detail.
+         tabular-nums lines up the version digits. */
       .size-examples-line {
         margin: 0; font-size: var(--ha-font-size-s, 13px); line-height: 1.3;
         color: var(--secondary-text-color); font-variant-numeric: tabular-nums;
       }
-      /* Page-level header (_buildPageHeader), above every Settings card
-         instead of inside the first one -- inspired by (not a literal
-         copy of, see this method's own 2026-08-12 simplification comment)
-         ha-config-integration-page.ts's own real logo placement. Just the
-         logo, centered, no separate title/version text next to it any
-         more -- constrained to this page's own 600px column
-         (.settings-cards ha-card, .settings-cards .page-header share that
-         one rule) like every card below it. */
+      /* Page-level header (_buildPageHeader) above every Settings card rather
+         than inside the first, inspired by ha-config-integration-page.ts's
+         logo placement. Just the centred logo, constrained to this page's
+         600px column (.settings-cards ha-card and .settings-cards .page-header
+         share that rule) like every card below. */
       .settings-cards .page-header { display: flex; justify-content: center; margin-bottom: 0; }
       .page-header-logo { display: block; height: 104px; width: auto; }
-      /* Deliberately outlined against this card's own plain background
-         (unlike every ha-settings-row elsewhere on this page, which sits
-         flush) -- direct user feedback, 2026-08-12: with the header gone
-         and only one row left in this card, the master switch needed to
-         read as its own singled-out, elevated control, not just another
-         plain settings row. Its own radius/padding, not reused from
-         .card-content ha-settings-row's own zeroed inline padding below --
-         that override stays a horizontal-only fix for every other row on
-         this page, this one additionally needs room on every side for its
-         own visible border. No display override here (found live,
-         2026-08-12, direct user feedback: broke the row's own 75/25
-         heading/control split) -- ha-settings-row's own :host is already
-         flex internally for that exact layout, and setting display:
-         block from outside collapses it back to a single column instead
-         of just adding a border around the existing row shape. */
+      /* Outlined against this card's plain background (unlike every other ha-
+         settings-row on this page, which sits flush), so the master switch,
+         the only row left in this card, reads as a singled-out control rather
+         than another settings row. Its own radius and padding, not .card-
+         content ha-settings-row's zeroed inline padding below, which stays a
+         horizontal-only fix for other rows; this one needs room on every side
+         for its border. No display override, because ha-settings-row's :host
+         is already flex for its 75/25 heading and control split, and display:
+         block from outside collapsed it to one column. */
       .card-content ha-settings-row.general-enabled-row {
         border: 1px solid var(--ha-color-border-neutral-quiet); border-radius: 8px;
         padding-inline: var(--ha-space-4, 16px); padding-block: var(--ha-space-2, 8px);
       }
-      /* See _buildListSummary's own comment: keeps "N entities" on
-         one line instead of wrapping once the row's own control slot
-         (ha-settings-row's min-width: 0) runs short on space. Targets
-         ha-button's own exposed ::part(label) directly (confirmed against
-         its real source), not a plain white-space on the host -- its
-         internal label wrapper didn't inherit that the way a plain
-         element would, confirmed live on a real narrow (mobile) viewport,
-         2026-10-10: still wrapped to "5" / "entities" with only the host
-         rule in place. */
+      /* See _buildListSummary: keeps "N entities" on one line when the row's
+         control slot (ha-settings-row's min-width: 0) runs short of space.
+         Targets ha-button's exposed ::part(label), because its internal label
+         wrapper doesn't inherit white-space from the host, so it still wrapped
+         to "5" and "entities" on a narrow viewport with only a host rule. */
       .entity-list-count-btn::part(label) { white-space: nowrap; }
       .hint {
         color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 13px);
@@ -9457,39 +9392,31 @@ class UpdateManagerPanel extends HTMLElement {
       /* _openListModal's own form, right after this same .hint. See its
          own comment for why this gap is needed here specifically. */
       .list-modal-form { margin-top: var(--ha-space-4, 16px); }
-      /* _openAiCheckReasonModal's own "Try again" button, right after that
-         same .hint -- same gap, same reasoning: butted directly against
-         the reason text otherwise, direct user feedback, 2026-12-03. */
+      /* _openAiCheckReasonModal's "Try again" button after the same .hint: the
+         same gap and reasoning, because it otherwise butted against the reason
+         text. */
       .ai-check-retry-btn { margin-top: var(--ha-space-4, 16px); }
-      /* Direct user feedback (screenshot), 2026-12-26: the dialog's
-         generic .card-content spacing (16px between any two siblings, 24px
-         above .subsection-gap) read as airy/un-HA-like once repeated
-         across 5 categories -- tightened for this specific adjacent pair.
-         Since extended to every other closely-related row group on this
-         page too (see .tight-rows below). */
+      /* The dialog's generic .card-content spacing (16px between siblings,
+         24px above .subsection-gap) looked airy and un-HA-like across 5
+         categories, so this adjacent pair is tightened. Since extended to
+         every other closely related row group on this page (see .tight-rows
+         below). */
       .notifications-body .subsection-label + .hint { margin-top: var(--ha-space-1, 4px); }
-      /* Direct user feedback: the Auto-install card's own Small/Medium/
-         Large rows (_buildAutoInstallCard's own .tight-rows wrapper) are a
-         closely-related group of adjacent rows, same zero-margin treatment
-         as elsewhere on this page, shared selector, not duplicated per
-         call site. */
+      /* The Auto-install card's Small, Medium and Large rows
+         (_buildAutoInstallCard's .tight-rows wrapper) are a closely related
+         group, so they get the same zero-margin treatment through a shared
+         selector rather than per call site. */
       .tight-rows ha-settings-row + ha-settings-row { margin-top: 0; }
-      /* Notifications dialog's own category x channel grid (see
-         _openNotificationsModal) -- categories as rows, Phone/Sidebar as
-         columns, direct user feedback, 2026-12-27 (replacing an earlier
-         per-category pair of ha-settings-rows that still didn't read as
-         one shared channel axis): grid-template-columns' own "1fr auto
-         auto" keeps both switch columns a small, fixed width regardless
-         of screen width -- only the label column is actually flexible,
-         so this isn't any wider on mobile than a switch already was
-         inside one of those old per-category rows. No align-items here --
-         every direct cell stretches to the row's full height by default,
-         so each one's own border-bottom lands on the same line across a
-         row; a cell centers its own content internally instead (see
-         .notif-grid-col-header/.notif-grid-switch-cell below). Centering
-         them as grid items instead (align-items: center) shrunk each cell
-         to its own content height first, so a short cell's border-bottom
-         ended up higher than a taller neighbor's (found live, 2026-12-27). */
+      /* The Notifications dialog's category by channel grid (see
+         _openNotificationsModal): categories as rows, Phone and Sidebar as
+         columns. grid-template-columns "1fr auto auto" keeps both switch
+         columns small and fixed; only the label column flexes, so it isn't
+         wider on mobile than a switch in a settings row. No align-items: every
+         cell stretches to the row's height, so the border-bottoms of a row
+         line up, and each cell centres its own content (see .notif-grid-col-
+         header and .notif-grid-switch-cell). With align-items: center, each
+         cell shrank to its content height, so a short cell's border-bottom sat
+         higher than a taller neighbour's. */
       .notif-grid { display: grid; grid-template-columns: 1fr auto auto; column-gap: var(--ha-space-4, 16px); }
       .notif-grid > * { padding-block: var(--ha-space-3, 12px); border-bottom: 1px solid var(--divider-color); }
       .notif-grid > :nth-last-child(-n+3) { border-bottom: none; }
@@ -9499,42 +9426,30 @@ class UpdateManagerPanel extends HTMLElement {
         color: var(--secondary-text-color);
       }
       .notif-grid-switch-cell { display: flex; align-items: center; justify-content: center; }
-      /* Direct user feedback: .card-content's own 16px/16px/16px padding
-         (left/right/bottom, see its own rule above) is meant for a card's
-         body, sitting inside an already-padded ha-card -- stacked on top
-         of ha-dialog's own native content padding here, it gave this
-         dialog a different horizontal gutter than every other modal on
-         this page (_openListModal/_openAiCheckReasonModal), which append
-         their own content directly with no such wrapper. Zeroed back to
-         ha-dialog's own native padding alone, same as those two -- only
-         the vertical *inter-child* spacing rules above (.card-content > *,
-         .subsection-gap) are what this dialog actually needed from
-         .card-content, not its own padding box too. */
+      /* .card-content's 16px left, right and bottom padding is meant for a
+         card body inside an already padded ha-card. Stacked on ha-dialog's
+         native content padding, it gave this dialog a different horizontal
+         gutter from the other modals on this page (_openListModal,
+         _openAiCheckReasonModal), which add their content without such a
+         wrapper. Zeroed to ha-dialog's native padding, like those; this dialog
+         only needs .card-content's vertical spacing between children (.card-
+         content > *, .subsection-gap). */
       .notifications-body { padding: 0; }
-      /* A manually-drawn field label (see _buildAutoInstallCard), for a
-         field whose own ha-form label had to be suppressed so a hint
-         could sit between it and its control. Normal weight, not bold/
-         medium: matches ha-settings-row's own heading slot (confirmed
-         against its real source, even though this file doesn't use that
-         component directly, since a custom-component detour for the rest
-         of this page's fields wasn't wanted, direct user feedback), not a
-         heavier typography scale of its own. The following .hint gets a much
-         smaller top margin than .card-content's own generic 16px between
-         unrelated blocks: this pair reads as one label+description
-         unit, not two separate blocks. */
+      /* A manually drawn field label (see _buildAutoInstallCard) for a field
+         whose ha-form label was suppressed so a hint can sit between it and
+         its control. Normal weight, not bold or medium, matching ha-settings-
+         row's heading slot. The following .hint gets a much smaller top margin
+         than .card-content's generic 16px, because the pair reads as one label
+         and description unit. */
       .field-label { font-size: var(--ha-font-size-m, 14px); color: var(--primary-text-color); margin: 0; }
       .field-label + .hint { margin-top: var(--ha-space-1, 4px); }
-      /* Heads a *group* of rows (Postponement/Auto-update's own size rows),
-         not one row's own label+description pair -- medium weight, unlike
-         .field-label's deliberately normal weight above, so a group heading
-         reads as a level above the rows it introduces instead of blending
-         in as just another row label. .subsection-gap (below) gives it (and
-         every other subsection start on this page) more room than
-         .card-content's own generic 16px between any two adjacent
-         children -- direct user feedback, 2026-08-11: within-card hierarchy
-         needed the same treatment the page's own card-level structure
-         already had ("de hierarchie is iets wat op de pagina goed is maar
-         in de secties/cards zelf nog niet"). */
+      /* Heads a group of rows (the size rows of Postponement and Auto-update),
+         not one row's label and description, so medium weight, unlike .field-
+         label's normal weight, makes it read a level above the rows it
+         introduces. .subsection-gap (below) gives it, and every other
+         subsection start on this page, more room than .card-content's generic
+         16px, so the hierarchy within a card matches the page's card-level
+         structure. */
       .subsection-label {
         font-size: var(--ha-font-size-m, 14px); font-weight: var(--ha-font-weight-medium, 500);
         color: var(--primary-text-color); margin: 0;
@@ -9547,121 +9462,78 @@ class UpdateManagerPanel extends HTMLElement {
          gap from the card's own top edge instead of sitting flush like
          every other card's first child does. */
       .card-content > .subsection-gap:not(:first-child) { margin-top: var(--ha-space-6, 24px); }
-      /* A real divider between a card's own genuinely separate concern
-         sections (Postponement's wait-days vs. schedule; Auto-update's
-         install rows vs. entity lists) -- styled from ha-form-divider.ts's
-         own real, verified source (a plain <hr>, no dedicated standalone HA
-         component for this outside ha-form itself), not guessed. 16px on
-         both sides, as asked -- margin: 0 on the divider itself so it comes
-         from .card-content's own generic *:not(:first-child) 16px above
-         (same as any other child) and the *next* element's own matching
-         16px margin-top below; .card-content's flex column layout doesn't
-         collapse adjacent margins the way normal block flow would, so
-         adding a margin-bottom here too would have doubled the gap below
-         instead of matching the one above. */
+      /* A real divider between a card's separate concerns (Postponement's wait
+         days and schedule; Auto-update's install rows and entity lists),
+         styled after ha-form-divider.ts (a plain <hr>; HA has no standalone
+         component for this outside ha-form). 16px on both sides: margin: 0 on
+         the divider, so the space above comes from .card-content's generic
+         *:not(:first-child) 16px and the space below from the next element's
+         matching margin-top. .card-content is a flex column, which doesn't
+         collapse adjacent margins, so a margin-bottom here would double the
+         gap below. */
       .divider { border: none; border-top: 1px solid var(--ha-color-border-neutral-quiet); margin: 0; }
       /* Same dimmed/non-interactive convention package-tracker-card.js/
          slideshow-card.js's own .srow-disabled already uses, see
          _buildSettingsRow's own disabled/disabledReason comment. */
       .settings-row-disabled { opacity: .45; pointer-events: none; }
-      /* Real body text for a card's own main explanation, not .hint's
-         smaller secondary style (2026-08-11, direct user feedback
-         researching real HA patterns against cloud-remote-pref.ts/
-         ha-config-backup-app-update-backups.ts's own real source: both use
-         a plain <p>, secondary *color* only, no smaller font-size --
-         everything on this page used to go through .hint regardless of
-         whether it was the main point or a minor aside). */
+      /* Real body text for a card's main explanation rather than .hint's
+         smaller secondary style, like cloud-remote-pref.ts and ha-config-
+         backup-app-update-backups.ts, which use a plain <p> with only a
+         secondary colour and no smaller font size. */
       .section-intro { color: var(--secondary-text-color); font-size: var(--ha-font-size-m, 14px); margin: 0; line-height: 1.4; }
-      /* Postponement's own weekday schedule rows (issue #4) group a time
-         selector and remove button together into one unit, appended into
-         ha-settings-row's own default (content) slot -- keeps the two
-         close to each other, rather than the row spacing them apart the
-         way two separate top-level children would be. */
+      /* Postponement's weekday schedule rows (#4) group a time selector and
+         remove button into one unit in ha-settings-row's default (content)
+         slot, so they stay close together instead of being spaced apart as two
+         separate children. */
       .schedule-time-row-controls { display: flex; align-items: center; gap: var(--ha-space-1, 4px); }
       .schedule-time-row-controls > ha-selector { flex: 0 0 auto; width: 130px; }
-      /* Every ha-settings-row in a settings card (switched from
-         ha-list-item-base entirely, 2026-08-11 -- see _buildGeneralCard's
-         own comment for the full reasoning). Its own :host has no
-         vertical padding of its own at all (confirmed against its real
-         source -- spacing between stacked rows comes entirely from
-         .body's/.content's own internal padding, generous enough on its
-         own not to need a wrapper gap on top), but does have a flat
-         "padding: 0 var(--ha-space-4)" (16px) horizontally that isn't
-         exposed as an overridable custom property the way ha-row-item's
-         own padding was -- combined with .card-content's own 16px, a
-         row's own text started a full 32px from the card edge instead of
-         lining up with every plain paragraph's own 16px. Overridden here
-         directly (a plain property, not a custom-property hook) so
-         .card-content's own padding is the only one that counts. */
-      /* Left (heading/description) vs right (control) split 50/50 by
-         default -- confirmed against ha-settings-row.ts's own real source:
-         .prefix-wrap (left) has flex: var(--settings-row-prefix-flex, 1),
-         .content (right) has a flat, unexposed flex: 1 with no part=""
-         to target it directly, so the only real lever is raising the
-         left side's own share. 3 (75/25 once both sides' own flex-grow is
-         weighed) leaves our controls (a switch, a narrow number field)
-         their own natural width instead of stretching them, and gives the
-         actual longer text on the left the room it can use -- direct user
-         feedback, "vaak staat er links veel meer wat wel wat breedte kan
-         gebruiken". */
-      /* --settings-row-content-padding-block (default 16px top+bottom,
-         also confirmed against the real source, unlike .content's own
-         unexposed flex-grow above) zeroed too -- direct user feedback:
-         combined with a real ha-input's own genuine 64px height (56px
-         base + 8px own bottom padding, confirmed earlier), the row ended
-         up 96px tall, reading as "far apart" again for closely related
-         settings. Zeroed, the row is exactly as tall as its control
-         actually needs (64px), no padding of its own on top. */
+      /* Every ha-settings-row in a settings card (see _buildGeneralCard). Its
+         :host has no vertical padding (the spacing between rows comes from
+         .body's and .content's internal padding), but a fixed horizontal
+         "padding: 0 var(--ha-space-4)" (16px) without a custom property hook;
+         together with .card-content's 16px, a row's text started 32px from the
+         card edge instead of lining up with plain paragraphs at 16px.
+         Overridden directly, so only .card-content's padding counts. */
+      /* ha-settings-row.ts splits left (heading and description) and right
+         (control) 50/50 by default: .prefix-wrap has flex: var(--settings-row-
+         prefix-flex, 1), while .content has a fixed flex: 1 with no part to
+         target, so the only lever is the left side's share. 3 (75/25) leaves
+         our controls (a switch, a narrow number field) at their natural width
+         instead of stretching them, and gives the longer text on the left the
+         room it can use. */
+      /* --settings-row-content-padding-block (default 16px top and bottom,
+         unlike .content's flex-grow above, exposed) zeroed too, because with a
+         real ha-input's 64px height (56px plus 8px bottom padding) the row
+         became 96px tall and closely related settings looked far apart.
+         Zeroed, the row is as tall as its control needs (64px). */
       .card-content ha-settings-row { padding-inline: 0; --settings-row-prefix-flex: 3; --settings-row-content-padding-block: 0; }
 
-      /* One shared page grid for all three tabs (2026-07-21, direct user
-         feedback: Updates, History and Settings each had their own
-         container width before). Values match ha-config-section-updates.ts's
-         own static styles exactly (confirmed against its real source, not
-         approximated pixels); Updates just happened to be the first tab
-         built against that reference. */
+      /* One shared page grid for all three tabs. The values match ha-config-
+         section-updates.ts's static styles exactly. */
       .content--groups, .content--form, .content--list {
         padding: var(--ha-space-7, 28px) var(--ha-space-5, 20px) 0;
         max-width: 1040px; margin: 0 auto;
       }
-      /* .content--form's own bottom padding, not a trailing margin on
-         .settings-cards. Updates/History both get their own trailing
-         space from a margin on their actual last card/section (a plain
-         block context there, see .update-groups/.history-section-card),
-         but .settings-cards is itself a flex column with no border/padding
-         of its own separating it from .content--form, so a margin-bottom
-         on it was liable to collapse straight through and not reliably
-         show up in the scrollable area (found live: it didn't). Padding
-         never collapses, so this is the more robust fix for this one
-         container specifically. */
+      /* .content--form's bottom padding rather than a trailing margin on
+         .settings-cards. Updates and History get their trailing space from a
+         margin on their last card or section (a plain block context, see
+         .update-groups and .history-section-card), but .settings-cards is a
+         flex column without border or padding separating it from .content--
+         form, so a margin-bottom could collapse through and not show in the
+         scroll area. Padding never collapses. */
       .content--form { padding-bottom: var(--ha-space-6, 24px); }
-      /* One rule for every capped/centered 600px card/alert on this tab,
-         not a separate copy per DOM depth -- found by review: the rollout-
-         queue-card fix (below) originally added its own third literal copy
-         of this exact declaration next to two that already existed. The
-         Installing card (_buildInstallingCard) and the empty-state
-         card are appended directly to .update-groups-outer, not
-         .update-groups -- found live, 2026-07-27, direct user feedback
-         ("hij staat meer naar rechts"): a selector scoped to only
-         .update-groups ha-card doesn't match those, so they fell through
-         with no width cap or centering at all, rendering full-width
-         instead of the same capped/centered 600px column every other card
-         gets. A future sibling-level card type only needs adding to this
-         one selector list, not a fourth copy of the declaration -- missed
-         once anyway (found live, 2026-08-03, direct user feedback "card
-         valt buiten het grid"): History's own empty state
-         (buildEmptyStateCard(tr.history_empty), _buildHistoryList's own
-         early return) is appended directly to .content--list, a sibling
-         level this list didn't cover either, so it rendered at the full
-         page width instead of matching every other card on that same tab
-         (.history-section-card, further below). Missed again
-         (found live, 2026-08-11, direct user feedback "houdt geen rekening
-         met het grid"): the load-error alert (_renderContent's own
-         this._loadError branch) is appended directly to .content--groups/
-         .content--form/.content--list itself -- whichever tab happened to
-         be active when the load failed -- a level shallower still, since
-         it's shown before any of those tabs' own inner containers exist
-         yet. */
+      /* One rule for every capped, centred 600px card or alert on this tab
+         instead of a copy per DOM depth. It lists every level such elements
+         are appended at: the Installing card (_buildInstallingCard) and the
+         empty-state card go directly into .update-groups-outer, not .update-
+         groups; History's empty state (buildEmptyStateCard(tr.history_empty),
+         _buildHistoryList's early return) goes directly into .content--list;
+         and the load-error alert (_renderContent's this._loadError branch)
+         goes directly into .content--groups, .content--form or .content--list,
+         before any inner container exists. A selector missing one of these
+         levels left that element full width instead of in the centred column.
+         A future sibling-level card type only needs adding to this selector
+         list. */
       .update-groups-outer > ha-alert,
       .update-groups-outer > ha-card,
       .content--list > ha-card,
@@ -9672,19 +9544,13 @@ class UpdateManagerPanel extends HTMLElement {
         display: block; max-width: 600px; margin: 0 auto var(--ha-space-6, 24px);
       }
       .update-groups { display: block; }
-      /* .update-groups-outer, not .update-groups -- same reasoning as the
-         width-cap/centering rule above (found live, 2026-07-27, then again
-         2026-08-03 for History's own empty state): the Installing card
-         (_buildInstallingCard) is also appended directly to
-         .update-groups-outer, not nested inside .update-groups, so a
-         selector scoped to only .update-groups fell through for it too --
-         found live, 2026-08-09: the Installing section's own title/
-         padding looked visibly different from every other card. Both card
-         types share _buildCardShell, so they need to share this styling
-         too; .update-groups-outer (a descendant selector, not just a
-         direct-child one) still matches everything nested under
-         .update-groups exactly as before, this only adds coverage for a
-         card sitting one level shallower. */
+      /* .update-groups-outer rather than .update-groups, for the same reason
+         as the width rule above: the Installing card (_buildInstallingCard) is
+         appended directly to .update-groups-outer, so a selector scoped to
+         .update-groups missed it and its title and padding looked different
+         from every other card. Both card types share _buildCardShell, so they
+         share this styling; the descendant selector still matches everything
+         under .update-groups as before. */
       .update-groups-outer .card-content { padding: 0; display: block; }
       .update-groups-outer .card-header {
         display: flex; align-items: center; justify-content: space-between;
@@ -9696,12 +9562,10 @@ class UpdateManagerPanel extends HTMLElement {
          (see _buildHistoryList) reuses this same class/markup shape, not
          just the Updates tab's. */
       .no-updates { padding: 16px; }
-      /* The Updates tab's own two empty states (_buildUpdatesEmptyState):
-         same visual recipe as the detail dialog's own .dialog-header --
-         big centered icon, bold title, text below -- its own dedicated
-         classes, not literally shared ones (that header's real markup is
-         built around a live entity's state-badge, which doesn't apply
-         here at all). */
+      /* The Updates tab's two empty states (_buildUpdatesEmptyState): the same
+         visual recipe as the detail dialog's .dialog-header (large centred
+         icon, bold title, text below), with dedicated classes, because that
+         header is built around a live entity's state-badge. */
       .empty-state-header {
         display: flex; flex-direction: column; align-items: center; text-align: center;
         gap: var(--ha-space-2, 8px); padding: var(--ha-space-6, 24px) var(--ha-space-4, 16px);
@@ -9711,41 +9575,36 @@ class UpdateManagerPanel extends HTMLElement {
         color: var(--primary-text-color);
         font-size: var(--ha-font-size-xl, 20px); font-weight: var(--ha-font-weight-bold, 700);
       }
-      /* Same values as .hint elsewhere in this file, not a new size of its
-         own -- this is that same secondary, de-emphasized role, just
-         centered here instead of left-aligned. */
+      /* The same values as .hint elsewhere in this file rather than a new
+         size, because it has the same secondary role, only centred here. */
       .empty-state-text {
         color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 13px);
         line-height: 1.4; max-width: 400px;
       }
-      /* The vote-nudge section underneath (same method): a plain heading
-         (.history-section-heading, the same class the History tab's own
-         "Today"/"This week" headings use) plus a real History-row-shaped
-         card, not another ha-card wrapping the whole section -- same
-         600px width cap as every other card on this tab, applied to this
-         wrapper itself since it's a plain div the existing per-ha-card
-         selector above doesn't reach. */
-      /* Own trailing margin-bottom, same token the shared ha-card/ha-alert
-         rule above gives every other card -- this page's own trailing
-         space always comes from whatever its own actual last element is
-         (see that rule's own comment), and a plain div here doesn't match
-         that selector at all (ha-card/ha-alert only). */
+      /* The vote nudge section below (same method): a plain heading (.history-
+         section-heading, like the History tab's "Today" and "This week"
+         headings) plus a History-row-shaped card, without another ha-card
+         around the whole section. The same 600px width cap as every card on
+         this tab, applied to this wrapper, because the per-ha-card selector
+         above doesn't reach a plain div. */
+      /* Its own trailing margin-bottom with the same token the shared ha-card
+         and ha-alert rule above uses, because this page's trailing space comes
+         from its last element (see that rule), and a plain div doesn't match
+         that selector. */
       .vote-nudge-section { max-width: 600px; margin: 0 auto var(--ha-space-6, 24px); }
       .vote-nudge-section ha-card { width: 100%; }
-      /* The shared .update-groups-outer ha-list-base rule further below
-         (margin-bottom: 8px, meant for the normal Updates-tab list rows)
-         still applies here too -- this card's own list is one more
-         descendant of .update-groups-outer. Zeroed here specifically:
-         left in place, it stacked with .vote-nudge-actions' own top
-         padding below for a visibly bigger gap than intended. */
+      /* The shared .update-groups-outer ha-list-base rule below (margin-
+         bottom: 8px, meant for the Updates list rows) also applies to this
+         card's list, which sits under .update-groups-outer. Zeroed here,
+         because it stacked with .vote-nudge-actions' top padding into a bigger
+         gap than intended. */
       .vote-nudge-section ha-list-base { margin-bottom: 0; }
-      /* Part of the row's own card (see _renderVoteNudgeCandidate), not a
-         sibling below it -- its own padding since it's not using the
-         .card-content class (that'd be zeroed by .update-groups-outer
-         .card-content above, same reasoning _buildUpdatesEmptyState's own
-         nudgeBody already ran into). Almost no top padding on purpose,
-         full padding on the rest -- direct user feedback: this row+buttons
-         pair should read as one unit, not two separately-spaced blocks. */
+      /* Part of the row's card (see _renderVoteNudgeCandidate), not a sibling
+         below it. Its own padding, because it doesn't use .card-content
+         (zeroed by .update-groups-outer .card-content above, as
+         _buildUpdatesEmptyState's nudgeBody also found). Almost no top
+         padding, full padding elsewhere, so the row and buttons read as one
+         unit. */
       .vote-nudge-actions {
         display: flex; align-items: center; gap: var(--ha-space-2, 8px);
         /* Bottom padding tightened from the original --ha-space-4 (16px):
@@ -9755,23 +9614,17 @@ class UpdateManagerPanel extends HTMLElement {
            own padding too. */
         padding: var(--ha-space-1, 4px) var(--ha-space-4, 16px) var(--ha-space-2, 8px);
       }
-      /* Each button fills half the row (flex: 1). A real count label
-         stays at the normal --ha-space-1 icon/label gap (the default
-         below); only the true icon-only case (zero votes on that side,
-         see _renderVoteNudgeCandidate's own comment) zeroes it, via the
-         vote-nudge-icon-only class those buttons get instead.
-         --ha-space-1: 0 specifically neutralizes ha-button's own real
-         source (verified against @home-assistant/webawesome's
-         button.styles.js): slot[name="start"]::slotted(*) always adds
-         margin-inline-end using this exact token, meant as the gap before
-         a label -- with no label at all, that leftover margin visibly
-         pushed the icon off from the base .button's own already-centered
-         (justify-content: center) layout. Set here, not ::part(start):
-         ha-progress-button's own template never exportparts its inner
-         ha-button (confirmed against its real source), so no ::part()
-         chain reaches that deep from outside either component; a plain
-         custom property is the only thing that actually cascades through
-         both shadow boundaries down to it. */
+      /* Each button fills half the row (flex: 1). A count label keeps the
+         normal --ha-space-1 icon and label gap; only the icon-only case (zero
+         votes on that side, see _renderVoteNudgeCandidate) zeroes it, through
+         the vote-nudge-icon-only class. --ha-space-1: 0 neutralises ha-
+         button's slot[name="start"]::slotted(*) margin-inline-end (@home-
+         assistant/webawesome's button.styles.js), meant as the gap before a
+         label, which without a label pushed the icon off centre. Set as a
+         custom property rather than through ::part(start), because ha-
+         progress-button never exportparts its inner ha-button, so no ::part()
+         chain reaches it; a custom property cascades through both shadow
+         boundaries. */
       .vote-nudge-actions ha-progress-button,
       .vote-nudge-actions ha-button {
         flex: 1;
@@ -9787,46 +9640,34 @@ class UpdateManagerPanel extends HTMLElement {
       .vote-nudge-actions ha-button.vote-nudge-icon-only {
         --ha-space-1: 0px;
       }
-      /* Its own full-width row under .vote-nudge-actions, not one of its
-         flex children -- a text-labeled "Skip" at half-width next to two
-         icon-only buttons would read as oddly unbalanced. No top padding
-         of its own (the --ha-space-2 above it, on .vote-nudge-actions' own
-         now-tightened bottom, is the only gap between the two rows); the
-         full --ha-space-4 card-bottom breathing room moved here instead,
-         since this is now the card's real last element. */
+      /* Its own full-width row under .vote-nudge-actions rather than one of
+         its flex children, because a text "Skip" at half width next to two
+         icon-only buttons looked unbalanced. No top padding (the --ha-space-2
+         at the bottom of .vote-nudge-actions is the only gap between the
+         rows); the full --ha-space-4 bottom spacing of the card lives here,
+         because this is the card's last element. */
       .vote-nudge-skip {
         display: block;
         width: 100%;
         padding: 0 var(--ha-space-4, 16px) var(--ha-space-4, 16px);
       }
 
-      /* History tab: one shared outlined ha-card/ha-list-base per date
-         section (see _buildHistoryList), same 600px width as the Updates/
-         Settings cards above, grouped under plain-text date headings
-         (historySections). Used to be one separate ha-card per entry
-         instead -- changed live, 2026-12-17, direct user feedback: a long
-         History tab built so many individual ha-card/ha-list-base custom
-         elements that the detail dialog's own entrance animation, right
-         after tapping a row, consistently never got a frame of its own to
-         play at all on mobile Safari (confirmed by temporarily capping
-         the tab to 3 rendered entries, which made the animation come
-         back). Same grouped shape _buildUpdatesList's own per-group list
-         already uses, not a new pattern. */
+      /* History tab: one shared outlined ha-card and ha-list-base per date
+         section (see _buildHistoryList), 600px wide like the Updates and
+         Settings cards, under plain-text date headings (historySections). One
+         ha-card per entry created so many custom elements on a long History
+         tab that the detail dialog's entrance animation never got a frame on
+         mobile Safari. The same grouped shape as _buildUpdatesList's per-group
+         list. */
       .history-section-card { max-width: 600px; margin: 0 auto var(--ha-space-6, 24px); }
       .history-section-card .card-content { padding: 0; display: block; }
-      /* Two earlier attempts at feeding ha-list-item-button's own hover/
-         focus/active background a matching border-radius (via ::part(base),
-         then via its own --ha-list-item-focus-radius custom property) were
-         both confirmed live, 2026-11-07, to have no visible effect at all --
-         whatever is actually blocking that CSS from reaching the shadow
-         DOM, clipping the card itself sidesteps it entirely: ha-card's own
-         real source sets no overflow of its own, so anything inside it
-         (a square ripple included) can draw straight through its rounded
-         corners regardless of its own border-radius. This also needs no
-         per-row first/last-child logic for the Updates tab's own grouped
-         cards below: the card's own boundary clips everything inside it
-         uniformly, a middle row's own square corners were never touching
-         that boundary to begin with. */
+      /* Giving ha-list-item-button's hover, focus and active background a
+         matching border-radius (through ::part(base) or --ha-list-item-focus-
+         radius) had no visible effect, so the card itself clips instead: ha-
+         card sets no overflow, so anything inside it, square ripples included,
+         would otherwise draw through its rounded corners. No first or last-
+         child logic is needed for the grouped Updates cards below, because the
+         card's boundary clips everything uniformly. */
       .history-section-card,
       .update-groups-outer ha-card,
       .dialog-history ha-card { overflow: hidden; }
@@ -9837,51 +9678,37 @@ class UpdateManagerPanel extends HTMLElement {
         font-size: var(--ha-font-size-l, 18px); font-weight: var(--ha-font-weight-medium, 500);
         max-width: 600px; margin: 0 auto var(--ha-space-2, 8px);
       }
-      /* "Toon oudere geschiedenis" -- same 600px centered column as the
-         cards/headings above it. It's the last element on this tab when
-         shown, so it needs its own margin-bottom (History's trailing page
-         space normally comes from the last .history-section-card's own
-         margin-bottom, see the shared page-grid comment further below --
-         without this, that space landed above the button instead of below
-         it, the button then sitting flush against the bottom edge). */
+      /* The "show older history" button, in the same 600px centred column as
+         the cards and headings above. It is the tab's last element when shown,
+         so it needs its own margin-bottom; History's trailing space normally
+         comes from the last .history-section-card's margin-bottom (see the
+         shared page-grid comment below), which otherwise landed above the
+         button and left it flush against the bottom. */
       .history-load-older { max-width: 600px; margin: 0 auto var(--ha-space-6, 24px); text-align: center; }
 
-      /* Detail dialog, a real ha-adaptive-dialog (see _ensureShell).
-         Confirmed against a current stable release tag's real source, not
-         guessed: plain ha-dialog itself has no bottom-sheet/drawer mode at
-         all, it only ever renders an edge-to-edge fullscreen dialog below
-         ~450px width or ~500px height, a correction of an earlier, wrong
-         assumption in this same comment. The actual drawer behaviour, used
-         by HA's own more-info dialog on mobile, comes from
-         ha-adaptive-dialog swapping in a nested ha-bottom-sheet below
-         ~870px width or ~500px height instead, which is why the switch was
-         made. None of the old MDC-dialog implementation's custom
-         properties (--mdc-dialog-*, --dialog-container-padding,
-         --vertical-align-dialog, ...) exist on either current component, so
-         setting them here would be a silent no-op. Content sizing already
+      /* Detail dialog, a real ha-adaptive-dialog (see _ensureShell). Plain ha-
+         dialog has no bottom-sheet mode; below about 450px width or 500px
+         height it only renders an edge-to-edge fullscreen dialog. The drawer
+         behaviour HA's more-info dialog uses on mobile comes from ha-adaptive-
+         dialog swapping in an ha-bottom-sheet below about 870px width or 500px
+         height. The old MDC dialog's custom properties (--mdc-dialog-*,
+         --dialog-container-padding, --vertical-align-dialog) don't exist on
+         either component, so setting them would do nothing. Content sizing
          defaults sensibly (min(580px, 95vw) in dialog mode), so no width
-         override needed. The one thing that *did* need fixing: the footer
-         must be real light-DOM content with slot="footer" (see the
-         actions.slot assignment in _openDetailDialog), an unslotted
-         sticky-positioned div was landing inside the dialog's own
-         scrollable .body along with everything else instead of in its
-         dedicated, already-styled footer area, which is what was breaking
-         scrolling and cramming the action buttons oddly.
-         ::slotted([slot="footer"]) inside both ha-dialog's and
-         ha-bottom-sheet's own styles already provides the flex/gap/padding
-         for that area, so nothing extra is needed here for it either.
-         Below: forces the bottom-sheet mode to always use the full
-         available height instead of auto-sizing to content, direct
-         request -- a plain custom property on this host element, not a
-         change inside either component: both --ha-bottom-sheet-height and
-         --ha-bottom-sheet-max-height are real, documented cssprops on
-         ha-bottom-sheet itself, inherited down through ha-adaptive-dialog's
-         own shadow root the same way any CSS custom property crosses a
-         shadow boundary. Both still get clamped by ha-bottom-sheet's own
-         safe-area-aware ceiling (max(safe-area-inset-top, 48px) kept clear
-         at the top), so this can't push the sheet over the status bar/
-         notch on its own. No effect on dialog mode: ha-dialog never reads
-         either of these custom properties. */
+         override is needed. The footer must be real light-DOM content with
+         slot="footer" (see the actions.slot assignment in _openDetailDialog):
+         an unslotted sticky div landed in the scrollable .body and broke
+         scrolling. ::slotted([slot="footer"]) in both ha-dialog and ha-bottom-
+         sheet already styles that area.
+
+         Below: the bottom sheet always uses the full available height instead
+         of sizing to its content, through custom properties on this host.
+         --ha-bottom-sheet-height and --ha-bottom-sheet-max-height are
+         documented cssprops of ha-bottom-sheet and inherit through ha-
+         adaptive-dialog's shadow root. ha-bottom-sheet still clamps them to
+         its safe-area-aware ceiling (keeping max(safe-area-inset-top, 48px)
+         clear at the top), so the sheet can't cover the status bar or notch.
+         No effect in dialog mode, because ha-dialog never reads them. */
       ha-adaptive-dialog { --ha-bottom-sheet-height: 100dvh; --ha-bottom-sheet-max-height: 100dvh; }
       .dialog-content { display: flex; flex-direction: column; gap: var(--ha-space-4, 16px); }
       .dialog-content h3 {
@@ -9904,117 +9731,92 @@ class UpdateManagerPanel extends HTMLElement {
       }
       .release-notes-downloads ha-svg-icon { --mdc-icon-size: 14px; }
       .dialog-content hr { border-color: var(--divider-color); border-bottom: none; margin: 0; }
-      /* :not([hidden]), not a bare .dialog-community-section selector --
-         found live, 2026-07-22: a bare class selector has the exact same
-         specificity as the UA's own [hidden] rule, and since this one comes
-         later in the cascade it was winning, silently keeping the section's
-         "not yet rated" placeholder text visible even for an entity that
-         turned out not identifiable at all (section.hidden = true was never
-         actually taking effect). :not([hidden]) only matches while the
-         attribute is absent, so [hidden] governs cleanly on its own once
-         it's set. */
-      /* A wider gap than infoGroup's own (see below) between the divider,
-         the info group, and the action controls -- three distinct blocks,
-         not one uniform stack. Explicit margin-top on the section's own
-         leading divider, on top of that gap, not instead of it -- direct
-         user feedback, 2026-07-27: the release-link row right above this
-         section read as flush against the divider, with not enough
-         breathing room to read as a new section starting. */
+      /* :not([hidden]) rather than a bare .dialog-community-section selector,
+         because a bare class has the same specificity as the UA's [hidden]
+         rule and wins by coming later, so section.hidden = true never took
+         effect and the "not yet rated" placeholder stayed visible for an
+         unidentifiable entity. :not([hidden]) only matches without the
+         attribute, so [hidden] governs once it is set. */
+      /* A wider gap than infoGroup's (see below) between the divider, the info
+         group and the action controls, three distinct blocks rather than one
+         uniform stack. An explicit margin-top on the section's leading
+         divider, on top of that gap, because the release-link row above read
+         as flush against the divider. */
       .dialog-community-section:not([hidden]) { display: flex; flex-direction: column; gap: var(--ha-space-3, 12px); }
       .dialog-community-section > hr:first-child { margin-top: var(--ha-space-2, 8px); }
       .dialog-community-section p { margin: 0; }
-      /* Tight, not the section's own wider gap: the question and the
-         verdict readout read as one connected pair of facts, found live,
-         2026-07-22 -- see _buildCommunitySection's own comment. */
+      /* Tight rather than the section's wider gap, because the question and
+         the verdict readout read as one connected pair of facts; see
+         _buildCommunitySection. */
       .dialog-community-info { display: flex; flex-direction: column; gap: var(--ha-space-1, 4px); }
-      /* Extra space above "Other jumps to this version" specifically, on
-         top of infoGroup's own tight 4px -- direct user feedback,
-         2026-07-27: the verdict line, the "other jumps" heading, and every
-         other-jump row all ran together as one dense block with no visual
-         cue that "other jumps" starts a new, separate list. */
+      /* Extra space above "Other jumps to this version", on top of infoGroup's
+         tight 4px, because the verdict line, the "other jumps" heading and its
+         rows otherwise ran together without a cue that a separate list starts. */
       .dialog-community-info > .hint { margin-top: var(--ha-space-2, 8px); }
-      /* .step-detail's own margin-top (4px, meant for the timeline's own
-         plain block stacking, no flex gap of its own) would otherwise add
-         on top of infoGroup's own 4px flex gap between addDetailWithIcon's
-         rows (doubling the gap to 8px) and before the first one too (a
-         flex item's margin is never collapsed away) -- zeroed here so
-         infoGroup's own single gap is the only spacing in play, same as
-         every other row already in this same flex column. */
+      /* .step-detail's margin-top (4px, meant for the timeline's plain block
+         stacking) would add to infoGroup's 4px flex gap between
+         addDetailWithIcon rows (doubling it to 8px) and before the first row
+         (a flex item's margin never collapses), so it is zeroed and
+         infoGroup's gap is the only spacing, as for every other row in this
+         column. */
       .dialog-community-info > .step-detail { margin-top: 0; }
-      /* The verdict sentence is this section's own headline fact, not a
-         secondary detail the way every other .step-detail is in the
-         timeline (there, it always sits under that step's own bold title,
-         correctly subordinate to it) -- direct user feedback, 2026-12-06,
-         from a real screenshot: it read as no more important than "Other
-         jumps to this version" right below it, barely bigger than that
-         .hint text. Back to this page's own normal 14px/primary-color line
-         (matching what the .dialog-community-verdict-line it replaced
-         already had), scoped to just the sentence's own span, not the
-         whole .step-detail-icon-content wrapper around it -- the reason
-         list/"N more" hint nested inside that wrapper stay exactly as
-         secondary as the timeline's own copy. */
+      /* The verdict sentence is this section's headline fact, unlike every
+         other .step-detail in the timeline, which sits under its step's bold
+         title. It looked no more important than "Other jumps to this version"
+         below it, barely bigger than that .hint text, so it gets this page's
+         normal 14px primary-colour line (like the .dialog-community-verdict-
+         line it replaced), scoped to the sentence's span, not the whole .step-
+         detail-icon-content wrapper, so the reason list and "N more" hint
+         inside stay as secondary as in the timeline. */
       .dialog-community-info .step-detail-icon-content > span {
         font-size: var(--ha-font-size-m, 14px);
         color: var(--primary-text-color);
       }
-      /* Same 18px the "Other jumps" rows right below (still plain
-         .dialog-community-verdict-line ones) already use -- left at the
-         timeline's own smaller 16px here, this line's icon would read as
-         less prominent than a less important fact's own icon right under
-         it, backwards from the text-size fix just above. */
+      /* The same 18px as the "Other jumps" rows below (still plain .dialog-
+         community-verdict-line); the timeline's smaller 16px would make this
+         line's icon look less prominent than the less important facts' icons
+         under it. */
       .dialog-community-info > .step-detail-icon > ha-svg-icon {
         --mdc-icon-size: 18px;
       }
-      /* :not([hidden]), same reasoning as .dialog-community-section above
-         (found live there 2026-07-22, same bug independently found here via
-         a screenshot 2026-07-29): a bare class selector ties the UA's own
-         [hidden] rule in specificity and wins by coming later in the
-         cascade, so verdictRow.hidden = true (_buildCommunitySection, for
-         "you have no vote of your own, but others do -- the aggregate row
-         below already covers it") silently failed to hide anything, leaving
-         its stale "No one's reported on this jump yet." placeholder text
-         (set at build time, before the real fetch resolves) visibly
-         contradicting the aggregate/trusted-vote rows right below it. */
+      /* :not([hidden]), for the same reason as .dialog-community-section
+         above: a bare class ties the UA's [hidden] rule in specificity and
+         wins by coming later, so verdictRow.hidden = true
+         (_buildCommunitySection, when you have no vote but others do and the
+         aggregate row covers it) didn't hide anything, and its stale "No one's
+         reported on this jump yet." placeholder contradicted the rows below. */
       .dialog-community-verdict-line:not([hidden]) { display: flex; align-items: center; gap: var(--ha-space-2, 8px); }
       .dialog-community-verdict-line ha-svg-icon { --mdc-icon-size: 18px; flex-shrink: 0; }
-      /* buildReleaseNotesLoader's own placeholder -- centered, same small
-         fixed footprint regardless of how long the notes it's standing in
-         for turn out to be, so removing it never itself causes a jump. */
+      /* buildReleaseNotesLoader's placeholder: centred, with the same small
+         fixed footprint however long the notes turn out, so removing it never
+         causes a jump by itself. */
       .release-notes-loader { display: flex; justify-content: center; padding: var(--ha-space-4, 16px) 0; }
-      /* Each reported problematic reason (category line + its own optional
-         notes/link) as one visually grouped block -- direct user feedback,
-         2026-07-29, from an actual screenshot: notes/link floating as
-         plain unindented lines read as orphaned, disconnected from the
-         category line above them, especially with more than one reason
-         stacked back to back. Indented to align under the category text
-         itself (18px icon + 8px gap), not under the icon. */
+      /* Each reported problematic reason (category line plus optional notes
+         and link) as one grouped block, because notes and links as unindented
+         lines looked disconnected from their category, especially with several
+         reasons stacked. Indented to align under the category text (18px icon
+         plus 8px gap), not under the icon. */
       .community-reason-item:not(:first-child) { margin-top: var(--ha-space-2, 8px); }
       .community-reason-item > .hint { margin-left: 26px; margin-top: var(--ha-space-1, 4px); }
-      /* The category label itself (e.g. "Breaking change") -- found by
-         review, 2026-08-19: .dialog-community-verdict-line has no font-size/
-         color of its own, so here, nested one level down inside a reason
-         item, it silently inherited the surrounding dialog's own full-size/
-         primary-color text -- reading as heavier than the .hint notes/link
-         directly below it, almost as heavy as a timeline step's own title.
-         Scoped to .community-reason-item specifically, not the bare class,
-         so this stays untouched. The primary verdict sentence in
-         _buildCommunitySection/addCommunityDetail moved off this class
-         entirely, 2026-12-06 (see addDetailWithIcon below instead). */
+      /* The category label (such as "Breaking change"): .dialog-community-
+         verdict-line has no font size or colour of its own, so nested inside a
+         reason item it inherited the dialog's full-size primary text and
+         looked heavier than the .hint notes below, almost like a step title.
+         Scoped to .community-reason-item, so the bare class stays untouched.
+         The primary verdict sentence in _buildCommunitySection and
+         addCommunityDetail no longer uses this class (see addDetailWithIcon
+         below). */
       .community-reason-item .dialog-community-verdict-line {
         font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color);
       }
-      /* buildReasonList's own several-reasons list, a real <ul>, native
-         bullet markers instead of a repeated alert icon per line (see that
-         function's own comment, direct user feedback, 2026-11-29). Keyed
-         off .step-detail-icon-content, not off .step-content/.dialog-
-         community-info (found by review, 2026-12-06: addDetailWithIcon's
-         own return value is always a .step-detail-icon-content wrapper
-         regardless of which ancestor called it, the real constant here,
-         so a third caller never needs a third duplicated selector branch)
-         -- it already lines up under the sentence text and inherits
-         .step-detail's own font-size/color, no margin/size/color of its
-         own needed here, only the bullet's own left padding and spacing
-         between several reasons. */
+      /* buildReasonList's list of several reasons, a real <ul> with native
+         bullets instead of an alert icon per line (see that function). Keyed
+         on .step-detail-icon-content rather than .step-content or .dialog-
+         community-info, because addDetailWithIcon always returns that wrapper
+         whichever ancestor calls it, so a new caller needs no extra selector.
+         It already lines up under the sentence and inherits .step-detail's
+         font size and colour; only the bullet's left padding and spacing
+         between reasons are needed. */
       .step-detail-icon-content .community-reason-list {
         margin: 0;
         padding-left: var(--ha-space-5, 20px);
@@ -10027,13 +9829,10 @@ class UpdateManagerPanel extends HTMLElement {
       }
       .dialog-vote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ha-space-2, 8px); }
       .dialog-vote > div { width: 100%; }
-      /* :not(:first-child), not an unconditional margin-top -- found live,
-         2026-07-22: Journey B's form has no intro paragraph before it (it's
-         formContainer's own first child there), so this used to double up
-         with .dialog-vote's own flex gap above it, one gap too many between
-         the buttons and the form. Journey A's intro paragraph still gets
-         this same spacing below it, since ha-form isn't the first child
-         there. */
+      /* :not(:first-child) rather than an unconditional margin-top, because
+         Journey B's form is formContainer's first child (no intro paragraph),
+         where this doubled up with .dialog-vote's flex gap. Journey A's intro
+         paragraph still gets this spacing below it. */
       .dialog-vote ha-form:not(:first-child) { margin-top: var(--ha-space-2, 8px); }
       .dialog-vote ha-form { display: block; }
       .dialog-community-confirmed { color: var(--primary-text-color); }
@@ -10043,32 +9842,25 @@ class UpdateManagerPanel extends HTMLElement {
         font-family: var(--ha-font-family-code, monospace); font-size: var(--ha-font-size-2xl, 28px);
         letter-spacing: 0.15em; margin: var(--ha-space-2, 8px) 0;
       }
-      /* The dialog's own "title card" (icon, name, status), styled as its
-         own bordered box, direct user feedback, 2026-11-05, same
-         treatment (border/radius/padding) as the Settings tab's own
-         .general-enabled-row. Icon stacked above the name/status, not
-         beside it (a further revision the same day): no single real HA
-         page actually does this exact arrangement (checked: Settings >
-         Devices & services's own integration cards keep the icon beside
-         the text, not above it), this is this project's own design,
-         kept to HA's own real spacing/typography tokens throughout rather
-         than inventing new values. Replaces the former right-aligned
-         .state column (the status moved into .dialog-header-status
-         instead, see _openDetailDialog's own comment) and the plain
-         .dialog-content hr divider .timeline used to draw right underneath
-         it (see .timeline's own comment): this box is the boundary now, a
-         second one directly below it just doubled up. */
+      /* The dialog's title card (icon, name, status) as its own bordered box,
+         with the same border, radius and padding as the Settings tab's
+         .general-enabled-row. The icon sits above the name and status rather
+         than beside it; no HA page does exactly this (integration cards keep
+         the icon beside the text), so it is this project's own design, using
+         HA's spacing and typography tokens throughout. Replaces the former
+         right-aligned .state column (the status moved into .dialog-header-
+         status, see _openDetailDialog) and the .dialog-content hr divider
+         .timeline drew underneath (see .timeline): this box is the boundary
+         now, and a second one below it doubled up. */
       .dialog-header {
         display: flex; flex-direction: column; align-items: center; text-align: center;
         gap: var(--ha-space-2, 8px);
         border-radius: 8px;
         padding: var(--ha-space-4, 16px);
       }
-      /* 64px, not state-badge's own real default (40px, confirmed against
-         its actual source), direct user feedback, 2026-11-05: the icon
-         is this card's own one focal point now that it sits alone above
-         the text, rather than sharing a row with it. Scoped to this one
-         header only, not a global override. */
+      /* 64px rather than state-badge's 40px default, because the icon is this
+         card's one focal point now that it sits alone above the text. Scoped
+         to this header only. */
       .dialog-header state-badge { width: 64px; height: 64px; }
       /* The fallback mdi icon (no entity_picture at all, almost always a
          custom card) never grew to match: a real picture is painted as
@@ -10085,59 +9877,34 @@ class UpdateManagerPanel extends HTMLElement {
          36px, not a literal 64:40 scale-up of the 24px default (38.4px):
          close to that same ratio, rounded to a plainer number. */
       .dialog-header state-badge { --mdc-icon-size: 36px; }
-      /* .has-logo (see this card's own JS comment for why): a fixed wide
-         box instead of the 64px square above, for an unusually wide
-         wordmark, and background-size: contain instead of state-badge's
-         own real "cover" default, so the whole logo actually fits rather
-         than getting cropped to fill a square. width: auto was tried
-         first and found live, 2026-11-05, to not actually work: state-
-         badge renders no child content at all for a picture (confirmed
-         against its real source, just a background-image set directly on
-         the host), so an empty box has nothing of its own to auto-size
-         width against and collapses toward zero instead. background-
-         repeat: no-repeat, also found live the same day: state-badge's own
-         real :host CSS never sets this either way, so the plain CSS
-         default (repeat) tiled a second, partial copy of the logo into
-         whatever empty space contain left in this wider box. */
-      /* background-position: center, also found live, 2026-11-05: the
-         plain CSS default (0% 0%, top-left) left whatever empty space
-         contain didn't fill sitting at the bottom/right instead of split
-         evenly, so a logo not exactly matching this box's own ratio sat
-         pinned to the top, its own real bottom edge landing
-         well short of the box's own rounded bottom corners below it
-         (border-radius: 0 here for the same reason: a contain-fitted
-         image this box doesn't exactly fill rarely touches its own
-         rounded corners at all, so that radius was never doing anything
-         but confusing exactly this). .has-no-radius in this selector too,
-         not just .has-logo: every entity in this whole panel is domain
-         "update" (state-badge's own getClass(), confirmed against its real
-         source), so .has-no-radius is always present right alongside
-         .has-logo, and that class's own border-radius rule below this one
-         (same specificity otherwise, later in the stylesheet) would
-         silently win the radius back without this, found live the same
-         day: a stray rounded corner still showing after border-radius: 0
-         was already set here. */
+      /* .has-logo (see this card's JS comment): a fixed wide box instead of
+         the 64px square, for a wide wordmark, with background-size: contain
+         instead of state-badge's "cover", so the whole logo fits rather than
+         being cropped. width: auto doesn't work, because state-badge renders
+         no child content for a picture (just a background-image on the host),
+         so the empty box collapses toward zero. background-repeat: no-repeat,
+         because state-badge's :host never sets it, and the CSS default
+         (repeat) tiled a partial second copy into the space contain left. */
+      /* background-position: center, because the default (0% 0%, top left) put
+         the space contain didn't fill at the bottom and right, so a logo with
+         a different ratio sat pinned to the top, short of the box's bottom
+         corners. border-radius: 0 for the same reason: a contained image that
+         doesn't fill the box rarely touches its rounded corners. .has-no-
+         radius is in this selector too, because every entity in this panel is
+         in the "update" domain, for which state-badge's getClass() always adds
+         has-no-radius next to .has-logo, and that class's border-radius rule
+         below (same specificity, later) would otherwise win the radius back. */
       .dialog-header state-badge.has-no-radius.has-logo {
         width: 160px; height: 84px; background-size: contain; background-repeat: no-repeat;
         background-position: center; background-color: transparent; border-radius: 0;
       }
-      /* Rounded corners on every badge in this whole panel (list rows on
-         both tabs, this header), not just this header's own bigger one,
-         direct user feedback, 2026-11-05: "daar wordt alles net wat
-         vriendelijker van". Targets .has-no-radius specifically, not
-         .has-image (tried first, found live the same session: state-badge's
-         own real getClass() (confirmed against its actual source)
-         hardcodes has-no-radius: true for every entity in the "update"
-         domain specifically, regardless of whether it has a real picture or
-         not, has-image is genuinely unreachable for every entity this whole
-         panel ever shows). --ha-border-radius-md (8px, confirmed against
-         its own real default), not --ha-picture-border-radius (12px): too
-         rounded on this rule's own 40px default row size, direct user
-         feedback the same session, the bigger 64px header icon below
-         keeps its own, separately tuned radius instead, scoped on top of
-         this one. Both turned down a notch further: rows from
-         --ha-border-radius-md (8px) to -sm (4px), the header from -lg
-         (12px) to -md (8px). */
+      /* Rounded corners on every badge in this panel (list rows on both tabs
+         and this header), because it makes everything a little friendlier.
+         Targets .has-no-radius rather than .has-image, because state-badge's
+         getClass() hardcodes has-no-radius: true for every "update" entity,
+         picture or not, so has-image is unreachable here. Rows use --ha-
+         border-radius-sm (4px); the larger 64px header icon gets its own
+         radius (-md, 8px) on top of this rule. */
       state-badge.has-no-radius { border-radius: var(--ha-border-radius-sm, 4px); }
       .dialog-header state-badge.has-no-radius { border-radius: var(--ha-border-radius-md, 8px); }
       .dialog-header-info { display: flex; flex-direction: column; align-items: center; gap: var(--ha-space-2, 8px); min-width: 0; max-width: 100%; }
@@ -10168,31 +9935,23 @@ class UpdateManagerPanel extends HTMLElement {
          already use elsewhere in this panel, not a one-off treatment. */
       .dialog-header-identity { color: var(--secondary-text-color); font-size: var(--ha-font-size-s, 13px); }
       .dialog-header-identity-link { color: var(--primary-color); text-decoration: underline; cursor: pointer; }
-      /* The update-detail dialog's own timeline (_buildTimeline), replacing
-         the old readyAlert/statusAlert/heldBackAlert stack -- .step/.step-
-         start/.step-icon/.step-line/.step-content and the rules below are
-         a translation of Home Assistant's own real ha-timeline
-         component's actual static styles (confirmed against its real
-         source, src/components/trace/ha-timeline.ts), not an
-         approximation: every selector below is that component's own
-         :host/:host([not-enabled])/:host(:not([lastItem]))/ha-svg-icon/
-         .line/.content rule, same property values, just :host and its
-         own attribute selectors renamed to .step and its own child
-         classes (.not-enabled/.last) since the real element itself
-         turned out to only be registered once the Automation Trace
-         panel's own JS chunk happens to already be loaded in the browser
-         (direct user feedback, 2026-08-12, found live: outline visible,
-         markers/icons not, in a session that had never opened that other
-         panel) -- this reproduces its look without that dependency.
-         --timeline-color and its own --timeline-ball-color/
-         --timeline-line-color overrides are the same real custom
-         properties too, not renamed. One deliberate deviation: the real
-         component's own [raised] 1.3x icon scale (used there for
-         automation trace's own "currently executing" emphasis) isn't
-         used here at all -- direct user feedback, 2026-08-12, tried
-         faithfully first: looked messy for this dialog's own "active
-         step" case, --timeline-color's own color change already carries
-         that emphasis on its own. */
+      /* The update-detail dialog's timeline (_buildTimeline). .step, .step-
+         start, .step-icon, .step-line, .step-content and the rules below
+         translate HA's ha-timeline component's static styles
+         (src/components/trace/ha-timeline.ts): each selector is that
+         component's :host, :host([not-enabled]), :host(:not([lastItem])), ha-
+         svg-icon, .line or .content rule with the same values, with :host and
+         its attribute selectors renamed to .step and its classes (.not-
+         enabled, .last). The element itself is only registered once the
+         Automation Trace panel's JS chunk has loaded in the browser, so in a
+         session that never opened that panel the outline showed without
+         markers or icons; this reproduces the look without that dependency.
+         --timeline-color, --timeline-ball-color and --timeline-line-color are
+         the component's real custom properties. One deliberate deviation: the
+         component's [raised] 1.3x icon scale (automation trace's "currently
+         executing" emphasis) isn't used, because it looked messy here and
+         --timeline-color's colour change already carries the emphasis of the
+         active step. */
       .step { display: flex; flex-direction: row; }
       .step:not(.last) { min-height: 50px; }
       .step-start {
@@ -10204,36 +9963,31 @@ class UpdateManagerPanel extends HTMLElement {
         color: var(--timeline-ball-color, var(--timeline-color, var(--secondary-text-color)));
         border-radius: var(--ha-border-radius-circle);
       }
-      /* Neutral and dimmed by default -- not this step's own
-         --timeline-color at all (an active/blocked/upcoming step's own
-         line no longer implies "the path ahead already happened", see
-         addStep's own .done comment), and opacity-dimmed the same 0.5
-         ratio .not-enabled's own icon already uses, not full-strength
-         --secondary-text-color -- direct user feedback, 2026-08-14: a
-         solid grey line read as more prominent than the dimmed grey
-         icons right next to it. */
+      /* Neutral and dimmed by default rather than the step's --timeline-color,
+         so an active, blocked or upcoming step's line doesn't suggest the path
+         ahead already happened (see addStep's .done comment). Dimmed with the
+         same 0.5 opacity as .not-enabled's icon rather than solid --secondary-
+         text-color, which looked more prominent than the dimmed icons next to
+         it. */
       .step-line { flex: 1; width: 2px; background-color: var(--secondary-text-color); opacity: 0.5; margin: 4px 0; }
-      /* Only a genuinely done step's own line picks up its real
-         --timeline-color (success), at full strength -- that segment of
-         the journey has actually completed. */
+      /* Only a done step's line takes its --timeline-color (success) at full
+         strength, because that segment of the journey is complete. */
       .step.done .step-line {
         background-color: var(--timeline-line-color, var(--timeline-color, var(--secondary-text-color)));
         opacity: 1;
       }
-      /* The real component never renders this element at all for its own
-         lastItem (a conditional in its own template, see this rule's own
-         intro comment) -- .step-line here is always created regardless
-         (addStep doesn't know yet which step will end up last), so it
-         needs this explicit suppression instead. */
+      /* The real component doesn't render this element for its lastItem (a
+         conditional in its template, see the timeline comment above). .step-
+         line is always created here, because addStep doesn't know which step
+         will be last, so it needs this explicit suppression. */
       .step.last .step-line { display: none; }
       .step-content { margin-top: 2px; }
       .step:not(.last) .step-content { padding-bottom: 16px; }
-      /* The custom-message block's own divider (_buildTimeline, between
-         that block and the real steps below it) -- .dialog-content
-         hr.custom-message-divider, not just .custom-message-divider:
-         needs a higher specificity than the plain .dialog-content hr
-         rule above (which this overrides on purpose, margin: 0 there)
-         to win regardless of declaration order. */
+      /* The custom-message block's divider (_buildTimeline, between that block
+         and the steps): .dialog-content hr.custom-message-divider rather than
+         .custom-message-divider, because it needs a higher specificity than
+         the plain .dialog-content hr rule above (margin: 0 there) regardless
+         of declaration order. */
       .dialog-content hr.custom-message-divider { margin: var(--ha-space-3, 12px) 0; }
       /* Experiment, easy to revert (just restore the plain
          "padding-top: var(--ha-space-3, 12px)" declaration this replaced,
@@ -10261,91 +10015,68 @@ class UpdateManagerPanel extends HTMLElement {
       .step-title { font-size: var(--ha-font-size-m, 14px); font-weight: var(--ha-font-weight-medium, 500); }
       .step-time { font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
       .step-detail { margin: var(--ha-space-1, 4px) 0 0; font-size: var(--ha-font-size-s, 13px); color: var(--secondary-text-color); }
-      /* Same icon+gap shape as .dialog-community-verdict-line below (the
-         standalone Community section, still used by History's own Journey
-         B) -- direct user feedback, 2026-08-14: the timeline's own
-         community detail needed the same recognizable icon as the
-         verdict pill/badge elsewhere in this panel, not plain text alone.
-         .step-detail's own font-size/color above still applies (this is
-         still a .step-detail), only icon+gap layout is added here. */
+      /* The same icon and gap shape as .dialog-community-verdict-line below
+         (the standalone Community section, still used by History's Journey B),
+         so the timeline's community detail has the same recognisable icon as
+         the verdict pill elsewhere in this panel. .step-detail's font size and
+         colour still apply; only the icon and gap layout are added. */
       .step-detail-icon { display: flex; align-items: center; gap: var(--ha-space-1, 4px); }
       .step-detail-icon ha-svg-icon { --mdc-icon-size: 16px; flex-shrink: 0; }
-      /* addDetailWithIcon's own text wrapper, a flex column, so a caller
-         can append further block content (addCommunityDetail's own
-         buildReasonList) right after the text and have it line up under
-         that text by construction, not via a margin guessed to match the
-         icon's width (direct user feedback, 2026-11-29, a fragile fix
-         this replaces outright). Icon aligned to the top of this column,
-         not vertically centered across however tall it grows once a list
-         is inside it, scoped by :has() so addDetailWithInfoButton's own
-         single-line span+button row (same .step-detail-icon class, never
-         has this wrapper) keeps its own center alignment untouched. */
+      /* addDetailWithIcon's text wrapper is a flex column, so a caller can
+         append block content (addCommunityDetail's buildReasonList) right
+         after the text and have it line up under the text by construction
+         rather than through a margin guessed to match the icon width. The icon
+         aligns to the top of this column instead of centring across a growing
+         list, scoped with :has() so addDetailWithInfoButton's single-line span
+         and button row (same .step-detail-icon class, never this wrapper)
+         keeps its centre alignment. */
       .step-detail-icon:has(> .step-detail-icon-content) { align-items: flex-start; }
       .step-detail-icon-content { display: flex; flex-direction: column; gap: var(--ha-space-1, 4px); }
-      /* xs, next to 13px .step-detail text, not ha-icon-button's own
-         default 48px touch target. --mdc-icon-button-size (tried first)
-         is a dead property on this real component, confirmed against
-         its real current source: ha-icon-button now wraps ha-button, and
-         reads --ha-icon-button-size instead (--mdc-icon-button-size isn't
-         read anywhere in it at all), so the 48px default silently stayed
-         in effect, leaving a lot of empty space above/below the row's own
-         text, confirmed live 2026-11-27. --ha-icon-button-padding-inline
-         zeroed too, its own separate horizontal-only padding hook, same
-         real source. --mdc-icon-size stays: that one genuinely is read by
-         ha-svg-icon itself (confirmed live by the line above this one,
-         already working), a different component from ha-icon-button. */
+      /* xs, next to 13px .step-detail text, rather than ha-icon-button's
+         default 48px touch target, which left a lot of empty space around the
+         row's text. ha-icon-button now wraps ha-button and reads --ha-icon-
+         button-size (--mdc-icon-button-size isn't read anywhere in it). --ha-
+         icon-button-padding-inline, its separate horizontal padding hook, is
+         zeroed too. --mdc-icon-size stays, because ha-svg-icon itself reads
+         it. */
       .step-detail-info-button {
         --ha-icon-button-size: 20px;
         --ha-icon-button-padding-inline: 0;
         --mdc-icon-size: 16px;
         flex-shrink: 0;
       }
-      /* This step's own shared action row (getActionsRow) -- its own
-         primary action (Force ready/Unskip/Cancel) plus, when present, the
-         report/update-report toggle (_buildVoteControls's own toggleBtn,
-         handed this same row via addReportControls), main action first. */
+      /* The step's shared action row (getActionsRow): its primary action
+         (Force ready, Unskip or Cancel) plus, when present, the report toggle
+         (_buildVoteControls' toggleBtn, given the same row by
+         addReportControls), main action first. */
       .step-actions { margin-top: var(--ha-space-2, 8px); display: flex; align-items: center; gap: var(--ha-space-2, 8px); flex-wrap: wrap; }
       ha-alert { display: block; }
       .dialog-rows { display: flex; flex-direction: column; }
-      /* No gap/padding/font-size overrides -- more-info-update.ts's own
-         .row is exactly this and nothing else, confirmed against its real
-         static styles, not approximated. */
+      /* No gap, padding or font-size overrides: more-info-update.ts's .row is
+         exactly this. */
       .row { margin: 0; display: flex; flex-direction: row; justify-content: space-between; }
-      /* Timeline of ha-cards, same building block/spacing as the Settings
-         tab's own .settings-cards (direct user feedback: the old plain
-         <ul> "felt nothing like HA"). */
+      /* A timeline of ha-cards with the same building blocks and spacing as
+         the Settings tab's .settings-cards, because a plain <ul> didn't feel
+         like HA. */
       .dialog-history { display: flex; flex-direction: column; gap: var(--ha-space-2, 8px); }
       .dialog-history ha-card { margin: 0; }
-      /* padding: 0, not just no extra top override. The shared
-         .card-content rule (used by every card in this file, Settings
-         included) already sets 0 16px 16px on its own, which must be
-         canceled here explicitly, not merely left un-added-to. Changed
-         2026-07-22, direct user feedback: "enorme padding om de items".
-         ha-list-item-button (every entry now, see _openDetailDialog)
-         already carries its own generous, native padding, and 2026-07-23's
-         unification means there's no longer a plain-fallback row without
-         one to account for separately. */
+      /* padding: 0, explicitly cancelling the shared .card-content rule's 0
+         16px 16px, because ha-list-item-button (used for every entry, see
+         _openDetailDialog) already has generous native padding, and every
+         entry now uses it. */
       .dialog-history-card { padding: 0; font-size: var(--ha-font-size-s, 13px); }
-      /* font-size reset, not inherited: .dialog-history-card shrinks its
-         whole content area to 13px (a deliberately compact timeline row),
-         which would otherwise also shrink ha-list-item-button's own
-         headline/supporting-text below the normal size that same
-         component uses elsewhere in this file (Updates list), looking and
-         feeling noticeably weaker by comparison. Direct user feedback. */
+      /* font-size reset: .dialog-history-card shrinks its content to 13px (a
+         compact timeline row), which would otherwise shrink ha-list-item-
+         button's headline and supporting text below the size it has elsewhere
+         in this file (the Updates list), looking noticeably weaker. */
       .dialog-history-card ha-list-item-button { font-size: var(--ha-font-size-m, 14px); }
-      /* font-size reset, same reasoning as ha-list-item-button above: the
-         community/vote section embedded per entry (2026-07-25) is an
-         action, not passive changelog text, and should read the same size
-         it does in the pending-update dialog, not shrunk to this card's
-         own compact 13px scope. No margin-top here anymore -- see the
-         .dialog-history-notes-wrap flex-gap rule further down, which now
-         governs spacing between this, the facts block, the divider, the
-         heading, and the notes uniformly (2026-08-01, direct user
-         feedback: hand-placed margin-top on each of these one at a time,
-         every time a gap was found missing somewhere, kept producing a new
-         inconsistency each time, wanted fixed properly this time -- a single
-         gap on their shared, already-non-flex parent replaces all of that
-         with one rule that can't drift out of sync with itself). */
+      /* font-size reset, as for ha-list-item-button above: the community and
+         vote section in each entry is an action, not passive changelog text,
+         so it should read at the same size as in the pending-update dialog. No
+         margin-top here: the .dialog-history-notes-wrap flex-gap rule below
+         governs the spacing between this, the facts block, the divider, the
+         heading and the notes, with one rule instead of separate margins that
+         kept drifting apart. */
       /* The chevron every history entry now has, expanding its own facts
          block (and changelog, if any) in place (see ICON_CHEVRON_DOWN/
          _openDetailDialog). Rotates on toggle the same way
@@ -10356,50 +10087,34 @@ class UpdateManagerPanel extends HTMLElement {
         transition: transform 150ms ease-in-out;
       }
       .dialog-history-chevron.open { transform: rotate(180deg); }
-      /* Matches ha-list-item-button's own horizontal inset above it, so the
-         expanded changelog's left/right edges line up with the row's own
-         text instead of sitting flush against the card's true edges.
-         display: flex + gap (2026-08-01, direct user feedback, fixed
-         properly rather than patched again): every one of the facts block, the Community section, the
-         release-notes divider, its heading, and its markdown content is a
-         direct child of this element. It used to have no display/gap of
-         its own at all, so each of those needed its own hand-placed
-         margin-top to get any spacing from whatever came before it --
-         found repeatedly missing, one element at a time, each fix
-         producing a new inconsistency somewhere else (a 12px gap here, an
-         8px gap there, zero gap somewhere no one had checked yet). One
-         gap, on the actual shared parent, is the fix that can't drift back
-         out of sync with itself the way five separate margin-top rules
-         could. Same reasoning applied to font-size here too (found by
-         review): .dialog-community-section, .row, and ha-markdown each had
-         their own separate "font-size: var(--ha-font-size-m, 14px)" reset
-         scattered across this stylesheet -- one on the shared parent,
-         inherited by all three (nothing under it sets its own font-size),
-         replaces all of them. :not([hidden]), not a bare selector -- same
-         reasoning as .dialog-community-section's own guard earlier in this
-         file: a bare class selector has the same specificity as the UA's
-         own [hidden] rule, and since this one comes later in the
-         stylesheet it would otherwise win and keep a collapsed entry's own
-         hidden expand area visible. */
+      /* Matches ha-list-item-button's horizontal inset above, so the expanded
+         changelog's edges line up with the row's text instead of the card's
+         edges. display: flex with gap, because the facts block, the Community
+         section, the release-notes divider, its heading and its markdown are
+         all direct children here; without a gap each needed its own margin-
+         top, and those kept ending up inconsistent (12px here, 8px there, zero
+         elsewhere). One gap on the shared parent can't drift. The font size is
+         set here once and inherited by .dialog-community-section, .row and ha-
+         markdown (none set their own), replacing three separate resets.
+         :not([hidden]) for the same reason as .dialog-community-section's
+         guard earlier: a bare class has the same specificity as the UA's
+         [hidden] rule and, coming later, would keep a collapsed entry's expand
+         area visible. */
       .dialog-history-notes-wrap:not([hidden]) {
         display: flex; flex-direction: column; gap: var(--ha-space-3, 12px);
         padding: 0 var(--ha-space-4, 16px) var(--ha-space-4, 16px);
         font-size: var(--ha-font-size-m, 14px);
       }
-      /* The individual fact rows (Update available/Ready to update/
-         Installed/Install method/Backup) within that facts block need
-         their own, smaller gap between each other -- scoped to History
-         specifically, not a bare .dialog-rows rule: the pending-update
-         dialog's own top-level facts block (same buildKeyValueRows,
-         shared) deliberately has none at all (see .row's own comment
-         above -- "more-info-update.ts's own .row is exactly this and
-         nothing else"), and this must not change that. */
+      /* The individual fact rows (Update available, Ready to update,
+         Installed, Install method, Backup) in that block get their own smaller
+         gap. Scoped to History rather than a bare .dialog-rows rule, because
+         the pending-update dialog's facts block (the same shared
+         buildKeyValueRows) deliberately has none (see .row above: more-info-
+         update.ts's .row is exactly this), and that must not change. */
       .dialog-history-notes-wrap .dialog-rows { gap: var(--ha-space-2, 8px); }
-      /* font-size now inherited from .dialog-history-notes-wrap's own rule
-         above, not set here directly -- no padding-top either, that used
-         to be this element's only source of spacing from whatever came
-         before it, now redundant with (and inconsistent next to) the
-         uniform flex-gap above. */
+      /* font-size is inherited from .dialog-history-notes-wrap above, and
+         there is no padding-top, because the uniform flex gap above now
+         provides the spacing. */
       .dialog-history ha-markdown { display: block; }
       /* Same reasoning as .dialog-history's own rule above: ha-markdown
          defaults to inline, custom_message's own block (issue #34/#35)
