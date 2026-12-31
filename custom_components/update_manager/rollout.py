@@ -51,9 +51,9 @@ def next_ready_device(queue: RolloutQueue, now: datetime) -> str | None:
 
 def mark_installed(queue: RolloutQueue, device_id: str, when: datetime) -> RolloutQueue:
     """Returns a new queue with `device_id` marked installed at `when`.
-    Raises ValueError if device_id isn't a pending entry in this queue --
-    callers are expected to only mark devices next_ready_device actually
-    returned, not to call this speculatively."""
+    Raises ValueError if device_id isn't a pending entry in this queue;
+    callers should only mark devices next_ready_device returned, not call
+    this speculatively."""
     updated: list[RolloutEntry] = []
     found = False
     for entry in queue.entries:

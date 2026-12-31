@@ -22,12 +22,12 @@ class RetentionPolicy(NamedTuple):
 # just a single snapshot).
 DEFAULT_POLICY = RetentionPolicy(fresh_days=90, per_entity_floor=2)
 
-# websocket_api.py's own _handle_install_log default (unpaginated) page --
-# a shorter window than DEFAULT_POLICY above, tuned to match the panel's
-# own historySections buckets (Today..This month) rather than to how long
-# release_notes text is worth keeping on disk. Reuses the same per-entity-
-# floor concept for the same reason: a rarely-updating entity's history
-# must not be missing on first load just because it's older than 30 days.
+# websocket_api.py's _handle_install_log default (unpaginated) page: a shorter
+# window than DEFAULT_POLICY above, matching the panel's historySections
+# buckets (Today to This month) rather than how long release_notes text is
+# worth keeping. Reuses the per-entity floor for the same reason: a rarely
+# updating entity's history must not be missing on first load just because it
+# is older than 30 days.
 DEFAULT_PAGE_POLICY = RetentionPolicy(fresh_days=30, per_entity_floor=2)
 
 # Only used if DEFAULT_POLICY still leaves the store over max_bytes, which
@@ -104,12 +104,11 @@ def enforce_byte_backstop(
         current_size = serialized_size(entries)
         if current_size <= max_bytes:
             return
-    # Tracks size as a running estimate (each removed entry's own
-    # serialized length, not the whole remaining list's) rather than
-    # calling serialized_size(entries) again on every single deletion --
-    # that would re-serialize the whole (shrinking, but still large) list
-    # once per entry removed, O(n) reserializations of an O(n) list for
-    # what only needs to be roughly, not exactly, under max_bytes.
+    # Tracks the size as a running estimate (each removed entry's serialized
+    # length) instead of calling serialized_size(entries) after every deletion,
+    # which would re-serialize the whole list once per removed entry, O(n)
+    # reserializations of an O(n) list, when it only needs to end up roughly
+    # under max_bytes.
     while len(entries) > 1 and current_size > max_bytes:
         removed = entries.pop(0)
         current_size -= len(json.dumps(removed)) + 1

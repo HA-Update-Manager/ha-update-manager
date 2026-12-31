@@ -34,10 +34,10 @@ _UBISYS_CHANGE_LOG_URL = "https://www.ubisys.de/en/support/firmware/change-logs-
 
 
 def _is_light_device(hass: HomeAssistant, device_id: str) -> bool:
-    """Whether device_id has at least one entity in the light domain --
-    mirrors Zigbee2MQTT's own OTALink component, which picks its Philips
-    "lamps" vs "accessories" release-notes page the same way (does this
-    device's own exposes list a light feature)."""
+    """Whether device_id has at least one entity in the light domain,
+    mirroring Zigbee2MQTT's OTALink component, which picks its Philips
+    "lamps" or "accessories" release-notes page the same way (whether the
+    device exposes a light feature)."""
     registry = er.async_get(hass)
     return any(
         entry.domain == "light" for entry in er.async_entries_for_device(registry, device_id)

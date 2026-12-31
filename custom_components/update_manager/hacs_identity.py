@@ -14,10 +14,10 @@ from .semver import is_calendar_version, strip_version_prefix
 
 _RELEASE_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/releases/(?:tag/)?(.+)$")
 
-# A blueprint's own source_url points at the file itself, not a release --
+# A blueprint's source_url points at the file itself, not a release:
 # github.com/<owner>/<repo>/blob/<branch>/<path/to/file.yaml>. The branch
-# segment is matched but discarded: not part of the identity, and blueprint
-# authors are free to point source_url at any branch.
+# segment is matched but discarded, because it isn't part of the identity and
+# authors may point source_url at any branch.
 _BLUEPRINT_URL_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/blob/[^/]+/(.+)$")
 
 
@@ -43,11 +43,10 @@ def extract_hacs_identity(release_url: str | None) -> tuple[str, str, str] | Non
 
 
 def extract_blueprint_identity(source_url: str | None) -> tuple[str, str, str] | None:
-    """(owner, repo, path-within-repo) from a blueprint's own source_url, or
-    None if it's missing or doesn't match a github.com blob URL at all --
-    not every blueprint author sets source_url (see
-    device_identity.py's async_spook_blueprint_info), and nothing requires
-    the ones that do to point at GitHub specifically."""
+    """(owner, repo, path-within-repo) from a blueprint's source_url, or
+    None if it is missing or isn't a github.com blob URL. Not every
+    blueprint author sets source_url (see device_identity.py's
+    async_spook_blueprint_info), and nothing requires it to point at GitHub."""
     if not source_url:
         return None
     match = _BLUEPRINT_URL_RE.match(source_url)

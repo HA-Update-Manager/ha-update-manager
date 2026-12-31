@@ -1,8 +1,7 @@
 """Pure logic for auto-install's "announce, don't just install" behaviour.
-No `homeassistant` imports, following the same pure-logic-first pattern as
-semver.py/staging.py
--- independently testable, and importable via the same importlib trick the
-existing tests use, bypassing pytest-homeassistant-custom-component.
+No `homeassistant` imports, like semver.py and staging.py, so it is
+testable on its own and importable through the tests' importlib trick,
+bypassing pytest-homeassistant-custom-component.
 
 An update reaching "ready" (staging.py) with auto-install enabled for its
 size (small/medium/large, see semver.py) doesn't get installed immediately:

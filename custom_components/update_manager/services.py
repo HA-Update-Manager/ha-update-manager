@@ -350,12 +350,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
         cached_result = data.release_notes_cache.get_pending(entity_id, from_version, to_version)
         if cached_result is not None:
             return cached_result
-        # Used for decoration (both here and in the upstream addendum) --
-        # always this entity's own base, cached release_url, never a
-        # GitHub-fallback's own corrected_url, exactly what the dialog's
-        # own _decorateReleaseNotes(notes, releaseUrl) call does too (it
-        # reads the same outer-scope, uncorrected releaseUrl regardless of
-        # which of the three sources actually produced the notes).
+        # Used for decoration (here and in the upstream addendum): always this
+        # entity's own cached release_url, never a GitHub fallback's
+        # corrected_url, like the dialog's _decorateReleaseNotes(notes,
+        # releaseUrl) call, which uses the uncorrected releaseUrl whichever
+        # source produced the notes.
         own = parse_release_url(release_url)
         own_owner, own_repo = (own[0], own[1]) if own else (None, None)
         # Needed by both the GitHub-compiled fallback below and the
@@ -411,10 +410,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
         # working on the trimmed, undecorated text.
         notes = trim_changelog_to_version(notes, from_version, to_version)
         notes = await _async_with_upstream_addendum(notes, own_owner, own_repo, from_version, to_version, access_token)
-        # find_self_reference_repo only as a fallback, own_owner/own_repo
-        # above (from release_url) always preferred when they resolve --
-        # see that function's own docstring for why (a Supervisor add-on's
-        # own update entity never sets release_url at all).
+        # find_self_reference_repo only as a fallback; own_owner and own_repo
+        # above (from release_url) win when they resolve. See that function's
+        # docstring for why (a Supervisor add-on's update entity never sets
+        # release_url).
         decorate_owner, decorate_repo = (own_owner, own_repo) if own_owner and own_repo else (
             find_self_reference_repo(notes, from_version) or (None, None)
         )
@@ -446,12 +445,11 @@ def async_setup_services(hass: HomeAssistant) -> None:
             "release_url": final_release_url,
             "from_version": from_version,
             "to_version": to_version,
-            # See this function's own `degraded` comment above --
-            # release_notes_prefetch.py's own cache reads this back to
-            # decide whether this result is worth retrying later. Not
-            # read by anything else: the live dialog/automation caller
-            # just gets today's best-effort notes either way, same as
-            # before this field existed.
+            # See this function's `degraded` comment above:
+            # release_notes_prefetch.py's cache reads this to decide whether
+            # the result is worth retrying later. Nothing else reads it; the
+            # live dialog or automation caller gets today's best-effort notes
+            # either way.
             "degraded": degraded,
             # Lets release_notes_prefetch.py refresh an old result so its
             # download counts stay current.

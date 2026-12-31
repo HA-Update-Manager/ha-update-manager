@@ -428,11 +428,10 @@ export const TRANSLATIONS = {
     // matches update_all's "<verb> all" shape.
     mark_all_ready: "Ready all",
     mark_all_ready_started_toast: (count) => (count === 1 ? "Marking 1 update ready…" : `Marking ${count} updates ready…`),
-    // The "Installing" section's own title (see _buildInstallingCard) --
-    // everything currently installing or held back (the tier gate or the
-    // Zigbee model gate, both server-side in rollout_manager.py), pulled
-    // out of "Ready to update" entirely rather than reordered there.
-    // Generalizes what used to be a per-Zigbee-group-only card.
+    // The "Installing" section's title (see _buildInstallingCard): everything
+    // installing or held back (the tier gate or the Zigbee model gate, both
+    // server-side in rollout_manager.py), taken out of "Ready to update"
+    // entirely rather than reordered there.
     installing_section_title: "Installing",
     // Shown instead of the timer badge for an entity held back by
     // install_tiers.py's tier gate. Generic, because the tier ahead can be
@@ -517,9 +516,9 @@ export const TRANSLATIONS = {
     // _renderVoteNudgeCandidate): a question about the user's experience,
     // matching the buttons under it.
     vote_nudge_heading: "How did this update treat you?",
-    // Skips to the next candidate without voting (see _advanceVoteNudge) --
-    // a plain, no-opinion way out for whoever genuinely doesn't know/care
-    // about this specific jump, distinct from either vote button above it.
+    // Skips to the next candidate without voting (see _advanceVoteNudge): a
+    // plain way out for someone without an opinion on this jump, separate from
+    // both vote buttons.
     vote_nudge_skip: "Skip",
     history_empty: "No updates logged yet.",
     // History's own date sections (see historySections), relative rather

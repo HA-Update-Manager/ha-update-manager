@@ -43,9 +43,9 @@ class StagingResult(NamedTuple):
 
 
 def wait_for_size(rules: StagingRules, size: Size) -> timedelta:
-    """The one place that maps a size to its field on StagingRules --
-    coordinator.py needs this same lookup for its own recorder-query
-    shortcut, so it imports this instead of re-deriving it."""
+    """The one place that maps a size to its StagingRules field;
+    coordinator.py imports it for its recorder-query shortcut instead of
+    deriving it again."""
     return {
         "small": rules.small_wait,
         "medium": rules.medium_wait,

@@ -338,13 +338,12 @@ class RolloutManager:
         # in-flight attempt or a manual override belongs to the current run,
         # and a new instance sees what is in_progress by itself.
         self._in_flight: dict[str, _InFlightInstall] = {}
-        # entity_id currently showing a "didn't finish" notification --
-        # purely to rebuild _refresh_stalled_notification's own single
-        # notification from the current, complete picture. Not persisted,
-        # same reasoning as self._in_flight above: a stall is a fact about
-        # the current runtime session, and _on_install_completed already
-        # clears this the moment a later attempt (auto or manual) actually
-        # succeeds, restart or not.
+        # entity_id currently showing a "didn't finish" notification, only used
+        # to rebuild _refresh_stalled_notification's single notification from
+        # the complete current picture. Not persisted, like self._in_flight
+        # above, because a stall belongs to the current runtime session, and
+        # _on_install_completed clears it as soon as a later attempt (auto or
+        # manual) succeeds, restart or not.
         self._stalled: set[str] = set()
         # Settings > Notifications toggles, passed in already derived from
         # entry.options (see install_manager.py's self._notify_settings).
@@ -384,10 +383,10 @@ class RolloutManager:
         self._dispatch_install: Callable[[dict[str, Any], Context | None], Awaitable[None]] | None = None
         self._unsub_install_listener: Callable[[], None] | None = None
         self._unsub_periodic_recheck: Callable[[], None] | None = None
-        # Fired by _async_save below, the one place every real mutation of
-        # self._queues/self._tier_blocked already funnels through to persist
-        # -- see async_add_change_listener's own docstring for why this
-        # exists (staging_skip.py's own re-evaluation trigger).
+        # Fired by _async_save below, through which every real mutation of
+        # self._queues and self._tier_blocked is persisted; see
+        # async_add_change_listener's docstring for why it exists
+        # (staging_skip.py's re-evaluation trigger).
         self._change_listeners: list[Callable[[], None]] = []
         # A separate list from self._change_listeners, whose contract is queue
         # and tier-blocked changes (staging_skip.py's trigger); this one is
@@ -473,11 +472,11 @@ class RolloutManager:
 
     async def async_load(self) -> None:
         data = await self._store.async_load() or {}
-        # "queues"/"tier_blocked" wrapper added alongside the tier gate --
-        # a file saved before that existed has the queues dict as the whole
-        # top-level payload, no wrapper at all. Read as that older shape
-        # whenever neither new key is present, so an in-flight Zigbee queue
-        # saved before this project's own update isn't silently dropped.
+        # The "queues" and "tier_blocked" wrapper was added with the tier gate,
+        # so a file saved before that has the queues dict as its whole
+        # top-level payload. It is read as that older shape when neither key is
+        # present, so an in-flight Zigbee queue saved before the update isn't
+        # dropped.
         if "queues" in data or "tier_blocked" in data:
             queues_data = data.get("queues", {})
             tier_blocked_data = data.get("tier_blocked", {})
@@ -832,13 +831,11 @@ class RolloutManager:
         """The same as _tier_blocking_entity, for a caller
         (tier_blocked_entity_ids) that already knows the backup answer,
         which doesn't depend on entity_id."""
-        # Checked before the FIRST_GATED_RANK cutoff below, deliberately --
-        # "os" itself sits below that cutoff now (see install_tiers.py's
-        # own entry for why), but still needs this specific check: the
-        # cutoff below is about the tier-mutex mechanism only, this one is
-        # a real, separate job-condition dependency that applies
-        # regardless of which side of that cutoff entity_id's own tier
-        # falls on.
+        # Checked before the FIRST_GATED_RANK cutoff below on purpose: "os" now
+        # sits below that cutoff (see install_tiers.py), but still needs this
+        # check, because the cutoff only concerns the tier mutex, while this is
+        # a separate job-condition dependency that applies on either side of
+        # it.
         pending_supervisor = self._pending_supervisor_entity(entity_id)
         if pending_supervisor is not None:
             return pending_supervisor
@@ -1479,11 +1476,10 @@ class RolloutManager:
             state = self.hass.states.get(entity_id)
             if state is not None and state.attributes.get("in_progress"):
                 entry = self._in_flight_entry(entity_id)
-                # Refreshed unconditionally, unlike started_at right below --
-                # see _RECENTLY_INSTALLING_GRACE's own comment, this is a
-                # separate, purely additive record of "still counts as
-                # installing for display purposes", not part of the stall-
-                # detection decision the rest of this method makes.
+                # Refreshed unconditionally, unlike started_at below: see
+                # _RECENTLY_INSTALLING_GRACE; this is a separate, purely
+                # additive "still counts as installing for display" record, not
+                # part of the stall detection the rest of this method decides.
                 entry.last_true_at = now
                 if entry.started_at is None:
                     entry.started_at = now
@@ -1569,18 +1565,14 @@ class RolloutManager:
         ir.async_delete_issue(self.hass, DOMAIN, stuck_issue_id(entity_id))
 
     async def _async_recover_after_restart(self) -> None:
-        """Different Zigbee groups (different networks, or different
-        device models on the same network) are fully independent of each
-        other, so recovered concurrently, not one at a time: a slow
-        firmware flash for one group's re-dispatch shouldn't hold up
-        checking/recovering every other unrelated group queued behind it.
-        Tier-blocked entries (see _tier_blocked) were never actually
-        dispatched at all, unlike the Zigbee groups above, so there's no
-        "did it finish or get interrupted" question to answer for them --
-        just re-check whether each is still genuinely blocked given the
-        instance's real, current state, exactly like any other retry. Most
-        of the time this is precisely a Core/OS-triggered restart that just
-        cleared the very thing that was blocking them."""
+        """Different Zigbee groups (different networks, or different device
+        models on one network) are independent, so they are recovered
+        concurrently: a slow firmware flash for one group's re-dispatch
+        shouldn't hold up every unrelated group. Tier-blocked entries (see
+        _tier_blocked) were never dispatched, so there is no "finished or
+        interrupted" question for them; each is re-checked against the
+        instance's current state like any retry. Usually this follows a Core
+        or OS restart that just cleared what was blocking them."""
         await asyncio.gather(*(self._async_recover_one(group_key) for group_key in list(self._queues)))
         await self._async_retry_tier_blocked()
 
@@ -1614,12 +1606,11 @@ class RolloutManager:
         for group_key, entries in self._queues.items():
             if len(entries) < 2:
                 continue
-            # group_key is now the network_id verbatim (see _group_key_for),
-            # not a composite with manufacturer/model/to_version appended --
-            # the network kind is still whatever prefix zigbee_network_id
-            # itself chose, read back out here instead of re-hardcoding
-            # "z2m:" as a second, independent literal that would silently
-            # drift if zigbee.py's own prefix ever changed.
+            # group_key is the network_id verbatim (see _group_key_for), not a
+            # composite with manufacturer, model and to_version, so the network
+            # kind is whatever prefix zigbee_network_id chose, read back here
+            # instead of hardcoding "z2m:" a second time, which would drift if
+            # zigbee.py's prefix changed.
             network = group_key.split(":", 1)[0]
             groups.append(
                 {

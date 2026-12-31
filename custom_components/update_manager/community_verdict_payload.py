@@ -130,13 +130,11 @@ def problematic_reasons_from_payload(
 def my_problematic_reason_from_payload(
     payload: dict[str, Any] | None, from_version: str, username: str | None
 ) -> dict[str, Any] | None:
-    """One specific username's own problematic-vote reason for my exact
-    jump, or None if they have no vote at all or it isn't problematic --
-    a direct lookup, deliberately independent of
-    problematic_reasons_from_payload's own top-N cap (see that function's
-    own docstring for why: capping first and filtering for "mine" after
-    could silently lose your own reason once enough other, more recent
-    votes exist)."""
+    """One username's problematic-vote reason for this exact jump, or None
+    if they haven't voted or the vote isn't problematic. A direct lookup,
+    independent of problematic_reasons_from_payload's top-N cap (see that
+    docstring), because capping first and filtering for "mine" afterwards
+    could lose your own reason once enough newer votes exist."""
     if not payload or not username:
         return None
     votes = payload.get("jumps", {}).get(from_version, {}).get("votes", {})

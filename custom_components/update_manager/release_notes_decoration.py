@@ -20,14 +20,11 @@ from __future__ import annotations
 
 import re
 
-# Not exhaustive (real gemoji has ~1800 entries, not worth bundling here) --
-# covers home-assistant/supervisor's own full list, plus the standard
-# gitmoji.dev set commit-convention release notes commonly use across many
-# other repos too, plus release-drafter's own default "Thanks to our
-# contributors" heading (":bow:", confirmed on a real music-assistant/server
-# release). An unmapped shortcode is left exactly as written, same graceful
-# "can't improve on it, don't break it" treatment as everything else in
-# this fallback.
+# Not exhaustive (gemoji has about 1800 entries, not worth bundling): covers
+# home-assistant/supervisor's full list, the standard gitmoji.dev set many
+# repos use in commit-convention release notes, and release-drafter's default
+# "Thanks to our contributors" heading (":bow:", as in music-assistant/server
+# releases). An unmapped shortcode is left exactly as written.
 _GITHUB_EMOJI_SHORTCODES = {
     "boom": "\U0001f4a5", "sparkles": "✨", "bug": "\U0001f41b", "gem": "\U0001f48e",
     "package": "\U0001f4e6", "rocket": "\U0001f680", "rotating_light": "\U0001f6a8",

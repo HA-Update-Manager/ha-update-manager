@@ -1,8 +1,7 @@
-"""Registers Update Manager's own sidebar panel --
-a plain custom element, no build step, same convention as this project's
-sibling Lovelace cards (cover-media-card.js etc.), just loaded as a HA
-sidebar panel instead of a dashboard card resource.
-"""
+"""Registers Update Manager's sidebar panel: a plain custom element without
+a build step, like this project's sibling Lovelace cards
+(cover-media-card.js and others), loaded as a sidebar panel instead of a
+dashboard card resource."""
 from __future__ import annotations
 
 import asyncio

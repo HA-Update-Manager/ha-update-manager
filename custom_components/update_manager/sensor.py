@@ -117,10 +117,10 @@ class UpdateManagerNeedsManualActionSensor(SensorEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._coordinator.async_add_listener(self._handle_coordinator_update))
-        # A queued/in-flight entity's own status/auto_install_enabled never
-        # changes just because it entered or left the queue, so the
-        # coordinator's own listener above never re-fires for that alone --
-        # this needs its own, direct subscription to notice it.
+        # A queued or in-flight entity's status and auto_install_enabled don't
+        # change when it enters or leaves the queue, so the coordinator
+        # listener above never fires for that alone; this needs its own
+        # subscription to notice it.
         self.async_on_remove(self._rollout_manager.async_add_change_listener(self._handle_coordinator_update))
 
     @callback

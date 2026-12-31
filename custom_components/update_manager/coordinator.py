@@ -99,17 +99,16 @@ _CACHE_UNAVAILABLE_GRACE = timedelta(minutes=2)
 # docstring for the full reasoning and its two call sites.
 _RESTART_LAG_GRACE = timedelta(minutes=10)
 
-# Home Assistant Core/Supervisor/OS's own update entities, identified by
-# their unique_id (verified against homeassistant/components/hassio/
-# entity.py's HassioCoreEntity/HassioSupervisorEntity/HassioOSEntity --
-# f"home_assistant_{core,supervisor,os}_{ATTR_VERSION_LATEST}", and
+# Home Assistant Core, Supervisor and OS update entities, identified by
+# unique_id (hassio/entity.py's HassioCoreEntity, HassioSupervisorEntity and
+# HassioOSEntity use
+# f"home_assistant_{core,supervisor,os}_{ATTR_VERSION_LATEST}", with
 # ATTR_VERSION_LATEST = "version_latest" per hassio/const.py). Matched by
-# unique_id rather than by platform == "hassio": that platform also
-# provides regular add-ons' update entities, which are a different,
-# per-entity configurable category, not this one. Also which
-# specific one (core/supervisor/os), for callers that need to tell them
-# apart, not just identify all three (see home_assistant_component_for_entity
-# below, shared with install_tiers.py's own tier_for_entity).
+# unique_id rather than platform == "hassio", because that platform also
+# provides regular add-ons' update entities, a different, per-entity
+# configurable category. The value says which one (core, supervisor or os) for
+# callers that need to tell them apart (see home_assistant_component_for_entity
+# below, shared with install_tiers.py's tier_for_entity).
 _HOME_ASSISTANT_COMPONENT_BY_UNIQUE_ID = {
     "home_assistant_core_version_latest": "core",
     "home_assistant_supervisor_version_latest": "supervisor",
@@ -438,10 +437,10 @@ class UpdateManagerCoordinator:
         # ("v0.150.0-noble-full") until a manual refresh. Registry-only, so it
         # always runs.
         self._backfill_addon_display: Callable[[], Awaitable[None]] | None = None
-        # Serializes every firmware-version submission this instance ever
-        # attempts (see async_check_firmware_version_submission's own
-        # comment for the cross-key, same-remote-file race this closes) --
-        # submissions are rare, so full serialization costs nothing.
+        # Serializes every firmware-version submission this instance attempts
+        # (see async_check_firmware_version_submission for the cross-key race
+        # on the same remote file this closes); submissions are rare, so full
+        # serialization costs nothing.
         self._firmware_submission_lock = asyncio.Lock()
         # Set through set_integration_version once __init__.py has read
         # manifest.json, because it isn't known at construction time.
@@ -1575,10 +1574,10 @@ class UpdateManagerCoordinator:
             # "Update available" step. Not available_since when a patch kept
             # the original anchor (see AvailableSince).
             "version_available_since": version_available_since.isoformat(),
-            # Core/Supervisor/HAOS, plus whatever the user picked themselves:
-            # always manual, regardless of the size/auto-install settings --
-            # install_manager.py checks this before ever auto-installing.
-            # Doesn't change size/status here, those stay informational.
+            # Core, Supervisor and HAOS, plus whatever the user picked: always
+            # manual, regardless of the size and auto-install settings;
+            # install_manager.py checks this before auto-installing. Size and
+            # status stay unchanged here, because they are informational.
             "auto_install_excluded": _is_excluded_from_auto_install(entity_id, self.excluded_entities),
             "auto_install_whitelisted": _is_whitelisted_for_auto_install(entity_id, self.whitelisted_entities),
             "native_auto_update": has_native_auto_update(state),
@@ -1973,8 +1972,8 @@ class UpdateManagerCoordinator:
                     self.hass, access_token, submission_manufacturer, submission_model_id, raw_version
                 ):
                     # Already submitted (by this instance moments ago, or
-                    # another one entirely) and still being processed --
-                    # let that one run its course instead of duplicating it.
+                    # another one) and still being processed, so let that run
+                    # instead of duplicating it.
                     return
                 await async_submit_firmware_version(
                     self.hass,

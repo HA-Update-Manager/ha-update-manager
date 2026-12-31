@@ -213,12 +213,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: UpdateManagerConfigEntry
     # get their display versions backfilled on every periodic recheck, not
     # just a manual refresh click.
     coordinator.set_backfill_addon_display(install_log.async_backfill_addon_display)
-    # Same reasoning, see rollout_manager.py's own set_failure_handler
-    # docstring: a queued entry's install can fail too, once this module is
-    # the one dispatching it, and it needs the exact same cleanup/
-    # notification install_manager.py's own non-queued path already has --
-    # two separate handlers since a queued entry can be either auto-install's
-    # own doing or a manual click that simply had to wait its turn.
+    # Same reasoning, see rollout_manager.py's set_failure_handler docstring: a
+    # queued entry's install can fail too once this module dispatches it, and
+    # needs the same cleanup and notification as install_manager.py's
+    # non-queued path. Two separate handlers, because a queued entry can come
+    # from auto-install or from a manual click that had to wait its turn.
     rollout_manager.set_failure_handler(install_manager.handle_install_failure)
     rollout_manager.set_manual_failure_handler(install_manager.handle_manual_install_failure)
     # Same reasoning again, see rollout_manager.py's own set_postponed_handler

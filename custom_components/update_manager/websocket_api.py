@@ -172,12 +172,11 @@ def _handle_updates(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                 # all was the actual bug behind an earlier "ready at" pill
                 # drift, not just how often they got refreshed).
                 **data.coordinator.export_entry(entry, now),
-                # See install_manager.py's own is_cancelled docstring: a
-                # "waiting" update whose auto-install was cancelled before
-                # it ever became ready has no real PendingAnnouncement
-                # (pending_install below stays None) to reflect that --
-                # this is what lets the panel's own projectedAutoInstallTime
-                # tell that apart from an untouched one.
+                # See install_manager.py's is_cancelled docstring: a "waiting"
+                # update whose auto-install was cancelled before it became
+                # ready has no PendingAnnouncement (pending_install below stays
+                # None) to show that, so this lets the panel's
+                # projectedAutoInstallTime tell it apart from an untouched one.
                 "auto_install_cancelled": install_manager.is_cancelled(entry["entity_id"], entry["latest_version"]),
                 # None for a plain, manual cancel; the AI safety check's own
                 # short explanation when that's what cancelled it instead,
@@ -1315,10 +1314,9 @@ async def _async_resolve_my_verdict(hass: HomeAssistant, data: UpdateManagerData
     # against a tuple of literals only reliably applies inside a real
     # branch, not a conditional expression's own two sides.
     if fetched_verdict in ("healthy", "problematic"):
-        # The cast is safe exactly because of the check just above --
-        # mypy's own "in" narrowing against a tuple of literals doesn't
-        # narrow a plain str all the way to the matching Literal type on
-        # its own, only rules out None.
+        # The cast is safe because of the check above: mypy's "in" narrowing
+        # against a tuple of literals only rules out None and doesn't narrow a
+        # plain str to the matching Literal type.
         my_verdict = cast(Verdict, fetched_verdict)
     else:
         my_verdict = None

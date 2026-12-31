@@ -909,12 +909,10 @@ function verdictBadge(tr, verdict) {
   };
 }
 
-// The shared .dialog-rows/.row/.key/.value fact-list building block --
-// used both by the pending-update section's own installed/latest version +
-// impact rows and by the History facts block. A pair whose value is
-// null/undefined is skipped entirely rather than shown as "unknown" (found
-// by review: the two call sites used to hand-roll this same loop, one of
-// them additionally skipping null values, the other not needing to).
+// The shared .dialog-rows, .row, .key and .value fact list, used by the
+// pending-update section's installed and latest version and impact rows and by
+// the History facts block. A pair whose value is null or undefined is skipped
+// rather than shown as "unknown".
 function buildKeyValueRows(pairs) {
   const rows = document.createElement("div");
   rows.className = "dialog-rows";
@@ -975,10 +973,10 @@ function _isPrereleaseVersion(version) {
   return !!match && _PRERELEASE_KEYWORDS.has(match[0]);
 }
 
-// Mirrors blog_announcements.py's own BLOG_ANNOUNCEMENT_FETCHERS dict keys --
-// this side only needs to know which (owner, repo) pairs are worth asking
-// about at all (see _fetchBlogAnnouncement's own comment for why), not how
-// to fetch for them, so a Set of keys is enough.
+// Mirrors the keys of blog_announcements.py's BLOG_ANNOUNCEMENT_FETCHERS. This
+// side only needs to know which (owner, repo) pairs are worth asking about
+// (see _fetchBlogAnnouncement), not how to fetch them, so a Set of keys is
+// enough.
 const _BLOG_ANNOUNCEMENT_PROJECTS = new Set(["home-assistant/core", "esphome/esphome"]);
 
 function buildReleaseUrlLinkRow(tr, releaseUrl) {
@@ -1748,12 +1746,10 @@ function buildProgressRing(percentage, label) {
   return svg;
 }
 
-// Live value update for an already-built ring (see buildProgressRing) --
-// _patchListRowProgress's own cheaper alternative to tearing the whole
-// node down and rebuilding it on every single percentage tick, same
-// reasoning that method's own docstring already gives. The CSS transition
-// set up on the indicator itself (see buildProgressRing) is what actually
-// animates the change smoothly, this just sets the new target.
+// Updates the value of an existing ring (see buildProgressRing),
+// _patchListRowProgress's cheaper alternative to rebuilding the node on every
+// percentage tick. The CSS transition on the indicator (see buildProgressRing)
+// animates the change; this only sets the new target.
 function setProgressRingValue(svgEl, percentage) {
   svgEl.setAttribute("aria-valuenow", percentage);
   svgEl.querySelector(".progress-ring-indicator").setAttribute("stroke-dashoffset", _progressRingOffset(percentage));
@@ -2699,12 +2695,11 @@ class UpdateManagerPanel extends HTMLElement {
     return inner && inner.shadowRoot && inner.shadowRoot.querySelector(".body");
   }
 
-  // this._dialogScrollPositions's own key for one specific dialog "page" --
-  // entity_id alone for the entity's live pending view, entity_id plus the
-  // History entry's own identity (installed_at + to_version, the same pair
-  // _afterDialogAction's own re-lookup already uses to recognize one exact
-  // entry) for a History row's dialog, since the same entity's different
-  // past installs can show differently long content.
+  // this._dialogScrollPositions' key for one dialog "page": entity_id alone
+  // for the live pending view, or entity_id plus the History entry's identity
+  // (installed_at and to_version, the pair _afterDialogAction uses to find one
+  // exact entry) for a History dialog, because the same entity's past installs
+  // can have content of different lengths.
   _dialogScrollKey(entityId, historyEntry) {
     return historyEntry ? `${entityId}:${historyEntry.installed_at}:${historyEntry.to_version}` : entityId;
   }
@@ -2877,9 +2872,8 @@ class UpdateManagerPanel extends HTMLElement {
       // release_notes_prefetch.py's _PREFETCH_STAGGER avoid on the backend.
       this._updates.forEach((u, index) => {
         setTimeout(() => _resolveDeviceIdentity(this._hass, u.entity_id), index * WARM_STAGGER_MS);
-        // Same staggered warming, for _communityIdentifiableCache above --
-        // see that cache's own comment for why only this one field is
-        // safe to warm ahead of time.
+        // The same staggered warming for _communityIdentifiableCache above;
+        // see that cache for why only this one field is safe to warm ahead.
         if (u.latest_version && u.installed_version) {
           setTimeout(() => _warmCommunityIdentifiable(this._hass, u.entity_id, u.latest_version), index * WARM_STAGGER_MS);
         }
@@ -2915,11 +2909,11 @@ class UpdateManagerPanel extends HTMLElement {
       // badge can say "waiting for X's backup to finish" instead of "waiting
       // for X to finish".
       this._tierWaitingBackup = new Set(updatesResp.tier_waiting_backup || []);
-      // entityIds rollout_manager.py's own periodic tracking has recently
-      // (see its own _RECENTLY_INSTALLING_GRACE) observed in_progress true
-      // -- consulted by _isEffectivelyInstalling as a source of truth that
-      // survives this exact reload/panel re-entry, unlike
-      // this._installingLastTrueAt's own client-side memory.
+      // entityIds rollout_manager.py's periodic tracking has recently seen
+      // in_progress true (see its _RECENTLY_INSTALLING_GRACE).
+      // _isEffectivelyInstalling uses it as a source of truth that survives a
+      // reload or panel re-entry, unlike the client-side
+      // this._installingLastTrueAt.
       this._recentlyInstalling = new Set(updatesResp.recently_installing || []);
       // entityId -> { since: Date, isZigbee } (see rollout_manager.py's
       // stuck_since_snapshot). since drives the live duration ("Installing for
@@ -3703,9 +3697,8 @@ class UpdateManagerPanel extends HTMLElement {
       // caught it; a real skip had the same blind spot.
       const skippedVersion = state && state.attributes && state.attributes.skipped_version;
       next.set(u.entity_id, { installing, rawInstalling, installedVersion, latestVersion, skippedVersion });
-      // Every push while installing, not gated on installingChanged below --
-      // see _patchListRowProgress's own comment for why this needs its own,
-      // more frequent hook.
+      // On every push while installing, not gated on installingChanged below;
+      // see _patchListRowProgress for why it needs this more frequent hook.
       if (installing) this._patchListRowProgress(u.entity_id, state);
       // Feeds INSTALLING_PROMOTE_DELAY_MS's debounce: set when this first
       // turns true, not on every later push while it stays true.
@@ -3789,19 +3782,18 @@ class UpdateManagerPanel extends HTMLElement {
     const row = this._contentEl.querySelector(`[data-entity-id="${CSS.escape(entityId)}"]`);
     const indicator = row && row.querySelector(".row-end > .progress-ring, .row-end > ha-spinner");
     if (!indicator) return;
-    // See _stateWithRememberedPercentage's own comment: this push's own
-    // update_percentage can genuinely be absent even though the install
-    // itself is still very much ongoing, so this is never trusted directly
-    // -- falls back to the last real percentage this entity reported
-    // itself, if this still counts as installing at all.
+    // See _stateWithRememberedPercentage: a push's update_percentage can be
+    // missing while the install is still running, so it is never trusted
+    // directly; this falls back to the last real percentage the entity
+    // reported, if it still counts as installing.
     const state = this._stateWithRememberedPercentage(entityId, rawState);
     const percentage = state && state.attributes && state.attributes.update_percentage;
     const isRing = isProgressRingNode(indicator);
     if (isRing !== shouldShowProgressRing(state)) {
-      // A percentage just crossed 0 (or dropped back to it/disappeared) --
-      // the node itself needs to change shape (spinner <-> ring), not just
-      // a value tweak. Same rule installingIndicatorNode's own initial
-      // build already uses (shouldShowProgressRing), not duplicated here.
+      // A percentage just crossed 0 (or dropped back to it or disappeared), so
+      // the node must change shape (spinner or ring) rather than just its
+      // value. The same rule as installingIndicatorNode's initial build
+      // (shouldShowProgressRing).
       indicator.replaceWith(installingIndicatorNode(state, this._tr));
     } else if (isRing) {
       setProgressRingValue(indicator, percentage);
@@ -4413,11 +4405,10 @@ class UpdateManagerPanel extends HTMLElement {
     const outer = document.createElement("div");
     outer.className = "update-groups-outer";
 
-    // Shown whenever the master pause switch is off (see _buildGeneralCard)
-    // -- without this, a paused instance would silently look identical to
-    // a normal one: same statuses, same "will update automatically"
-    // projections, just nothing actually happening, which read as broken
-    // rather than paused.
+    // Shown whenever the master pause switch is off (see _buildGeneralCard),
+    // because a paused instance otherwise looks identical to a normal one
+    // (same statuses, same "will update automatically" projections) with
+    // nothing happening, which reads as broken rather than paused.
     if (this._settings && this._settings.enabled === false) {
       const pausedAlert = document.createElement("ha-alert");
       pausedAlert.alertType = "warning";
@@ -4646,9 +4637,9 @@ class UpdateManagerPanel extends HTMLElement {
       try {
         status = await this._hass.callWS({ type: "update_manager/github_link_status" });
       } catch {
-        // Left unresolved on a transient failure (not cached as "none")
-        // -- the next tab visit tries again fresh instead of a network
-        // blip permanently suppressing it for the rest of the session.
+        // Left unresolved on a transient failure (not cached as "none"), so
+        // the next tab visit tries again instead of a network blip hiding it
+        // for the rest of the session.
         return;
       }
       if (isStale()) return;
@@ -4946,10 +4937,10 @@ class UpdateManagerPanel extends HTMLElement {
     );
     actions.appendChild(reportBtn);
 
-    // A plain, low-emphasis way out for whoever genuinely has no opinion
-    // on this specific jump, distinct from the two vote buttons above it
-    // -- its own full-width row underneath, not squeezed into .vote-
-    // nudge-actions' own flex pair. Never votes anything, just moves on.
+    // A plain, low-emphasis way out for someone with no opinion on this jump,
+    // separate from the two vote buttons above, in its own full-width row
+    // rather than squeezed into .vote-nudge-actions' flex pair. Never votes;
+    // it just moves on.
     const skipBtn = document.createElement("ha-button");
     skipBtn.appearance = "plain";
     skipBtn.size = "s";
@@ -6165,13 +6156,11 @@ class UpdateManagerPanel extends HTMLElement {
         ? communityOverride.healthy_count
         : (u.community_verdict && u.community_verdict.healthy_count) || 0
       : 0;
-    // Unlike the two counts above, there's no cached fallback at all --
+    // Unlike the two counts above, there is no cached fallback:
     // u.community_verdict never carries other_jumps (only the live
-    // verdict_for_version fetch does, see the fetch further down this same
-    // method), so this is simply empty until that fetch resolves and hands
-    // it in via communityOverride, same "correct in place once live data
-    // disagrees" rebuild this whole communityOverride mechanism already
-    // does for the other two.
+    // verdict_for_version fetch below does), so this stays empty until that
+    // fetch resolves and passes it in through communityOverride, which
+    // corrects the dialog in place like it does for the other two.
     const communityOtherJumps = communityOverride ? communityOverride.other_jumps || [] : [];
     // Same no-cached-fallback shape as communityOtherJumps, only known once
     // the live fetch resolves. Lets the timeline's community line (see
@@ -7204,10 +7193,9 @@ class UpdateManagerPanel extends HTMLElement {
 
     dialog.appendChild(actions);
 
-    // A remembered position (an actual previous scroll in this exact
-    // dialog) always wins over scrolling to the default-expanded card --
-    // only a genuinely fresh open (no remembered position at all yet)
-    // jumps straight to it.
+    // A remembered position (a previous scroll in this exact dialog) always
+    // wins over scrolling to the default-expanded card; only a fresh open
+    // without a remembered position jumps to it.
     const hasRememberedScroll = this._dialogScrollPositions.has(dialogScrollKey);
     // scrollToCard: only the "opened" listener's call passes true. The
     // synchronous call below (right after dialog.open=true, with nothing async
@@ -9454,13 +9442,12 @@ class UpdateManagerPanel extends HTMLElement {
         font-size: var(--ha-font-size-m, 14px); font-weight: var(--ha-font-weight-medium, 500);
         color: var(--primary-text-color); margin: 0;
       }
-      /* More specific than .card-content > *:not(:first-child)'s own 16px
-         (a real class beats a bare universal selector), so this wins
-         without needing !important. :not(:first-child) repeated here too --
-         _buildAutoInstallCard's own first row (no intro paragraph above it,
-         see that method's own comment) would otherwise get an unwanted 24px
-         gap from the card's own top edge instead of sitting flush like
-         every other card's first child does. */
+      /* More specific than .card-content > *:not(:first-child)'s 16px (a
+         class beats a bare universal selector), so this wins without
+         !important. :not(:first-child) is repeated, because
+         _buildAutoInstallCard's first row (no intro paragraph above it)
+         would otherwise get a 24px gap from the card's top edge instead of
+         sitting flush like every other card's first child. */
       .card-content > .subsection-gap:not(:first-child) { margin-top: var(--ha-space-6, 24px); }
       /* A real divider between a card's separate concerns (Postponement's wait
          days and schedule; Auto-update's install rows and entity lists),

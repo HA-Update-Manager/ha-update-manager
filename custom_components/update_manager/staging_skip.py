@@ -211,9 +211,9 @@ class StagingSkipManager:
     @callback
     def _on_recompute(self) -> None:
         # Fired synchronously by the coordinator after every recompute (a
-        # state_changed, the periodic recheck, or a settings save) --
-        # schedule the actual (async, calls real services) evaluation
-        # rather than doing it inline here.
+        # state_changed, the periodic recheck or a settings save), so this
+        # schedules the actual evaluation (async, calling real services)
+        # instead of running it inline.
         self.hass.async_create_task(self._async_evaluate_all())
 
     async def _async_clear_all(self) -> None:
@@ -233,10 +233,9 @@ class StagingSkipManager:
                 return await self._async_unskip(entity_id, to_version)
 
             results = await asyncio.gather(*(_clear_one(key, to_version) for key, to_version in items))
-            # Only drop records _async_unskip actually confirms cleared --
-            # a transient clear_skipped failure for one entity in the batch
-            # must not lose track of it (see _async_unskip's own return
-            # value).
+            # Only drops records _async_unskip confirms cleared, so a transient
+            # clear_skipped failure for one entity in the batch doesn't lose
+            # track of it (see _async_unskip's return value).
             for (key, _to_version), succeeded in zip(items, results):
                 if succeeded:
                     self._skipped.pop(key, None)
@@ -321,8 +320,8 @@ class StagingSkipManager:
                 self._pending_clears[key] = latest_version
                 return False
             if skipped_version == latest_version:
-                # Already skipped, but not by us (no matching record) --
-                # someone else's skip, not ours to manage either way.
+                # Already skipped, but not by us (no matching record): someone
+                # else's skip, not ours to manage either way.
                 return False
             if self._user_cleared.get(key) == latest_version:
                 # The user already cleared our skip for this exact version, so

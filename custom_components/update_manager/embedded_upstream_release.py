@@ -44,12 +44,10 @@ def _find_known_wrapped_upstream(notes: str, own_owner: str | None, own_repo: st
     if upstream is None:
         return None
     owner, repo = upstream
-    # Still requires the upstream project's own bare name to actually
-    # appear in this particular release's own notes, as cheap insurance
-    # against a future release from this same wrapper repo that, for
-    # whatever reason, isn't really a rebuild of the upstream project at
-    # that version (a QuinLED-Firmware-side-only hotfix release, say) --
-    # not because the mapping above is itself in doubt.
+    # Still requires the upstream project's name to appear in this release's
+    # notes, as cheap insurance against a future release from the wrapper repo
+    # that isn't a rebuild of that upstream version (such as a
+    # QuinLED-Firmware-only hotfix), not because the mapping above is in doubt.
     if not re.search(rf"\b{re.escape(repo)}\b", notes, re.IGNORECASE):
         return None
     return EmbeddedUpstreamRelease(owner=owner, repo=repo, tag=None)
@@ -99,13 +97,10 @@ def find_embedded_upstream_release(
         normalized_tag = tag if tag and tag.lower() != "latest" else None
         seen.setdefault(key, EmbeddedUpstreamRelease(owner=owner, repo=repo, tag=normalized_tag))
     if not seen:
-        # No link-based candidate at all, not even an ambiguous one --
-        # only here does the curated wrapper-repo fallback above get a
-        # chance, never when the scan above found something (even
-        # something ambiguous): a real link is always a stronger signal
-        # than a bare name, and an already-ambiguous result shouldn't get
-        # a third guess stacked on top of the two it already couldn't
-        # choose between.
+        # No link-based candidate at all, not even an ambiguous one: only then
+        # does the curated wrapper-repo fallback apply, because a real link is
+        # a stronger signal than a name and an ambiguous result shouldn't get a
+        # third guess.
         return _find_known_wrapped_upstream(notes, own_owner, own_repo)
     if len(seen) != 1:
         return None

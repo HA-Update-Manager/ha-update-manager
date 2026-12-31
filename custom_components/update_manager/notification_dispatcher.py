@@ -205,11 +205,11 @@ class NotificationDispatcher:
         return dt_util.as_local(parsed).strftime("%d-%m-%Y %H:%M")
 
     def _send_phone_for_entry(self, category: str, entity_id: str, entry: dict) -> None:
-        # entry["to_version"] can genuinely be None (rollout_manager.py's
-        # own stalled_entities(): a stalled entity_id that's since dropped
-        # out of the coordinator cache has nothing to look it up from) --
-        # falls back to "" rather than letting phone_message interpolate
-        # the literal word "None" into a real notification.
+        # entry["to_version"] can be None (rollout_manager.py's
+        # stalled_entities(): a stalled entity_id that has dropped out of the
+        # coordinator cache has nothing to look it up from), so it falls back
+        # to "" instead of phone_message putting the word "None" into a
+        # notification.
         to_version = entry["to_version"] or ""
         if category == "scheduled":
             self._async_send_phone(category, entity_id, to_version=to_version, when=self._format_execute_at(entry["execute_at"]))

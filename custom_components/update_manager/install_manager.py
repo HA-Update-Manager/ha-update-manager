@@ -249,12 +249,12 @@ class InstallManager:
         self._rollout_manager = rollout_manager
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._pending: dict[str, PendingAnnouncement] = {}
-        # entity_id -> (to_version, reason) the install was cancelled for --
-        # stays quiet for that exact target, a newer version is free to
-        # announce. reason is None for a plain, manual cancel (the websocket
-        # handler/cancel_scheduled_install service, neither of which passes
-        # one), or the AI safety check's own short explanation when that's
-        # what cancelled it (async_cancel's own reason parameter).
+        # entity_id -> (to_version, reason) the install was cancelled for.
+        # Stays quiet for that exact target; a newer version may be announced.
+        # reason is None for a plain manual cancel (the websocket handler and
+        # cancel_scheduled_install service pass none), or the AI safety check's
+        # short explanation when that cancelled it (async_cancel's reason
+        # parameter).
         self._cancelled: dict[str, tuple[str, str | None]] = {}
         # entity_id -> (to_version, status, reason, reason_code, notable) for
         # the AI safety check's non-cancelling outcomes ("passed" or "failed",
@@ -293,11 +293,11 @@ class InstallManager:
         # only meaningful until the entity's state catches up.
         self._recently_executed: dict[str, AutoInstallContext] = {}
         # entity_id -> (to_version, announced_at) of the last real announce,
-        # kept even after self._pending[entity_id] itself gets cleared --
-        # decide_action's own RE_ANNOUNCE_COOLDOWN guard against a flapping
-        # entity re-triggering "announce" (and a fresh EVENT_ANNOUNCED) every
-        # time eligibility briefly recovers. Not persisted, same "meaningful
-        # only for a live process" reasoning as self._recently_executed above.
+        # kept after self._pending[entity_id] is cleared, for decide_action's
+        # RE_ANNOUNCE_COOLDOWN guard against a flapping entity announcing again
+        # (with a fresh EVENT_ANNOUNCED) every time eligibility briefly
+        # recovers. Not persisted, like self._recently_executed above, because
+        # it only matters for a live process.
         self._recently_announced: dict[str, tuple[str, datetime]] = {}
         # entity_id -> (from_version, to_version) for the "Installed" Sidebar
         # notification, rebuilt as one notification like self._pending and
@@ -456,10 +456,10 @@ class InstallManager:
     @staticmethod
     def _entry_for_version(table: dict[str, tuple[Any, ...]], entity_id: str, to_version: str) -> tuple[Any, ...] | None:
         """The cached entry for entity_id in table (self._cancelled or
-        self._ai_check_results, both keyed [0] by to_version), or None if
-        there isn't one or it's for a version that's since moved on --
-        shared lookup+match logic for is_cancelled/cancelled_reason/
-        ai_check_result below, which otherwise each hand-copied it."""
+        self._ai_check_results, both with to_version at [0]), or None if
+        there is none or it is for a version that has moved on. Shared
+        lookup and match logic for is_cancelled, cancelled_reason and
+        ai_check_result below."""
         entry = table.get(entity_id)
         return entry if entry is not None and entry[0] == to_version else None
 
@@ -470,10 +470,10 @@ class InstallManager:
         return self._entry_for_version(self._cancelled, entity_id, to_version) is not None
 
     def cancelled_reason(self, entity_id: str, to_version: str) -> str | None:
-        """The AI safety check's own short reason this exact cancellation
-        happened for, or None for a plain, reason-less manual cancel --
-        read by the coordinator alongside is_cancelled above, for the
-        panel's own "Cancelled: <reason>" timeline step."""
+        """The AI safety check's short reason for this cancellation, or None
+        for a plain manual cancel. Read by the coordinator next to
+        is_cancelled above for the panel's "Cancelled: <reason>" timeline
+        step."""
         cancelled = self._entry_for_version(self._cancelled, entity_id, to_version)
         return cancelled[1] if cancelled is not None else None
 
@@ -1458,15 +1458,14 @@ class InstallManager:
 
     @callback
     def _clear_failure_state(self, entity_id: str) -> None:
-        """Fully resets entity_id's failed/retrying state: any pending
-        announcement (a normal countdown, or a failure-driven retry --
-        indistinguishable here on purpose, see handle_install_failure),
+        """Fully resets entity_id's failed and retrying state: any pending
+        announcement (a normal countdown or a failure-driven retry,
+        deliberately indistinguishable here, see handle_install_failure),
         the shared "Failed updates" notification entry, and the
-        consecutive-failure count driving the backoff schedule. Every call
-        site here means "this entity's failed/pending state no longer
-        applies" (a genuinely fresh attempt starting, a success, or this
-        entity no longer being our concern at all), which is exactly when
-        any of these would otherwise linger."""
+        consecutive-failure count behind the backoff schedule. Every call
+        site means this entity's failed or pending state no longer applies
+        (a fresh attempt starting, a success, or the entity no longer being
+        our concern), which is exactly when these would otherwise linger."""
         if entity_id in self._pending:
             del self._pending[entity_id]
             self._dirty = True
